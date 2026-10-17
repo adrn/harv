@@ -117,7 +117,26 @@ NUTS cannot move between them, so r_hat and ESS for the angles are poor even tho
 chain is fine. `NumpyroSampler.run` warns when this happens. Start from
 `init_samples=rej_samples.wrap_angles()` so that every chain begins with non-negative
 amplitudes (astrometry-only fits still keep the separate mirror with both `arg_peri` and
-`lon_asc_node` shifted by $\pi$). The shifted angles land in $\[0, 2\\pi)$, the range of the
-default angle priors; with a prior on another interval, wrap them into it yourself. We keep the
-default amplitude priors sign-free rather than truncating them at zero because the
-truncated prior halves the rejection sampler's acceptance rate (see `docs/spec.md`).
+`lon_asc_node` shifted by $\pi$). The shifted angles land in $\[0, 2\\pi)$, the range of
+the default angle priors; with a prior on another interval, wrap them into it yourself.
+We keep the default amplitude priors sign-free rather than truncating them at zero
+because the truncated prior halves the rejection sampler's acceptance rate.
+
+## `stop_at_ess` changes the library size per source
+
+`run_with_samples(..., stop_at_ess=...)` stops reading a prior cache once the running
+evidence ESS reaches the threshold. Each source then reports results for the part of
+the library it read, so `n_prior_samples` differs between sources, and two sources'
+`ln_Z_int_ess` values are no longer counts out of the same total. Compare
+`ln_Z_int_mcse` instead, which is what the threshold controls
+(`ln_Z_int_mcse ~ sqrt(1/ESS - 1/M)`, so `stop_at_ess = 10_000` gives about 0.01
+nats).
+
+Stopping when a quantity computed from the data crosses a threshold also biases the
+estimate a little: a run stops just after a batch that happened to push the ESS up. At
+thresholds of a few thousand or more, the bias is far below `ln_Z_int_mcse`. With a
+threshold of a few tens it is not, so we do not recommend values that small.
+
+A prior that can produce a non-finite likelihood gives a `NaN` ESS unless you pass
+`ignore_non_finite=True` (see the previous section). The comparison with the threshold
+is then false, so the run reads the whole library, as it would without `stop_at_ess`.
