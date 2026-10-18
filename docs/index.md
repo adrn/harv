@@ -12,6 +12,7 @@ tutorials/index
 api/index
 at-scale
 benchmarks
+benchmarks-periodogram
 running-benchmarks
 :::
 
