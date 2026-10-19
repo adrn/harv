@@ -5,6 +5,11 @@ the benchmarks are not part of the test suite and never run on CI.
 
 ## Quick reference
 
+The full sequence, both benchmarks on both devices. Each benchmark writes to its own
+folder under `benchmarks/results/` and each report reads only its own folder, so either
+half can be re-run alone; see {ref}`rejection-sampler-benchmark` and
+{ref}`periodogram-benchmark` below.
+
 ```bash
 # One-time: install the benchmark tooling. `bench-cuda` adds CUDA-enabled jaxlib and
 # is what makes the GPU run a GPU run; it is a no-op off Linux, so this one command
@@ -24,45 +29,31 @@ uv run --no-sync python benchmarks/report.py \
 uv run --no-sync python benchmarks/report_periodogram.py \
     --results benchmarks/smoke --out benchmarks/smoke/periodograms.md --include-smoke
 
-# The real rejection-sampler run, on the workstation (hours per device).
-# report.py merges EVERY *.json in benchmarks/results/rejection/, so clear out old
-# runs first.
-rm -f benchmarks/results/rejection/*.json
+# Clear out old runs: each report merges EVERY *.json in its results folder.
+rm -f benchmarks/results/rejection/*.json benchmarks/results/periodogram/*.json
+
+# Rejection sampler (hours per device).
 HARV_NO_TYPECHECK=1 JAX_PLATFORMS=cpu uv run --no-sync pytest \
-    benchmarks/test_rejection_scaling.py --bench \
-    --bench-expect=cpu --benchmark-json=benchmarks/results/rejection/cpu.json
-HARV_NO_TYPECHECK=1 uv run --no-sync pytest benchmarks/test_rejection_scaling.py \
-    --bench --bench-expect=gpu --benchmark-json=benchmarks/results/rejection/gpu.json
+    benchmarks/test_rejection_scaling.py --bench --bench-expect=cpu \
+    --benchmark-json=benchmarks/results/rejection/cpu.json
+HARV_NO_TYPECHECK=1 uv run --no-sync pytest \
+    benchmarks/test_rejection_scaling.py --bench --bench-expect=gpu \
+    --benchmark-json=benchmarks/results/rejection/gpu.json
 
-# Regenerate the docs page + figures from whatever is in benchmarks/results/rejection/
-uv run --no-sync python benchmarks/report.py
-
-git add benchmarks/results docs/benchmarks
-```
-
-## Periodogram benchmarks
-
-`benchmarks/test_periodogram_scaling.py` times one jitted
-`harv.periodogram.periodogram` call per cell and renders into
-{doc}`periodograms`. It takes minutes, not hours, and shares every flag
-above (`--bench-smoke`, `--bench-full`, `--bench-expect`, `--bench-rounds`):
-
-```bash
+# Periodogram (minutes per device).
 HARV_NO_TYPECHECK=1 JAX_PLATFORMS=cpu uv run --no-sync pytest \
     benchmarks/test_periodogram_scaling.py --bench --bench-expect=cpu \
     --benchmark-json=benchmarks/results/periodogram/cpu.json
-uv run --no-sync python benchmarks/report_periodogram.py
-```
+HARV_NO_TYPECHECK=1 uv run --no-sync pytest \
+    benchmarks/test_periodogram_scaling.py --bench --bench-expect=gpu \
+    --benchmark-json=benchmarks/results/periodogram/gpu.json
 
-Each benchmark writes to its own folder under `benchmarks/results/`, and each report
-reads only its own folder, so the two can be re-run independently. The star design varies
-`n_obs` (8 … 256), `n_grid` (1e3 … 1e5), and `n_terms` (1 … 4) around a baseline of
-`FourierGaiaAstrometry`, `n_terms=2`, `n_obs=64`, `n_grid=1e4`, and draws every curve
-for both Fourier models under all three prior modes (`flat`, `period_dependent`,
-`profile`). `periodogram_grid.py` is the source of truth. Each cell records
-`n_terms_effective` (profile mode can lower `n_terms`), and each series' baseline
-cell also records `eager_seconds`, the cost of calling `periodogram` without
-`jax.jit`.
+# Regenerate both docs pages and their figures.
+uv run --no-sync python benchmarks/report.py
+uv run --no-sync python benchmarks/report_periodogram.py
+
+git add benchmarks/results docs/benchmarks
+```
 
 ## Running both CPU and GPU from one install
 
@@ -74,8 +65,9 @@ One environment is enough. Installing CUDA-enabled jaxlib keeps the CPU backend,
 | CPU | `JAX_PLATFORMS=cpu` | CPU, even with a working GPU present |
 | GPU | *(nothing)* | GPU, because JAX prefers it when visible |
 
-So the two real runs in the quick reference differ by exactly that one variable, and
-both come from the single `uv sync --group bench --group bench-cuda`.
+So the CPU and GPU runs of each benchmark in the quick reference differ by exactly that
+one variable, and all of them come from the single
+`uv sync --group bench --group bench-cuda`.
 
 Each run also passes `--bench-expect`, which checks `jax.default_backend()` before
 collection and aborts in seconds on a mismatch:
@@ -85,14 +77,14 @@ ERROR: --bench-expect=gpu but JAX is on 'cpu' (cpu). JAX falls back to CPU when
 CUDA-enabled jaxlib or the driver is missing; ...
 ```
 
-This matters because a filename says nothing about which device ran: `report.py`
-labels each device from `jax.devices()[0]`. Without the guard, a GPU run that silently
+This matters because a filename says nothing about which device ran: the reports
+label each device from `jax.devices()[0]`. Without the guard, a GPU run that silently
 fell back to CPU produces `gpu.json` as a second CPU dataset with the same device label
-as `cpu.json`. `report.py` refuses to merge the two rather than silently dropping half
+as `cpu.json`. The reports refuse to merge the two rather than silently dropping half
 of the data, but the problem only appears after the hours of the run are spent.
 
-The two runs are independent, so order does not matter and you can do them on
-different days; `report.py` merges whatever is in `benchmarks/results/rejection/`.
+The runs are independent, so order does not matter and you can do them on
+different days; each report merges whatever is in its own results folder.
 
 ## Installing with GPU support
 
@@ -169,7 +161,7 @@ cannot start a multi-hour run by accident.
 
 `--benchmark-json=...`
 : pytest-benchmark prints a table but does not persist anything by default. The
-JSON is what `report.py` consumes; without this flag a finished run leaves
+JSON is what the report scripts consume; without this flag a finished run leaves
 nothing behind. pytest-benchmark writes it from `pytest_sessionfinish` (i.e., after
 every benchmark has run), so `benchmarks/conftest.py` creates the parent
 directory and checks it is writable at startup. Otherwise a mistyped path would
@@ -186,10 +178,44 @@ discard hours of compute at the very end.
 | `--bench-expect cpu\|gpu` | off | Abort before collection unless JAX is on that backend. |
 | `--bench-cache-dir DIR` | pytest temp | Where HDF5 prior caches live. Point it somewhere persistent to reuse them between runs. |
 
-Useful pytest selectors: `-k StandardRV` runs one parameterization,
-`-k "n64 and memory"` one slice of the grid.
+Useful pytest selectors: `-k StandardRV` runs one rejection parameterization,
+`-k "n64 and memory"` one slice of its grid, and `-k "FourierRV and profile"` one
+periodogram series.
 
-## What is measured
+## Why this never runs on CI
+
+Three independent reasons, so that no single mistake exposes CI to a multi-hour job:
+
+1. `benchmarks/` is outside `testpaths = ["README.md", "tests", "src"]`, and CI runs
+   bare `pytest` with no path arguments.
+2. `pytest-benchmark` lives in the `bench` dependency group. CI installs
+   `uv sync --no-default-groups --group test`, so the plugin is not even present.
+3. `--bench` is required; without it every benchmark skips.
+
+To confirm that the first of these still holds after changing the pytest configuration:
+
+```bash
+uv run --no-sync pytest --collect-only -q | grep -c benchmarks/   # must print 0
+```
+
+(rejection-sampler-benchmark)=
+## Rejection sampler
+
+`benchmarks/test_rejection_scaling.py` times `RejectionSampler.run_with_samples` and
+renders into {doc}`rejection` through `benchmarks/report.py`. To re-run it alone:
+
+```bash
+rm -f benchmarks/results/rejection/*.json
+HARV_NO_TYPECHECK=1 JAX_PLATFORMS=cpu uv run --no-sync pytest \
+    benchmarks/test_rejection_scaling.py --bench --bench-expect=cpu \
+    --benchmark-json=benchmarks/results/rejection/cpu.json
+HARV_NO_TYPECHECK=1 uv run --no-sync pytest \
+    benchmarks/test_rejection_scaling.py --bench --bench-expect=gpu \
+    --benchmark-json=benchmarks/results/rejection/gpu.json
+uv run --no-sync python benchmarks/report.py
+```
+
+### What is measured
 
 One `RejectionSampler.run_with_samples(...)` call per grid cell, with `top_k=256`.
 `top_k` is deliberate: it gives a static output shape, so every cell solves for
@@ -207,7 +233,7 @@ float64 is pinned on. harv enables it on import anyway, but
 before any array exists. float32 changes the sampler's *arithmetic* rather than just
 its precision, so a float32 timing would not describe how harv is run in practice.
 
-## The grid
+### The grid
 
 A *star* design: each curve varies one axis with the rest pinned to the baseline
 (`n_obs=64`, `M=1e6`, `batch_size=1e5`, in-memory cache, `top_k=256`).
@@ -226,7 +252,7 @@ full product when a curve looks like it is hiding an interaction.
 Axes, baselines, and the simulated systems are defined in `benchmarks/grid.py`, which
 is the source of truth; this table is a summary.
 
-## Cost and resources
+### Cost and resources
 
 Expect 1–3 hours per device, dominated by the ~16 cells at `M = 1e7`.
 
@@ -238,25 +264,86 @@ roughly 500 MB. On GPU it lives in device memory.
 Disk: the HDF5 caches for the `backend` curve need ~2 GB. They go to a pytest temp
 directory unless `--bench-cache-dir` says otherwise.
 
-## Why this never runs on CI
+### Adding a parameterization or an axis
 
-Three independent reasons, so that no single mistake exposes CI to a multi-hour job:
+Both live in `benchmarks/grid.py`:
 
-1. `benchmarks/` is outside `testpaths = ["README.md", "tests", "src"]`, and CI runs
-   bare `pytest` with no path arguments.
-2. `pytest-benchmark` lives in the `bench` dependency group. CI installs
-   `uv sync --no-default-groups --group test`, so the plugin is not even present.
-3. `--bench` is required; without it every benchmark skips.
+- **New parameterization**: add its name to `PARAMETERIZATIONS` and a `case` to
+  `build_prior_and_model`. The Fourier parameterizations have no data-driven prior
+  defaults by design, so every scale must be passed explicitly.
+- **New axis**: add the values, add a curve to `curve_definitions`, and add the
+  axis to `AXIS_LABELS` / `NUMERIC_AXES` in `benchmarks/report.py`. Numeric axes
+  get a fitted log-log slope column and a figure; categorical ones get a table.
 
-To confirm that the first of these still holds after changing the pytest configuration:
+Run `--bench-smoke` after either change; it catches a broken `report.py` before a
+three-hour run rather than after it.
+
+(periodogram-benchmark)=
+## Periodogram
+
+`benchmarks/test_periodogram_scaling.py` times `harv.periodogram.periodogram` and
+renders into {doc}`periodograms` through `benchmarks/report_periodogram.py`. To re-run
+it alone:
 
 ```bash
-uv run --no-sync pytest --collect-only -q | grep -c benchmarks/   # must print 0
+rm -f benchmarks/results/periodogram/*.json
+HARV_NO_TYPECHECK=1 JAX_PLATFORMS=cpu uv run --no-sync pytest \
+    benchmarks/test_periodogram_scaling.py --bench --bench-expect=cpu \
+    --benchmark-json=benchmarks/results/periodogram/cpu.json
+HARV_NO_TYPECHECK=1 uv run --no-sync pytest \
+    benchmarks/test_periodogram_scaling.py --bench --bench-expect=gpu \
+    --benchmark-json=benchmarks/results/periodogram/gpu.json
+uv run --no-sync python benchmarks/report_periodogram.py
 ```
+
+### What is measured
+
+One jitted `periodogram` call per grid cell, on simulated data from the same
+generators as the rejection benchmark, over a fixed frequency grid (`period_min=1 d`,
+`period_max=3000 d`, `n_grid` points). As there, each cell records a cold call against
+a cleared JIT cache, then a warmup round, then `--bench-rounds` timed rounds, each
+wrapped in `jax.block_until_ready`.
+
+Each cell also records `n_terms_effective`, read with `jax.eval_shape`: profile mode
+(`prior=False`) lowers `n_terms` when the trial model would be underdetermined, and
+the report marks those cells and leaves them out of slope fits. Each series' baseline
+cell additionally records `eager_seconds`, the median of calling `periodogram`
+directly without `jax.jit` after a first call has compiled the scan.
+
+### The grid
+
+The same *star* design, around a baseline of `FourierAstrometry`, flat prior,
+`n_terms=2`, `n_obs=64`, `n_grid=1e4`. Every curve is drawn for both Fourier models
+under all three prior modes (`flat`, `period_dependent`, `profile`), because the modes
+take different code paths.
+
+| Curve | Varies | Over |
+|---|---|---|
+| `n_obs` | 8 … 256 observations | 2 models × 3 prior modes |
+| `n_grid` | 1e3, 1e4, 1e5 trial frequencies | 2 models × 3 prior modes |
+| `n_terms` | 1 … 4 harmonics | 2 models × 3 prior modes |
+
+66 measurements after deduplication; `--bench-full` expands to the 432-cell product.
+`benchmarks/periodogram_grid.py` is the source of truth for axes and baselines.
+
+### Cost and resources
+
+About 1.5 minutes on a laptop CPU (Apple M4 Max), dominated by the `n_grid=1e5`
+profile-mode cells. The scan is a single `jax.vmap` over the grid with no chunking, so
+peak memory grows with `n_grid × n_obs`; the `n_grid=1e5` cells are also a memory
+probe, which matters most on a GPU.
+
+### Adding a model, prior mode, or axis
+
+Models and prior modes are `MODELS` / `PRIORS` in `benchmarks/periodogram_grid.py`,
+with the matching prior in `build_prior` in `benchmarks/test_periodogram_scaling.py`.
+A new axis needs values and a curve in `curve_definitions`, plus an `AXIS_LABELS`
+entry in `benchmarks/report_periodogram.py`. Run `--bench-smoke` afterwards: its
+periodogram cells cover every model and prior mode.
 
 ## Gaia likelihood cost (`test_gaia_likelihood.py`)
 
-A second, much smaller benchmark tracks the single-device cost of one realistic
+A much smaller benchmark tracks the single-device cost of one realistic
 workload rather than scaling: the Gaia-4 DR4 epoch astrometry (93 epochs) with the
 priors of the Gaia-4 case study, for the Standard and Thiele-Innes
 parameterizations, plus a micro-benchmark of the Kepler solve
@@ -273,8 +360,8 @@ HARV_NO_TYPECHECK=1 JAX_PLATFORMS=cpu uv run --group bench --group dev pytest \
 
 The number to read is `extra_info.ns_per_sample` (per prior draw, from the fastest
 round) and, for the solver, `extra_info.ns_per_element`. Results go in the
-`likelihood/` subdirectory so `report.py`, which only reads `results/*.json`, never
-sees them; it also skips any record that is not a grid cell, so running
+`likelihood/` subdirectory so `report.py`, which only reads `results/rejection/*.json`,
+never sees them; it also skips any record that is not a grid cell, so running
 `pytest benchmarks/` whole is safe.
 
 ## Rejection memory (`test_rejection_memory.py`)
@@ -296,17 +383,3 @@ Read `extra_info.peak_rss_mb`. The chunked 10<sup>7</sup> cell should sit near t
 Peak RSS does not depend on how busy the machine is, so a shared machine is fine for
 this one. On a GPU, host RSS does not
 measure the library, so read `extra_info.device_peak_bytes` instead.
-
-## Adding a parameterization or an axis
-
-Both live in `benchmarks/grid.py`:
-
-- **New parameterization**: add its name to `PARAMETERIZATIONS` and a `case` to
-  `build_prior_and_model`. The Fourier parameterizations have no data-driven prior
-  defaults by design, so every scale must be passed explicitly.
-- **New axis**: add the values, add a curve to `curve_definitions`, and add the
-  axis to `AXIS_LABELS` / `NUMERIC_AXES` in `benchmarks/report.py`. Numeric axes
-  get a fitted log-log slope column and a figure; categorical ones get a table.
-
-Run `--bench-smoke` after either change; it catches a broken `report.py` before a
-three-hour run rather than after it.
