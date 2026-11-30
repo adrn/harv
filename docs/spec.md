@@ -265,6 +265,7 @@ src/harv/
 │   └── priors.py            # tempered_period_prior, peak_period_prior,
 │                            #   attach_interim_period_prior
 ├── stats/                   # Statistical utilities
+│   ├── eccentricity.py      # HALF_NORMAL_ECC, HalfNormalDisk, KippingDisk
 │   ├── grid_density.py      # LogGridDensity
 │   ├── numpyro_ext.py       # vendored numpyro-ext (MarginalizedLinear, ...)
 │   ├── marginalized.py      # truncated / mixture linear priors (harv-owned)
@@ -696,7 +697,8 @@ Also provides `eccentricity(nonlinear_values)` and `strip_nonlinear_for_design(n
 returns a `HarvPrior` with:
 
 - `period`: `LogUniform(period_min, period_max)` wrapped in `QD`
-- `eccentricity`: `Beta(0.867, 3.03)` (Kipping 2013)
+- `eccentricity`: `TruncatedNormal(0, 0.5, low=0, high=1)`, a half-normal cut at `e = 1`
+  (`harv.stats.eccentricity.HALF_NORMAL_ECC`; see §Eccentricity disks for why)
 - `phase_peri`: `Uniform(0, 1)`
 - `arg_peri`: `Uniform(0, 2π)`
 - `rv_semiamp` linear prior: `PeriodDependentKPrior(sigma_K0, period_ref)` — a callable
@@ -727,8 +729,8 @@ the ridge, and NUTS mixes no better than with `StandardRV`.
 
 The coordinates use `√e` rather than `e` because of the prior. The area element on the
 disk is `e^{1/2} d(e^{1/2}) dω = de dω / 2`, so a prior `p(e)` with uniform `ω` has
-density `p(e) / π` in these coordinates: flat for uniform `e`, and only a mild cusp
-(`∝ e^{-0.133}`) for the Kipping prior. In `(e cos ω, e sin ω)` the same prior is
+density `p(e) / π` in these coordinates: flat for uniform `e`, flat at the origin for
+the default half-normal, and only a mild cusp (`∝ e^{-0.133}`) for the Kipping prior. In `(e cos ω, e sin ω)` the same prior is
 `p(e) / (2π e)`, whose spike at the origin NUTS under-samples (measured: the 1% quantile
 of `e` came out ~10× too large). `e = x² + y²` also has a finite gradient at the origin.
 
@@ -742,9 +744,9 @@ Passing `phase_peri=` raises `TypeError`, since `SqrtEccRV` has no such paramete
 and the override would otherwise be silently ignored as an extension prior. A `mean_longitude=` override must carry an angle unit (e.g.
 `QD(dist.Uniform(0, 2π), "rad")`), as for `arg_peri`.
 
-- `sqrte_cosw`, `sqrte_sinw`: `joint(("sqrte_cosw", "sqrte_sinw"), KippingDisk())`,
-  the Kipping (2013) eccentricity prior with uniform `omega`, written as a density on
-  the unit disk (see §Joint nonlinear priors and §`KippingDisk`)
+- `sqrte_cosw`, `sqrte_sinw`: `joint(("sqrte_cosw", "sqrte_sinw"), HalfNormalDisk())`,
+  the default half-normal eccentricity prior with uniform `omega`, written as a density
+  on the unit disk (see §Joint nonlinear priors and §Eccentricity disks)
 
 This is the same prior `StandardRV` puts on `(eccentricity, arg_peri)`, so the two
 parameterizations target the same posterior and converting samples between them changes
@@ -859,7 +861,7 @@ RV+astrometry fits must use `StandardGaiaAstrometry`.
 sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
 `HarvPrior` with:
 
-- Nonlinear: `period` (log-uniform), `eccentricity` (Kipping 2013),
+- Nonlinear: `period` (log-uniform), `eccentricity` (half-normal, as `StandardRV`),
   `phase_peri` (`Uniform(0, 1)`).
 - Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax` -- same defaults as
   `StandardGaiaAstrometry.default_prior`, including `scale_parallax`.
@@ -3045,18 +3047,32 @@ outside it (so stale samples from a wider prior get `ln_prior = -inf`), with a r
 `biject_to(unit_disk)` so NUTS can sample it. On `(sqrte_cosw, sqrte_sinw)` it
 implies a uniform `e`.
 
-### `KippingDisk`
+### Eccentricity disks
 
-`harv.stats.KippingDisk` is the Kipping (2013) eccentricity prior,
-`e ~ Beta(0.867, 3.03)`, with `omega ~ Uniform(-π, π)`, as a distribution over
-`(√e cos ω, √e sin ω)`. `event_shape=(2,)`, no parameters, and `support = unit_disk`,
-so it reuses `UnitDisk`'s bijector under NUTS. The density is
-`log_prob = Beta.log_prob(e) - log(π)` with `e = x² + y²`, for `e < 1`, and `-inf`
+`harv.stats.eccentricity` holds the two 1-D eccentricity priors and, for each, a
+distribution over `(√e cos ω, √e sin ω)` with `omega ~ Uniform(-π, π)`:
+
+| 1-D prior | disk | |
+| --- | --- | --- |
+| `HALF_NORMAL_ECC = TruncatedNormal(0, 0.5, low=0, high=1)` | `harv.stats.HalfNormalDisk` | the default of every `default_prior` |
+| `KIPPING_2013_ECC = Beta(0.867, 3.03)` (Kipping 2013) | `harv.stats.KippingDisk` | opt-in; thejoker's default |
+
+The default serves exoplanets, binaries and compact objects alike. Its mode is at
+`e = 0`, where tides leave many short-period orbits, and it falls monotonically to 13.5%
+of that density at `e = 1`. It still puts 12% of its mass above `e = 0.7`, where Kipping
+puts 2% (Gaia BH3 has `e ≈ 0.73`), and 17% below `e = 0.1`. It is also much cheaper to
+sample than the Beta (inverse CDF, no gamma rejection loop). To reproduce thejoker's prior,
+pass `eccentricity=dist.Beta(0.867, 3.03)`, or `**joint(("sqrte_cosw", "sqrte_sinw"),
+KippingDisk())` under `SqrtEccRV`.
+
+Both disks share `AbstractEccentricityDisk`, whose final subclasses only set the class
+attribute `ecc_prior`. `event_shape=(2,)`, no parameters, and `support = unit_disk`, so
+they reuse `UnitDisk`'s bijector under NUTS. The density is
+`log_prob = ecc_prior.log_prob(e) - log(π)` with `e = x² + y²`, for `e < 1`, and `-inf`
 outside the open disk. Integer inputs are promoted to float. `e` is clamped to
-`[tiny, 1 − eps]` of its dtype so the origin gives a finite value and gradient. The Beta parameters live in
-`harv.stats.kipping_disk.KIPPING_2013_ECC` and are shared with `StandardRV`'s
-`eccentricity` prior. It is the default joint prior on `("sqrte_cosw", "sqrte_sinw")`
-in `SqrtEccRV.default_prior`.
+`[tiny, 1 − eps]` of its dtype so the origin gives a finite value and gradient (the
+Kipping density diverges there). `HalfNormalDisk` is the default joint prior on
+`("sqrte_cosw", "sqrte_sinw")` in `SqrtEccRV.default_prior`.
 
 ### Support-constrained and mixture linear priors (`harv.stats.marginalized`)
 

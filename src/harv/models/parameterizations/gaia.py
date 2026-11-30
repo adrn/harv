@@ -40,7 +40,7 @@ from harv.models.priors._helpers import (
     _make_pos_prior,
     _make_semi_major_axis_prior,
 )
-from harv.stats.kipping_disk import KIPPING_2013_ECC
+from harv.stats.eccentricity import HALF_NORMAL_ECC
 
 if TYPE_CHECKING:
     from harv.data.datasets import GaiaAstrometryData
@@ -233,7 +233,7 @@ class StandardGaiaAstrometry(AbstractParameterization):
         Nonlinear priors:
 
         - ``period``: log-uniform on ``[period_min, period_max]``.
-        - ``eccentricity``: Kipping (2013) Beta prior.
+        - ``eccentricity``: ``TruncatedNormal(0, 0.5, low=0, high=1)``.
         - ``phase_peri``: ``Uniform(0, 1)``.
         - ``arg_peri``, ``lon_asc_node``: ``Uniform(0, 2*pi)``.
         - ``cos_i``: ``Uniform(-1, 1)`` -- isotropic orbit orientations.
@@ -310,7 +310,7 @@ class StandardGaiaAstrometry(AbstractParameterization):
                 period_max=period_max,
                 period=kwargs.pop("period", None),
             ),
-            "eccentricity": KIPPING_2013_ECC,
+            "eccentricity": HALF_NORMAL_ECC,
             "phase_peri": dist.Uniform(0.0, 1.0),
             "cos_i": dist.Uniform(-1.0, 1.0),
             "arg_peri": QuantityDistribution(dist.Uniform(0.0, 2.0 * jnp.pi), "rad"),
@@ -668,7 +668,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
         Nonlinear priors:
 
         - ``period``: log-uniform on ``[period_min, period_max]``.
-        - ``eccentricity``: Kipping (2013) Beta prior.
+        - ``eccentricity``: ``TruncatedNormal(0, 0.5, low=0, high=1)``.
         - ``phase_peri``: ``Uniform(0, 1)``.
 
         Linear priors:
@@ -697,7 +697,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
                 period_max=period_max,
                 period=kwargs.pop("period", None),
             ),
-            "eccentricity": KIPPING_2013_ECC,
+            "eccentricity": HALF_NORMAL_ECC,
             "phase_peri": dist.Uniform(0.0, 1.0),
         }
         linear_priors: dict[str, LinearPriorDist] = {

@@ -33,8 +33,8 @@ from harv.models.priors._helpers import (
     _make_rv_semiamp_prior,
     _make_vsys_prior,
 )
-from harv.stats import KippingDisk
-from harv.stats.kipping_disk import KIPPING_2013_ECC
+from harv.stats import HalfNormalDisk
+from harv.stats.eccentricity import HALF_NORMAL_ECC
 
 
 @final
@@ -152,7 +152,7 @@ class StandardRV(AbstractParameterization):
                 period_max=period_max,
                 period=kwargs.pop("period", None),
             ),
-            "eccentricity": KIPPING_2013_ECC,
+            "eccentricity": HALF_NORMAL_ECC,
             "phase_peri": dist.Uniform(0.0, 1.0),
             "arg_peri": QuantityDistribution(dist.Uniform(0.0, 2.0 * jnp.pi), "rad"),
         }
@@ -297,9 +297,9 @@ class SqrtEccRV(AbstractParameterization):
 
         - ``period``: log-uniform on ``[period_min, period_max]``.
         - ``sqrte_cosw``, ``sqrte_sinw``:
-          ``joint(("sqrte_cosw", "sqrte_sinw"), KippingDisk())``, the Kipping (2013)
-          ``e ~ Beta(0.867, 3.03)`` with uniform ``omega``, so every draw is a bound
-          orbit (``e < 1``).
+          ``joint(("sqrte_cosw", "sqrte_sinw"), HalfNormalDisk())``,
+          ``e ~ TruncatedNormal(0, 0.5, low=0, high=1)`` with uniform ``omega``, so
+          every draw is a bound orbit (``e < 1``).
         - ``mean_longitude``: ``Uniform(0, 2*pi)`` in ``rad``.
 
         Linear priors are the same as :meth:`StandardRV.default_prior`.
@@ -338,7 +338,7 @@ class SqrtEccRV(AbstractParameterization):
                 period_max=period_max,
                 period=kwargs.pop("period", None),
             ),
-            **joint(("sqrte_cosw", "sqrte_sinw"), KippingDisk()),
+            **joint(("sqrte_cosw", "sqrte_sinw"), HalfNormalDisk()),
             "mean_longitude": QuantityDistribution(
                 dist.Uniform(0.0, 2.0 * jnp.pi), "rad"
             ),
