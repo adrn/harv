@@ -1957,7 +1957,7 @@ A module-level factory (not a classmethod on `HarvPrior`) because SB2 is a
 joint composition of two `StandardRV` components rather than a single
 parameterization.  Pairs naturally with `JointModel.for_sb2(prior=...)`.
 
-Same orbital defaults as `default_rv` but with linear parameters keyed by
+Same orbital defaults as `StandardRV.default_prior` but with linear parameters keyed by
 component name:
 
 - `{component_names[0]}.rv_semiamp`, `{component_names[1]}.rv_semiamp`: both use

@@ -43,8 +43,8 @@ class HarvPrior(eqx.Module):
     parameters. It is agnostic to data type - the sampler determines which parameters
     are required based on the provided data.
 
-    We recommend using the "default" factory constructors (e.g. ``default_rv()``,
-    ``default_gaia_astrometry()``, etc.), which set up sensible priors for common use
+    We recommend the parameterizations' ``default_prior()`` methods (e.g.
+    ``StandardRV().default_prior(...)``), which set up sensible priors for common use
     cases.
 
     **Nonlinear parameterization:**
@@ -85,8 +85,6 @@ class HarvPrior(eqx.Module):
         - ``dist.HalfNormal``, ``dist.Delta``, etc. -- non-Gaussian, sampled
           explicitly alongside nonlinear params.
 
-        When using ``default_rv()`` with ``offsets``, the non-reference offset
-        priors are automatically included as linear parameters.
     extension_priors
         Priors for extension parameters declared via ``extra_params()``.
 
