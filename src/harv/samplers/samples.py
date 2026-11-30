@@ -1366,10 +1366,11 @@ class Samples(eqx.Module):
             with ``return_logprobs=True``), or if every ``ln_posterior`` is NaN.
         """
         ln_post = self.ln_posterior
-        idx = int(jnp.argmax(jnp.where(jnp.isnan(ln_post), -jnp.inf, ln_post)))
-        if jnp.isnan(ln_post[idx]):
+        if jnp.all(jnp.isnan(ln_post)):
             msg = "every ln_posterior is NaN, so there is no MAP sample."
             raise ValueError(msg)
+        # NaN never equals nanmax, so a tie at -inf cannot land on a NaN entry.
+        idx = int(jnp.argmax(ln_post == jnp.nanmax(ln_post)))
         map_sample = self[idx]
         if return_index:
             return map_sample, idx

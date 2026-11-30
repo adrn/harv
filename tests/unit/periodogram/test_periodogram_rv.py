@@ -157,8 +157,12 @@ class TestApi:
 
     @pytest.mark.parametrize(
         ("delta", "expected"),
-        [([jnp.nan, 1.0, 3.0, 2.0], 1.0 / 3.0), ([jnp.nan] * 4, jnp.nan)],
-        ids=["skips-nan", "all-nan"],
+        [
+            ([jnp.nan, 1.0, 3.0, 2.0], 1.0 / 3.0),
+            ([jnp.nan, -jnp.inf, -jnp.inf, -jnp.inf], 1.0 / 2.0),
+            ([jnp.nan] * 4, jnp.nan),
+        ],
+        ids=["skips-nan", "nan-before-neg-inf", "all-nan"],
     )
     def test_max_period_ignores_nan(self, delta, expected):
         result = hp.PeriodogramResult(
@@ -521,6 +525,11 @@ class TestJitVmap:
                     ustrip("day", got.time_span[i]),
                     ustrip("day", want.time_span),
                     rtol=1e-5,
+                )
+                # Methods are per-source: vmap them over a batched result.
+                np.testing.assert_allclose(
+                    ustrip("day", jax.vmap(lambda r: r.max_period())(got)[i]),
+                    ustrip("day", want.max_period()),
                 )
 
     def test_vmap_profile_mode(self):

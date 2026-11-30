@@ -3472,7 +3472,9 @@ Everything else `periodogram` does in Python is static — `n_obs` and the
 static fields, and prior validation happens once at trace time (its
 `UserWarning`s likewise fire once per trace, not per source). The whole
 `PeriodogramResult` returns from the trace: `n_terms` and `statistic` stay
-static, and `time_span` is a traced scalar rather than a concrete one.
+static, and `time_span` is a traced scalar rather than a concrete one. Its methods
+and `period` are per-source (typed 1-D), so on a batched result vmap them too,
+e.g. `jax.vmap(lambda r: r.max_period())(result)`.
 
 ### Priors are explicit
 

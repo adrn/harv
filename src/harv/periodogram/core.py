@@ -103,10 +103,12 @@ class PeriodogramResult(eqx.Module):
     def max_period(self) -> ScalarQTime:
         """Trial period with the highest ``delta_ln_likelihood``, skipping NaN.
 
-        NaN if every value is NaN (not a raise, so it stays traceable).
+        NaN if every value is NaN (not a raise, so it stays traceable). For a
+        result batched over sources, ``jax.vmap`` this method too.
         """
         d = self.delta_ln_likelihood
-        best = self.period[jnp.argmax(jnp.where(jnp.isnan(d), -jnp.inf, d))]
+        # NaN never equals nanmax, so a tie at -inf cannot land on a NaN entry.
+        best = self.period[jnp.argmax(d == jnp.nanmax(d))]
         return cast(
             "ScalarQTime", best * jnp.where(jnp.all(jnp.isnan(d)), jnp.nan, 1.0)
         )

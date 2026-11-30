@@ -113,7 +113,12 @@ class TestLogProbStorage:
         assert map_s.n_samples == 1
         assert jnp.allclose(map_s["period"].value, s["period"].value[expected])
 
-    def test_map_sample_skips_nan(self):
+    @pytest.mark.parametrize(
+        ("ln_like", "expected"),
+        [([jnp.nan, 1.0, 2.0], 2), ([jnp.nan, -jnp.inf, -jnp.inf], 1)],
+        ids=["finite", "nan-before-neg-inf"],
+    )
+    def test_map_sample_skips_nan(self, ln_like, expected):
         """A NaN ln_posterior is never the MAP (e.g. a diverged optimize candidate)."""
         s = _rv_samples(n=3, with_logprobs=True)
         s = Samples(
@@ -121,10 +126,10 @@ class TestLogProbStorage:
             linear=s.linear,
             model_type=s.model_type,
             metadata=s.metadata,
-            ln_likelihood=jnp.array([jnp.nan, 1.0, 2.0]),
+            ln_likelihood=jnp.array(ln_like),
             ln_prior=jnp.zeros(3),
         )
-        assert s.map_sample(return_index=True)[1] == 2
+        assert s.map_sample(return_index=True)[1] == expected
 
     def test_map_sample_all_nan_raises(self):
         s = _rv_samples(n=3, with_logprobs=True)
