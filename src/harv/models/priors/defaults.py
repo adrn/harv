@@ -19,7 +19,7 @@ from harv.models.priors._helpers import (
     _make_vsys_prior,
 )
 from harv.models.priors.prior import HarvPrior
-from harv.stats.kipping_disk import KIPPING_2013_ECC
+from harv.stats.eccentricity import HALF_NORMAL_ECC
 
 __all__ = ("default_sb2_prior",)
 
@@ -43,8 +43,8 @@ def default_sb2_prior(
     :meth:`harv.models.JointModel.for_sb2` (``JointModel.for_sb2(prior=...)``).
 
     Both semi-amplitudes use the same period-dependent scaling as
-    :meth:`HarvPrior.default_rv`.  The systemic velocity prior is a fixed
-    Gaussian.
+    :meth:`~harv.models.StandardRV.default_prior`.  The systemic velocity prior is a
+    fixed Gaussian.
 
     **The two semi-amplitudes have opposite signs by default.**  The secondary's
     antiphase motion is carried by a *negative* ``rv_semiamp``, not by
@@ -110,7 +110,7 @@ def default_sb2_prior(
     Examples
     --------
     >>> from unxt import Q
-    >>> from harv.samplers import default_sb2_prior
+    >>> from harv.models import default_sb2_prior
     >>> sorted(
     ...     default_sb2_prior(
     ...         period_min=Q(2.0, "day"),
@@ -136,7 +136,7 @@ def default_sb2_prior(
             period_max=period_max,
             period=kwargs.pop("period", None),
         ),
-        "eccentricity": KIPPING_2013_ECC,
+        "eccentricity": HALF_NORMAL_ECC,
         "phase_peri": dist.Uniform(0.0, 1.0),
         "arg_peri": QuantityDistribution(dist.Uniform(0.0, 2.0 * jnp.pi), "rad"),
     }

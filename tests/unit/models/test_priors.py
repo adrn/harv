@@ -29,7 +29,8 @@ from harv.models.priors import (
     default_sb2_prior,
 )
 from harv.models.priors.callables import PeriodDependentKPrior
-from harv.stats import KippingDisk, UnitDisk
+from harv.stats import HalfNormalDisk, UnitDisk
+from harv.stats.eccentricity import HALF_NORMAL_ECC
 
 # Common default_rv kwargs used throughout tests
 _DEFAULT_RV_KWARGS = {
@@ -175,6 +176,33 @@ class TestHarvPriorRV:
             "arg_peri",
         }
         assert samples["arg_peri"].shape == (100,)
+
+
+class TestDefaultEccentricityPrior:
+    """Every default prior puts the half-normal on eccentricity (spec §StandardRV)."""
+
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda: hm.StandardRV().default_prior(**_DEFAULT_RV_KWARGS),
+            lambda: default_sb2_prior(**_DEFAULT_RV_KWARGS),
+            lambda: hm.StandardGaiaAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS),
+            lambda: ThieleInnesGaiaAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS),
+        ],
+        ids=[
+            "StandardRV",
+            "sb2",
+            "StandardGaiaAstrometry",
+            "ThieleInnesGaiaAstrometry",
+        ],
+    )
+    def test_eccentricity_is_half_normal(self, make):
+        assert make().nonlinear_priors["eccentricity"] is HALF_NORMAL_ECC
+
+    def test_sqrt_ecc_rv_is_half_normal_disk(self):
+        prior = hm.SqrtEccRV().default_prior(**_DEFAULT_RV_KWARGS)
+        for name in ("sqrte_cosw", "sqrte_sinw"):
+            assert isinstance(prior.nonlinear_priors[name].distribution, HalfNormalDisk)
 
 
 class TestParameterOverrides:
@@ -885,7 +913,7 @@ class TestJointPrior:
         "other",
         [
             UnitDisk(),  # a different distribution
-            QD(KippingDisk(), ("", "deg")),  # same distribution, different units
+            QD(HalfNormalDisk(), ("", "deg")),  # same distribution, different units
         ],
     )
     def test_tree_at_conflicting_joint_copy_raises_downstream(self, other):

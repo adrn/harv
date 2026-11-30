@@ -326,23 +326,25 @@ class RejectionSampler(AbstractSampler):
 
     Examples
     --------
-    >>> from unxt import Q
+    >>> import jax
     >>> import jax.numpy as jnp
-    >>> from harv import HarvPrior, RejectionSampler, RVData
-    >>> from harv.models.rv import RVModel
-    >>> data = RVData(  # doctest: +SKIP
+    >>> from unxt import Q
+    >>> from harv import RejectionSampler, RVData, RVModel, StandardRV
+    >>> data = RVData(
     ...     time=Q(jnp.linspace(0, 100, 5), "day"),
     ...     rv=Q(jnp.zeros(5), "km/s"),
     ...     rv_err=Q(jnp.full(5, 1.0), "km/s"),
     ... )
-    >>> prior = HarvPrior.default_rv(  # doctest: +SKIP
+    >>> prior = StandardRV().default_prior(
     ...     period_min=Q(2.0, "day"),
     ...     period_max=Q(1000.0, "day"),
     ...     sigma_K0=Q(30.0, "km/s"),
     ...     sigma_v0=Q(50.0, "km/s"),
     ... )
-    >>> sampler = RejectionSampler(prior, RVModel())  # doctest: +SKIP
-    >>> samples = sampler.run(data, n_prior_samples=100_000)  # doctest: +SKIP
+    >>> sampler = RejectionSampler(prior, RVModel())
+    >>> samples = sampler.run(data, key=jax.random.key(0), n_prior_samples=10_000)
+    >>> samples.n_samples > 0
+    True
     """
 
     batch_size: int = eqx.field(static=True, default=100_000)

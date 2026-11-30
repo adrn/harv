@@ -8,7 +8,7 @@ from jax.test_util import check_grads
 
 from harv.kepler._kepler_solver import kepler
 
-ECCS = (0.0, 0.1, 0.5, 0.78, 0.9, 0.99, 0.999, 0.9999)
+ECCS = (0.0, 0.1, 0.5, 0.78, 0.9, 0.99, 0.999, 0.9999, 0.99999)
 
 
 def _mean_anomalies() -> np.ndarray:
@@ -49,6 +49,17 @@ def test_matches_converged_newton(e: float) -> None:
     sin_ref, cos_ref = _newton(M, e)
     np.testing.assert_allclose(sin_f, sin_ref, rtol=0, atol=_tolerance(e))
     np.testing.assert_allclose(cos_f, cos_ref, rtol=0, atol=_tolerance(e))
+
+
+@pytest.mark.parametrize("e", [1 - 1e-8, 1 - 1e-12])
+def test_finite_beyond_accuracy_contract(e: float) -> None:
+    """Past e = 0.99999, which the default prior still draws, (sin f, cos f) stay
+    finite and within 1e-8 of the unit circle (a NaN fails the allclose).
+
+    The worst case, measured at 9.4e-9, is e = 1 - 1e-8 at M = +-1e-12.
+    """
+    sin_f, cos_f = (np.asarray(x) for x in kepler(jnp.asarray(_mean_anomalies()), e))
+    np.testing.assert_allclose(sin_f**2 + cos_f**2, 1.0, rtol=0, atol=2e-8)
 
 
 @pytest.mark.parametrize("e", ECCS)

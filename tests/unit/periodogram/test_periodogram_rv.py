@@ -155,6 +155,27 @@ class TestApi:
             float(p[jnp.argmax(result.delta_ln_likelihood)]),
         )
 
+    @pytest.mark.parametrize(
+        ("delta", "expected"),
+        [
+            ([jnp.nan, 1.0, 3.0, 2.0], 1.0 / 3.0),
+            ([jnp.nan, -jnp.inf, -jnp.inf, -jnp.inf], 1.0 / 2.0),
+            ([jnp.nan] * 4, jnp.nan),
+        ],
+        ids=["skips-nan", "nan-before-neg-inf", "all-nan"],
+    )
+    def test_max_period_ignores_nan(self, delta, expected):
+        result = hp.PeriodogramResult(
+            frequency=Q(jnp.arange(1.0, 5.0), "1/day"),
+            delta_ln_likelihood=jnp.asarray(delta),
+            ln_likelihood_base=jnp.asarray(0.0),
+            time_span=Q(10.0, "day"),
+            time_ref=Q(0.0, "day"),
+        )
+        for fn in (lambda r: r.max_period(), jax.jit(lambda r: r.max_period())):
+            got = ustrip("day", fn(result))
+            np.testing.assert_allclose(got, expected)
+
     def test_unsupported_data_type_raises(self):
         class FakeData:
             pass
@@ -504,6 +525,11 @@ class TestJitVmap:
                     ustrip("day", got.time_span[i]),
                     ustrip("day", want.time_span),
                     rtol=1e-5,
+                )
+                # Methods are per-source: vmap them over a batched result.
+                np.testing.assert_allclose(
+                    ustrip("day", jax.vmap(lambda r: r.max_period())(got)[i]),
+                    ustrip("day", want.max_period()),
                 )
 
     def test_vmap_profile_mode(self):

@@ -352,7 +352,7 @@ class TestSqrtEccDefaultPriorIsEvaluable:
         assert jnp.isfinite(samples.metadata["max_ln_likelihood"])
 
     def test_default_prior_stays_in_unit_disk(self):
-        """The joint KippingDisk default never draws an unbound orbit."""
+        """The joint HalfNormalDisk default never draws an unbound orbit."""
         prior, model = self._prior_and_model()
         cache = prior.sample(4000, key=jr.key(0), model=model)
         ecc = cache["sqrte_cosw"] ** 2 + cache["sqrte_sinw"] ** 2
@@ -401,8 +401,9 @@ class TestSqrtEccNumpyro:
     @staticmethod
     def _check(samples: Any) -> None:
         # Closed disk: a constrained optimizer can saturate the bijector onto
-        # the boundary, but never past it. KippingDisk is zero on the rim, so a
-        # saturated point has ln_prior = -inf; it must never be NaN.
+        # the boundary, but never past it. HalfNormalDisk.log_prob is -inf from
+        # the rim outward, so a saturated point has ln_prior = -inf; it must never
+        # be NaN.
         sqrte_cosw, sqrte_sinw = samples["sqrte_cosw"], samples["sqrte_sinw"]
         assert "sqrte_cosw,sqrte_sinw" not in samples.nonlinear
         assert bool(qnp.all(sqrte_cosw**2 + sqrte_sinw**2 <= 1))

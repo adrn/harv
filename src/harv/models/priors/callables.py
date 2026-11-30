@@ -58,7 +58,7 @@ class PeriodDependentKPrior(eqx.Module):
     -----
     This class implements the ``LinearPriorCallable`` protocol and is the default
     ``linear_priors`` returned by
-    :meth:`~harv.models.priors.HarvPrior.default_rv`.
+    :meth:`~harv.models.StandardRV.default_prior`.
 
     References
     ----------
@@ -74,7 +74,7 @@ class PeriodDependentKPrior(eqx.Module):
     Unit("km / s")
 
     Used as the default ``linear_priors`` for ``rv_semiamp`` in
-    :meth:`~harv.models.priors.HarvPrior.default_rv`.  Called with a dict of
+    :meth:`~harv.models.StandardRV.default_prior`.  Called with a dict of
     parameter values to condition on the nonlinear parameters:
 
     >>> qd = prior({"period": Q(100.0, "day"), "eccentricity": 0.3})
