@@ -8,6 +8,7 @@ End-to-end analyses of real systems with harv.
 population-binary-fraction
 kepler-periodogram
 Gaia-4
+nested-sampling
 <!-- HD285968
 gaia-bh3 -->
 ::::
