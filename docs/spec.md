@@ -3067,8 +3067,10 @@ sample than the Beta (inverse CDF, no gamma rejection loop). To reproduce thejok
 pass `eccentricity=dist.Beta(0.867, 3.03)`, or `**joint(("sqrte_cosw", "sqrte_sinw"),
 KippingDisk())` under `SqrtEccRV`.
 
-Both disks share `AbstractEccentricityDisk`, whose final subclasses only set the class
-attribute `ecc_prior`. `event_shape=(2,)`, no parameters, and `support = unit_disk`, so
+Both disks share `AbstractEccentricityDisk`, whose abstract property `ecc_prior` each
+final subclass sets as a class attribute; the base cannot be instantiated. (numpyro's
+`DistributionMeta` conflicts with `ABCMeta`, so the base uses a private metaclass that
+combines the two.) `event_shape=(2,)`, no parameters, and `support = unit_disk`, so
 they reuse `UnitDisk`'s bijector under NUTS. The density is
 `log_prob = ecc_prior.log_prob(e) - log(π)` with `e = x² + y²`, for `e < 1`, and `-inf`
 outside the open disk. Integer inputs are promoted to float. `e` is clamped to

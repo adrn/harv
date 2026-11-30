@@ -10,6 +10,7 @@ from numpyro.infer import MCMC, NUTS
 from scipy import stats
 
 from harv.stats import HalfNormalDisk, KippingDisk
+from harv.stats.eccentricity import AbstractEccentricityDisk
 
 # Each disk with an independent scipy reference for its e marginal.
 DISKS = pytest.mark.parametrize(
@@ -79,3 +80,8 @@ class TestEccentricityDisk:
         ecc = np.sum(np.asarray(mcmc.get_samples()["x"]) ** 2, axis=-1)
         q05 = np.quantile(ecc, 0.05)
         assert 0.5 * ref.ppf(0.05) < q05 < 1.6 * ref.ppf(0.05)
+
+
+def test_abstract_disk_cannot_be_instantiated():
+    with pytest.raises(TypeError, match="abstract"):
+        AbstractEccentricityDisk()

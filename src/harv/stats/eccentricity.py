@@ -11,12 +11,14 @@ __all__ = (
     "KippingDisk",
 )
 
-from typing import ClassVar, final
+import abc
+from typing import final
 
 import jax
 import jax.numpy as jnp
 import numpyro.distributions as dist
 from jax.typing import ArrayLike
+from numpyro.distributions.distribution import DistributionMeta
 from numpyro.distributions.util import validate_sample
 
 from harv.stats.numpyro_ext import unit_disk
@@ -29,7 +31,11 @@ HALF_NORMAL_ECC = dist.TruncatedNormal(0.0, 0.5, low=0.0, high=1.0)
 KIPPING_2013_ECC = dist.Beta(0.867, 3.03)
 
 
-class AbstractEccentricityDisk(dist.Distribution):
+class _AbstractDistributionMeta(DistributionMeta, abc.ABCMeta):
+    """numpyro's metaclass plus ``ABCMeta``, so a ``Distribution`` can be abstract."""
+
+
+class AbstractEccentricityDisk(dist.Distribution, metaclass=_AbstractDistributionMeta):
     """An eccentricity prior with uniform ``omega``, on the unit disk.
 
     The coordinates are ``(sqrt(e) cos(omega), sqrt(e) sin(omega))``, with
@@ -39,8 +45,12 @@ class AbstractEccentricityDisk(dist.Distribution):
     bijector. Concrete subclasses set ``ecc_prior``.
     """
 
-    ecc_prior: ClassVar[dist.Distribution]
     support = unit_disk
+
+    @property
+    @abc.abstractmethod
+    def ecc_prior(self) -> dist.Distribution:
+        """The 1-D prior on ``e``; a subclass sets it as a class attribute."""
 
     def __init__(self, *, validate_args: bool | None = None) -> None:
         super().__init__(batch_shape=(), event_shape=(2,), validate_args=validate_args)
