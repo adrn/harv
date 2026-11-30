@@ -7,7 +7,6 @@
 :hidden:
 
 Home <self>
-concepts
 sharp-bits
 tutorials/index
 api/index
@@ -49,10 +48,10 @@ whose orbits are not well constrained.
 
 ### Where to go next
 
-- {doc}`getting-started`: installation and first examples.
+- {doc}`tutorials/getting-started`: the main ideas behind harv and how its pieces fit
+  together.
 - {doc}`tutorials/index`: worked examples for radial velocities, *Gaia* astrometry, and
   case studies.
-- {doc}`Key concepts <concepts>`: the main modeling ideas behind harv.
 - {doc}`sharp-bits`: conventions and pitfalls for users new to JAX, NumPyro, or unxt.
 - {doc}`api/index`: the documentation for each class and function.
 - [The harv paper][arxiv-link]: the methods, derivations, case studies, and benchmarks.
@@ -100,6 +99,17 @@ pip install -e .  # editable mode
 :::
 
 ::::
+
+To run on an NVIDIA GPU, install one of the CUDA extras instead, e.g.
+`pip install 'harv[cuda13]'` or `uv add 'harv[cuda12]'`. These forward to jax's own
+extras (`harv[cuda13]` is `harv` plus `jax[cuda13]`) and pull in the CUDA runtime as
+wheels, so there is nothing to install system-wide. They are Linux-only and resolve to
+nothing on other platforms, so installing one on a Mac gives the CPU build. Quote the
+extras: `zsh` (the default shell on macOS) treats the square brackets as a glob and
+will refuse the unquoted form.
+
+To try harv without installing anything, `uv run --with harv python` starts a
+temporary interpreter with harv installed.
 
 <!-- LINKS -->
 
