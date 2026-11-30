@@ -3451,7 +3451,9 @@ periodogram(
 base model is period-dependent), `time_span`, `time_ref`, optional
 `per_dataset` (per-dataset Δ for container inputs), and static `n_terms` and
 `statistic` (`"marginal"` | `"profile"`); plus `period` (property,
-`1/frequency`), `max_period()`, and `plot(ax=None, x="period" | "frequency")`.
+`1/frequency`), `max_period()` (the period with the highest non-NaN
+`delta_ln_likelihood`; NaN if all are NaN, so it stays traceable), and
+`plot(ax=None, x="period" | "frequency")`.
 
 **`jax.jit` / `jax.vmap` over sources.** `periodogram` is traceable, and
 `jax.vmap` over a batched data pytree gives one periodogram per source, in
