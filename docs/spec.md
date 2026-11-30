@@ -2952,6 +2952,8 @@ component's model and raise for joint samples (use `component(name)` first).
 
 - `map_sample(return_index=False) -> Samples` — the maximum a posteriori sample
   (highest `ln_posterior`), as a length-1 `Samples`. Requires `return_logprobs`.
+  NaN `ln_posterior` values are never selected, so a diverged `optimize` candidate
+  cannot become the warm start; `ValueError` if every value is NaN.
 - `acceptance_diagnostics(*, min_evidence_ess=MIN_EVIDENCE_ESS) -> dict` —
   whether the rejection run resolved the posterior (see "Interpreting
   acceptance"). Requires `return_evidence_stats`.

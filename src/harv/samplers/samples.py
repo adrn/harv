@@ -1345,7 +1345,9 @@ class Samples(eqx.Module):
     ) -> "Samples | tuple[Samples, int]":
         """Return the maximum a posteriori (MAP) sample.
 
-        Selects the single sample with the highest :attr:`ln_posterior`.
+        Selects the single sample with the highest :attr:`ln_posterior`. Samples
+        whose ``ln_posterior`` is NaN (e.g. an ``optimize`` candidate that
+        diverged) are never selected.
 
         Parameters
         ----------
@@ -1361,9 +1363,13 @@ class Samples(eqx.Module):
         ------
         ValueError
             If per-sample log-probabilities were not stored (run the sampler
-            with ``return_logprobs=True``).
+            with ``return_logprobs=True``), or if every ``ln_posterior`` is NaN.
         """
-        idx = int(jnp.argmax(self.ln_posterior))
+        ln_post = self.ln_posterior
+        idx = int(jnp.argmax(jnp.where(jnp.isnan(ln_post), -jnp.inf, ln_post)))
+        if jnp.isnan(ln_post[idx]):
+            msg = "every ln_posterior is NaN, so there is no MAP sample."
+            raise ValueError(msg)
         map_sample = self[idx]
         if return_index:
             return map_sample, idx
