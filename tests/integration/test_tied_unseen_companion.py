@@ -92,6 +92,11 @@ def data() -> SourceData:
     return SourceData(rv=rv, astro=astro)
 
 
+# optimize() also refines the astrometric mirror, which the RVs reject. Depending on
+# the floating-point path, BFGS can drive that candidate's parallax to exp() underflow,
+# 0.0, outside TruncatedNormal(low=0)'s open support; numpyro warns, the candidate's
+# ln_posterior is non-finite, and map_sample() skips it.
+@pytest.mark.filterwarnings("ignore:Out-of-support values:UserWarning")
 def test_tied_fit_recovers_injected_orbit(data):
     astro_prior = hm.StandardGaiaAstrometry().default_prior(
         period_min=Q(380.0, "day"),
@@ -99,7 +104,9 @@ def test_tied_fit_recovers_injected_orbit(data):
         sigma_a0=Q(1.0, "AU"),
         sigma_pos=Q(10.0, "mas"),
         sigma_vtan=Q(50.0, "km/s"),
-        parallax=QD(ndist.Normal(PARALLAX, 0.5), "mas"),
+        # A true parallax is positive; a Normal lets optimize() reach parallax < 0,
+        # where the parallax-scaled linear prior widths go negative (NaN).
+        parallax=QD(ndist.TruncatedNormal(PARALLAX, 0.5, low=0.0), "mas"),
     )
     prior = HarvPrior(
         nonlinear_priors=astro_prior.nonlinear_priors,
