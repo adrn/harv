@@ -1,0 +1,13 @@
+# %ECSV 1.0
+# ---
+# datatype:
+# - {name: jd, datatype: float64}
+# - {name: rv, datatype: float64}
+# - {name: rv_err, datatype: float64}
+# meta: !!omap
+# - {APOGEE_ID: 2M15323868+4218297}
+# schema: astropy-2.0
+jd rv rv_err
+2456709.95573 -5.547509177471536 0.18687032187725677
+2456717.99435 -55.56428848714974 0.1810240251387006
+2456735.93475 -17.39270118169985 0.1828368041449657

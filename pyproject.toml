@@ -85,6 +85,9 @@ dev = [
     {include-group = "test"},
     {include-group = "docs"},
     {include-group = "nox"},
+    # Only the nested-sampling and population case studies use blackjax, and case
+    # studies are run locally (not on CI), so it is not in the docs group.
+    "blackjax>=1.7.1",
     "hatch",
     "ipykernel",
     "ipywidgets",

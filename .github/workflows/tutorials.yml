@@ -55,7 +55,7 @@ jobs:
         # NOTE: a reminder that the case studies are not executed in CI.
         # TODO: docs/tutorials/astrometry/*.ipynb
         run: |
-          for nb in docs/tutorials/rv/*.ipynb; do
+          for nb in docs/tutorials/getting-started.ipynb docs/tutorials/rv/*.ipynb; do
             echo "Executing $nb"
             uv run --no-sync jupyter nbconvert --to notebook --execute --inplace "$nb"
           done
