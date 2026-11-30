@@ -110,7 +110,7 @@ def default_sb2_prior(
     Examples
     --------
     >>> from unxt import Q
-    >>> from harv.samplers import default_sb2_prior
+    >>> from harv.models import default_sb2_prior
     >>> sorted(
     ...     default_sb2_prior(
     ...         period_min=Q(2.0, "day"),

@@ -153,22 +153,17 @@ class HarvPrior(eqx.Module):
         --------
         >>> import jax
         >>> from unxt import Q
-        >>> from harv.models.priors import HarvPrior
-        >>> sorted(
-        ...     HarvPrior.default_rv(
-        ...         period_min=Q(2.0, "day"),
-        ...         period_max=Q(1000.0, "day"),
-        ...         sigma_K0=Q(30.0, "km/s"),
-        ...         sigma_v0=Q(50.0, "km/s"),
-        ...     ).sample_nonlinear(jax.random.key(0), 10).keys()
-        ... )
-        ['arg_peri', 'eccentricity', 'period', 'phase_peri']
-        >>> HarvPrior.default_rv(
+        >>> from harv import StandardRV
+        >>> prior = StandardRV().default_prior(
         ...     period_min=Q(2.0, "day"),
         ...     period_max=Q(1000.0, "day"),
         ...     sigma_K0=Q(30.0, "km/s"),
         ...     sigma_v0=Q(50.0, "km/s"),
-        ... ).sample_nonlinear(jax.random.key(0), 10)["period"].shape
+        ... )
+        >>> s = prior.sample_nonlinear(10, key=jax.random.key(0))
+        >>> sorted(s)
+        ['arg_peri', 'eccentricity', 'period', 'phase_peri']
+        >>> s["period"].shape
         (10,)
         """
         return _sample_nonlinear(self.nonlinear_priors, n_samples, key=key)
@@ -251,7 +246,7 @@ class HarvPrior(eqx.Module):
         ...     sigma_K0=Q(30.0, "km/s"),
         ...     sigma_v0=Q(50.0, "km/s"),
         ... )
-        >>> samples = prior.sample(jax.random.key(0), 100, model=RVModel())
+        >>> samples = prior.sample(100, key=jax.random.key(0), model=RVModel())
         >>> samples.n_samples
         100
         >>> samples.model_type

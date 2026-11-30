@@ -5,5 +5,5 @@ from sybil.parsers.rest import DocTestParser
 
 pytest_collect_file = Sybil(
     parsers=[DocTestParser()],
-    patterns=["harv/**/*.py"],
+    patterns=["*.py"],
 ).pytest()

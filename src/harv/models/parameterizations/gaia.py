@@ -431,7 +431,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
     Examples
     --------
     >>> from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
-    >>> p = ThieleInnesGaiaAstrometry(a_floor=0.01)
+    >>> p = ThieleInnesGaiaAstrometry(apply_jacobian_correction=True, a_floor=0.01)
     >>> [pp.name for pp in p.nonlinear_params()]
     ['period', 'eccentricity', 'phase_peri']
     >>> [pp.name for pp in p.linear_params()]
