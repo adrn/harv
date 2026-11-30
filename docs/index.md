@@ -23,7 +23,7 @@ We currently support modeling radial velocities, *Gaia* epoch astrometry, or bot
 jointly.
 harv is designed for population inferences of binary star, exoplanet, and compact object
 systems with large spectroscopic surveys and *Gaia* DR4.
-The methods are described in the harv paper ([arXiv:XXXX.XXXXX][arxiv-link]); please
+The methods are described in the harv paper ([arXiv:2611.35085][arxiv-link]); please
 cite it if you use harv.
 
 harv is built on [JAX](https://github.com/google/jax) for JIT and multi-device (e.g.,
@@ -113,9 +113,8 @@ temporary interpreter with harv installed.
 
 <!-- LINKS -->
 
-<!-- TODO: replace XXXX.XXXXX with the arXiv ID of the harv paper once it is posted. -->
-[arxiv-badge]: https://img.shields.io/badge/arXiv-XXXX.XXXXX-b31b1b.svg
-[arxiv-link]: https://arxiv.org/abs/XXXX.XXXXX
+[arxiv-badge]: https://img.shields.io/badge/arXiv-2611.35085-b31b1b.svg
+[arxiv-link]: https://arxiv.org/abs/2611.35085
 
 [equinox]: https://docs.kidger.site/equinox/
 [jax]: https://jax.readthedocs.io/en/latest/
