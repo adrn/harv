@@ -8,7 +8,7 @@ from jax.test_util import check_grads
 
 from harv.kepler._kepler_solver import kepler
 
-ECCS = (0.0, 0.1, 0.5, 0.78, 0.9, 0.99, 0.999, 0.9999)
+ECCS = (0.0, 0.1, 0.5, 0.78, 0.9, 0.99, 0.999, 0.9999, 0.99999)
 
 
 def _mean_anomalies() -> np.ndarray:

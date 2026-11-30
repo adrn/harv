@@ -16,7 +16,7 @@ which in turn follows Raposo-Pulido & Pelaez (2017, MNRAS 467, 1702):
 orvara takes Halley's (second-order) step below ``e = 0.78``; here every element
 takes the Householder step, since a vectorized ``where`` evaluates both branches
 anyway. Against a converged Newton solve, ``E - e sin E - M`` stays at the
-float64 round-off of the range reduction (~1e-14) for every ``e <= 0.9999``.
+float64 round-off of the range reduction (~1e-14) for every ``e <= 0.99999``.
 
 The only transcendental is the ``cbrt`` of the corner starter; everything else is
 arithmetic and ``sqrt``. That matters beyond the call count. As observed with
