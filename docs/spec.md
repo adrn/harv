@@ -1587,6 +1587,13 @@ method that returns a no-argument callable suitable for `numpyro.infer.MCMC`:
 `JointModel.numpyro_model` composes per-component log-probs with shared
 nonlinear sampling.
 
+In both modes, the data log-likelihood (the marginal one when
+`marginalized=True`) enters as a single `numpyro.factor` site named `"ln_lik"`.
+The site name is public: `numpyro.handlers.block(model, hide=["ln_lik"])` is the
+prior model, and `numpyro.infer.util.log_likelihood(model, params)["ln_lik"]`
+evaluates the likelihood, which is how other inference libraries use a harv model
+(see the nested-sampling case study).
+
 Every model function harv returns, including `NumpyroSampler`'s `extra_model`
 variant, runs inside `numpyro.validation_enabled(False)`. numpyro ≥ 0.22 validates
 distribution arguments by default, and NUTS traces the model eagerly at
