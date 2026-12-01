@@ -1687,6 +1687,33 @@ class Samples(eqx.Module):
 
         return jax.vmap(_one)(nonlinear_for_model, linear_stripped)
 
+    def outlier_probability(self, data: AbstractData, model: Any) -> jax.Array:
+        """Per-sample probability that each measurement is an outlier.
+
+        Evaluates the model's ``outlier_probability`` (the responsibility of its
+        :class:`~harv.models.extensions.OutlierMixture`) at every sample. Its mean
+        over the samples (weighted by ``self["weight"]`` for ``top_k`` output) is
+        the posterior probability that each measurement is an outlier.
+
+        Parameters
+        ----------
+        data
+            The data the samples were fit to.
+        model
+            The component model used for the fit; it must carry an OutlierMixture.
+
+        Returns
+        -------
+            Array of shape ``(n_samples, n_obs)``.
+        """
+        self._require_single_component("outlier_probability")
+        nonlinear_for_model, linear_stripped = _assemble_sample_params(
+            self, model, data, i=None
+        )
+        return jax.vmap(lambda nl, lin: model.outlier_probability(nl, lin, data))(
+            nonlinear_for_model, linear_stripped
+        )
+
     def reduced_chi2(
         self, data: AbstractData, model: Any, *, dof: int | None = None
     ) -> jax.Array:

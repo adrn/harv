@@ -245,6 +245,7 @@ src/harv/
 │   │   ├── jitter.py        # Jitter (excess variance)
 │   │   ├── trend.py         # MonomialTrend
 │   │   ├── multi_survey.py  # MultiSurveyOffset
+│   │   ├── outliers.py      # OutlierMixture (per-measurement outlier mixture)
 │   │   └── gp.py            # GP (Gaussian Process covariance)
 │   ├── component.py         # AbstractComponentModel (marginalization, numpyro)
 │   ├── rv.py                # RVModel (final)
@@ -1188,6 +1189,46 @@ gp = GP(
 
 Requires `tinygp` (optional dependency).
 
+### `OutlierMixture`
+
+A per-measurement outlier mixture. Each measurement is an inlier,
+`y_n ~ N(mu_n, c_n)`, with probability `1 - f_out`, or an outlier,
+`y_n ~ N(mu_n, c_n + s_out**2)`, with probability `f_out`. `mu_n` is the model
+prediction and `c_n` the variance after the extensions listed before this one
+(e.g. `Jitter`), so the outlier component is centred on the model. The derivation,
+including why the marginal likelihood has no closed form and how the rejection
+sampler estimates it, is in `docs/outlier-likelihood.md`.
+
+```python
+from harv.models.extensions import OutlierMixture
+ext = OutlierMixture(scale=Q(20.0, "km/s"))  # s_out, in units of the observations
+```
+
+- `scale` (required, a `Quantity`): the fixed outlier scale `s_out`, converted to
+  the observations' unit at evaluation time (`scale_value(data)`).
+- Declares one nonlinear parameter, `outlier_fraction` (`f_out`, dimensionless).
+  Its prior goes in `extension_priors` like `jitter`'s
+  (`default_prior(..., outlier_fraction=dist.Beta(1, 10))`), and the samplers
+  validate that it is present.
+- **Outlier flags** `b_n` are not a parameter. They travel in the values dict
+  under `"outlier_flag"` (shape `(n_obs,)`, values in `[0, 1]`; `"comp.outlier_flag"`
+  in a `JointModel`). Given flags, `modify_covariance` adds `b_n * s_out**2` to the
+  diagonal, so `log_prob` returns the flag-conditional marginal likelihood
+  `G(theta, b)`. Without flags the covariance is unchanged: `chi_squared` and the
+  plots use the inlier variances.
+- **Marginalized evaluation needs flags.** With an `OutlierMixture` attached and no
+  `"outlier_flag"` in the values, the marginalized `log_prob`,
+  `sample_conditional_linear`, and the marginalized numpyro model raise
+  `ValueError`: the mixture marginal has no closed form, and silently treating
+  every measurement as an inlier would be wrong.
+- **Explicit evaluation** (`log_prob` with `linear_values` and no marginalization,
+  as used by `NumpyroSampler(marginalized=False)`) returns the exact per-measurement
+  mixture with the flags summed out:
+  `sum_n logaddexp(log(1 - f) + ln N(y_n | mu_n, c_n), log(f) + ln N(y_n | mu_n, c_n + s_out**2))`.
+- Requires a diagonal covariance: combining it with `GP` (in either order) raises
+  `NotImplementedError`. At most one `OutlierMixture` per component. The
+  periodogram rejects it, like any extension with a nonlinear parameter.
+
 ______________________________________________________________________
 
 ## Component models (`harv.models`)
@@ -1397,6 +1438,19 @@ observation covariance (so jitter inflation and GP covariances are included).
 Unlike `log_prob`, it does not marginalize the linear parameters. It backs
 `Samples.chi2` / `Samples.reduced_chi2`.
 
+### `outlier_probability`
+
+`outlier_probability(nonlinear_values, linear_values, data) -> jax.Array` (shape
+`(n_obs,)`) returns, for a model with an `OutlierMixture`, the probability that
+each measurement is an outlier given one fully specified parameter set: the
+responsibility `r_n = f N(y_n | mu_n, c_n + s^2) / [f N(y_n | mu_n, c_n + s^2) +
+(1 - f) N(y_n | mu_n, c_n)]`. Averaging it over posterior samples estimates the
+posterior outlier probability of each measurement (a Rao-Blackwellized estimate;
+`docs/outlier-likelihood.md`). Any `"outlier_flag"` in the values is ignored.
+Raises `ValueError` without an `OutlierMixture`. `JointModel.outlier_probability`
+takes linear values in the layout `sample_conditional_linear` returns and returns
+`{component: (n_obs,)}` for the components that carry the extension.
+
 ### `RVModel`
 
 `@final` concrete model for radial velocity data. Models are **pure templates**:
@@ -1449,7 +1503,9 @@ Composes multiple `AbstractComponentModel` instances with shared orbital paramet
 
 **Parameter namespacing:** Shared orbital params use bare names (`"period"`).
 Component-specific nonlinear params use `"component_name.param_name"` convention
-(e.g. `"rv.jitter"`). Linear params are per-component by default. Names listed
+(e.g. `"rv.jitter"`). Outlier flags, which are not parameters, follow the same
+convention (`"rv.outlier_flag"`, qualified only). Linear params are per-component
+by default. Names listed
 in `JointModel.shared_linear_params` are shared across all components: the
 prior under that name must match across components, and the parameter appears
 once at the top level of `sample_conditional_linear` and in flattened sample
@@ -2301,6 +2357,26 @@ single component model, or `dict[component_name, tuple[Extension, ...]]` for a
    Evaluated via `jax.lax.fori_loop` to bound memory. A model with nothing to
    sample (§Null models) has one likelihood for every draw, evaluated once.
 
+   **With an `OutlierMixture`** (on any component), the marginal likelihood has no
+   closed form, and each sample's log-likelihood is instead an unbiased one-draw
+   estimate `ln Ghat = ln G(theta, b) + ln p(b | f) - ln pi(b)` over the
+   per-measurement outlier flags `b` (`docs/outlier-likelihood.md` §3-§5). The
+   model's marginalization pieces (design matrix, residualized observations,
+   prior) are built once per sample; the proposal `pi` reuses them: three
+   Cauchy-reweighted fits from the all-inlier conditional mean, one EM step, and
+   leave-one-out responsibilities, mixed with the prior pmf `p(b | f)` at weight
+   0.05. `G(theta, b)` is the model's exact flag-conditional marginal (including any
+   parameterization Jacobian correction). Each sample's flags are drawn with the
+   key `fold_in(fold_in(key, 5), i)`, where `i` is its index in the prior library
+   (its row in the file, for an HDF5 cache), so results do not depend on batching,
+   device sharding, or `randomize_prior_order`. Rejection on unbiased estimates is
+   exact; the noise in `Ghat` costs acceptance (the empirical maximum is inflated),
+   not correctness. In a `JointModel` the estimate spans all rows when the joint
+   marginalization path is used, and is a sum of per-component estimates otherwise.
+   It costs about three times the Gaussian likelihood per sample at N ≳ 64. A GP on
+   a component that shares the joint marginalization with an `OutlierMixture` is
+   not supported.
+
 1. **Selection.** One of two mutually exclusive policies:
 
    - **Rejection** (default). Normalize weights to `max` and accept samples
@@ -2327,7 +2403,11 @@ single component model, or `dict[component_name, tuple[Extension, ...]]` for a
 1. **Linear parameter sampling.** For each (kept) accepted nonlinear sample,
    call `model.sample_conditional_linear(values, data, key=key)` to draw the marginalized
    linear parameters from their conditional posterior, honoring the sampler's
-   `marginalized_names` override when present.
+   `marginalized_names` override when present. With an `OutlierMixture`, the
+   sample's flags are re-derived from its key and passed as `"outlier_flag"`, so
+   `(theta, b, beta)` is a draw from the joint posterior. The flags themselves are
+   not returned; per-measurement outlier probabilities come from
+   `model.outlier_probability` averaged over the samples.
 
 1. **Return** a `Samples` object.
 
@@ -2367,7 +2447,10 @@ component name (e.g. `SourceData(rv=rv_data, astro=astro_data)`). Passing a bare
   `ln_prior` (the summed nonlinear-prior log-density). These enable
   `Samples.map_sample()` and the `Samples.ln_posterior` property. Default:
   `False`. Supported by both `RejectionSampler.run` and `NumpyroSampler.run`.
-  Forced on by `top_k`.
+  Forced on by `top_k`. With an `OutlierMixture`, `ln_likelihood` is the one-draw
+  estimate `ln Ghat` (see §Algorithm), so `map_sample`, `ln_posterior`, the `top_k`
+  ranking and the evidence statistics are built on estimates; the mean of `Ghat`
+  over the prior library is still an unbiased evidence estimate.
 - `return_evidence_stats` -- when `True`, add prior-Monte-Carlo evidence
   statistics to `Samples.metadata`, estimated from the **full** `(M,)`
   log-likelihood array before selection. Default: `False`. Forced on by
@@ -2820,7 +2903,16 @@ A marginalized model with no sample site at all (a null model without jitter,
 §Null models) raises `ValueError` from `run` and `optimize`, pointing to
 `RejectionSampler`, which is exact there.
 
+With an `OutlierMixture` attached, only `marginalized=False` is supported: the
+explicit likelihood sums the flags out per measurement and is exact, while the
+marginalized one has no closed form. `run(marginalized=True)` raises
+`NotImplementedError`. Rejection output warm-starts the explicit run directly (it
+carries `outlier_fraction` and conditional draws of every linear parameter).
+
 ### `NumpyroSampler.optimize(samples, data, *, key, max_passes=10, tol=1e-4) -> Samples`
+
+Raises `NotImplementedError` for a model with an `OutlierMixture`, whose
+marginalized posterior has no closed form.
 
 Refines each input sample to the local posterior MAP with BFGS
 (`jax.scipy.optimize.minimize`). Each sample in *samples* is a warm start for an
@@ -3270,6 +3362,15 @@ only namespaced parameters are typically the per-component jitters). They raise
 `chi2` differs from the stored `ln_likelihood`, which is the *marginal*
 log-likelihood (linear parameters integrated out) rather than a goodness-of-fit
 statistic.
+
+#### Outlier probabilities
+
+`Samples.outlier_probability(data, model) -> jax.Array` (shape
+`(n_samples, n_obs)`) evaluates the model's `outlier_probability` (§Component
+models) at every sample, mirroring `chi2`. Its mean over the samples (weighted by
+`samples["weight"]` for `top_k` output) estimates the posterior probability that each
+measurement is an outlier. Single-component samples only; for a `JointModel` call
+`JointModel.outlier_probability` per sample.
 
 #### Derived physical quantities
 
@@ -4292,11 +4393,32 @@ add a distribution built from a marginal and a conditional callable, implementin
 `sample`/`log_prob` as the product, with a composed bijector for NUTS. It would plug
 into `joint(...)` as is, so the prior plumbing does not change.
 
-### JointModel non-marginalized MCMC
+### Tied parameters in non-marginalized MCMC
 
-`JointModel.numpyro_model(marginalized=False)` currently raises
-`NotImplementedError`. Implementing this requires composing per-component
-full-model numpyro builders with shared nonlinear param sampling.
+`JointModel.numpyro_model(marginalized=False)` is implemented, but a tie raises
+`NotImplementedError` there (§Tied linear parameters). This also limits outlier
+models: the default `for_rv_and_gaia` ties the RV semi-amplitude, so with an
+`OutlierMixture` it can be sampled with `RejectionSampler` but not with NUTS until
+the tie is removed (give `rv.rv_semiamp` a prior of its own).
+
+### Outlier mixture extensions
+
+`OutlierMixture` ships the minimal model (`docs/outlier-likelihood.md`). Possible
+extensions, each to be justified by data:
+
+- **Sampled outlier scale.** `s_out` is fixed; the classification threshold depends
+  on it only logarithmically, but a prior on it may be wanted.
+- **GP + outliers.** Correlated noise couples the flags, so neither the per-point
+  explicit likelihood nor the diagonal flag-conditional marginal applies.
+- **Per-transit grouping.** For per-CCD astrometry, one flag per transit (shared by
+  its CCD rows) rather than one per row.
+- **Proposal knobs.** The proposal constants (prior-mixture weight 0.05, three
+  Cauchy refits, clip 1e-6) are module constants; several flag draws per sample, or
+  an exact sum over the few most ambiguous measurements, would reduce the variance
+  where the one-draw estimate is noisy (small N, correlated flags).
+- **Marginalized MCMC and `optimize`.** Both need the marginal likelihood, which
+  has no closed form; a flags-explicit Gibbs step or a pseudo-marginal kernel
+  would be required.
 
 ### Batch inference over many datasets
 

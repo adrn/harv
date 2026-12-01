@@ -171,19 +171,28 @@ class TestExtensions:
                 extensions=(ext,),
             )
 
-    def test_nonlinear_extension_rejected(self):
-        # Jitter adds a nonlinear parameter the periodogram cannot scan.
+    @pytest.mark.parametrize(
+        ("ext", "ext_prior"),
+        [
+            (hm.Jitter("km/s"), {"jitter": QD(dist.HalfNormal(0.5), "km/s")}),
+            (
+                hm.OutlierMixture(scale=Q(10.0, "km/s")),
+                {"outlier_fraction": dist.Beta(1.0, 10.0)},
+            ),
+        ],
+        ids=["jitter", "outlier-mixture"],
+    )
+    def test_nonlinear_extension_rejected(self, ext, ext_prior):
+        # These add a nonlinear parameter the periodogram cannot scan.
         data = _rv()
-        prior = hm.FourierRV(n_terms=1).default_prior(
-            **RV_KW, jitter=QD(dist.HalfNormal(0.5), "km/s")
-        )
+        prior = hm.FourierRV(n_terms=1).default_prior(**RV_KW, **ext_prior)
         with pytest.raises(TypeError, match="nonlinear parameter"):
             hp.periodogram(
                 data,
                 prior=prior,
                 period_min=Q(5.0, "day"),
                 n_terms=1,
-                extensions=(hm.Jitter("km/s"),),
+                extensions=(ext,),
             )
 
 

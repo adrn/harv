@@ -89,6 +89,9 @@ exclude_patterns = [
     "tutorials/data",
     "_static/*.ipynb",
     "spec.md",
+    # TODO: scaffold, data TBD. Add to tutorials/index.md and tutorials.yml once the
+    # real datasets are chosen.
+    "tutorials/outliers.ipynb",
 ]
 
 # -- Autodoc settings ---------------------------------------------------

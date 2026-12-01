@@ -30,9 +30,15 @@ from harv.models._helpers import (
     pinned_linear_names,
 )
 from harv.models.component import AbstractComponentModel
+from harv.models.extensions import OutlierMixture
 from harv.models.joint import JointModel
 from harv.models.priors import HarvPrior
 from harv.models.ties import TiedPrior
+from harv.samplers._outliers import (
+    estimate_log_likelihood,
+    has_outlier_mixture,
+    with_flags,
+)
 from harv.samplers._prior_resolution import (
     effective_linear_prior_from_prior as _effective_linear_prior_from_prior,
 )
@@ -71,6 +77,22 @@ class _PreparedSamplerModel(NamedTuple):
     effective_linear_prior: dict[str, Any] | None
     effective_marginalized_names: tuple[str, ...] | None
     linear_extension_names: tuple[str, ...]
+
+
+# Per-draw global index carried as a column alongside the prior samples through
+# selection (and the streaming paths), so a kept draw's outlier flags can be
+# re-derived from its key.
+_DRAW_INDEX = "__draw_index__"
+
+
+def _flag_key(key: jax.Array, model: AbstractComponentModel | JointModel) -> Any:
+    """The run's outlier-flag key, or ``None`` without an OutlierMixture."""
+    return jr.fold_in(key, 5) if has_outlier_mixture(model) else None
+
+
+def _flag_keys(flag_key: jax.Array, index: jax.Array) -> jax.Array:
+    """One outlier-flag key per prior draw, from the draw's global index."""
+    return jax.vmap(lambda i: jr.fold_in(flag_key, i))(index)
 
 
 def _prepare_sampler_model(
@@ -639,6 +661,8 @@ def _describe_prior(d: Any) -> tuple[str, str]:
 def _describe_extension(ext: Any) -> str:
     """Short label for an extension, e.g. ``"Jitter(km/s)"``."""
     name = type(ext).__name__
+    if isinstance(ext, OutlierMixture):
+        return f"{name}(scale={ext.scale.value:g} {ext.scale.unit})"
     unit = getattr(ext, "obs_unit", None)
     return f"{name}({unit})" if unit else name
 
@@ -1004,6 +1028,7 @@ class RejectionSampler(AbstractSampler):
         )
 
         sample_key, rej_key = jr.split(key)
+        flag_key = _flag_key(key, prepared.model)
         # Everything _sample_prior_and_evaluate_batched takes after (model, key, n).
         rest = (
             prepared.nonlinear_extension_priors,
@@ -1015,7 +1040,7 @@ class RejectionSampler(AbstractSampler):
         evidence_stats = None
         if cap is None or n_prior_samples <= cap:
             prior_samples, ln_likelihoods = self._sample_prior_and_evaluate_batched(
-                prepared.model, sample_key, n_prior_samples, *rest
+                prepared.model, sample_key, n_prior_samples, *rest, flag_key=flag_key
             )
         else:
             # Chunked (spec §run). The chunk index is folded into sample_key and
@@ -1031,7 +1056,12 @@ class RejectionSampler(AbstractSampler):
             for i in range(-(-n_prior_samples // cap)):
                 n_i = min(cap, n_prior_samples - i * cap)
                 rows, ll = self._sample_prior_and_evaluate_batched(
-                    prepared.model, jr.fold_in(sample_key, i), n_i, *rest
+                    prepared.model,
+                    jr.fold_in(sample_key, i),
+                    n_i,
+                    *rest,
+                    flag_key=flag_key,
+                    offset=jnp.asarray(i * cap),  # an array: static ints retrace
                 )
                 uniforms = None
                 if top_k is None:
@@ -1056,9 +1086,10 @@ class RejectionSampler(AbstractSampler):
             return_logprobs=return_logprobs,
             return_evidence_stats=return_evidence_stats,
             evidence_stats=evidence_stats,
+            flag_key=flag_key,
         )
 
-    def _finalize_posterior(
+    def _finalize_posterior(  # noqa: C901
         self,
         *,
         data: Any,
@@ -1073,6 +1104,7 @@ class RejectionSampler(AbstractSampler):
         return_logprobs: bool,
         return_evidence_stats: bool,
         evidence_stats: dict[str, Any] | None = None,
+        flag_key: jax.Array | None = None,
     ) -> Samples:
         """Shared downstream: select -> linear -> Samples assembly.
 
@@ -1096,6 +1128,11 @@ class RejectionSampler(AbstractSampler):
         ``ln_likelihoods``. On the rejection path those rows are already the
         accepted set, which ``rej_key=None`` says: only the
         ``max_posterior_samples`` subsample is left to do.
+
+        With an OutlierMixture, ``flag_key`` is the key the per-draw flag keys were
+        derived from, and ``prior_samples`` carries each row's global draw index
+        (``_DRAW_INDEX``); the selected rows' flags are re-derived for the linear
+        draw.
         """
         prior_samples, ln_likelihoods = _gather(prior_samples, ln_likelihoods)
         model = prepared.model
@@ -1118,6 +1155,13 @@ class RejectionSampler(AbstractSampler):
             top_k=top_k,
         )
 
+        flag_keys = None
+        if flag_key is not None:
+            flag_keys = _flag_keys(flag_key, accepted_nonlinear[_DRAW_INDEX])
+            accepted_nonlinear = {
+                k: v for k, v in accepted_nonlinear.items() if k != _DRAW_INDEX
+            }
+
         linear_key = jr.fold_in(key, 2)
         # TODO: support oversampling of linear parameters?
         # Rows are counted from the log-likelihoods: a model with nothing to sample
@@ -1131,6 +1175,7 @@ class RejectionSampler(AbstractSampler):
             data,
             effective_linear_prior,
             n_samples=n_accepted,
+            flag_keys=flag_keys,
         )
 
         # Build nonlinear dict as Quantities with units from the prior.
@@ -1397,13 +1442,14 @@ class RejectionSampler(AbstractSampler):
             raise ValueError(msg)
 
         rej_key: jax.Array | None = jr.fold_in(key, 1)
+        flag_key = _flag_key(key, prepared.model)
 
         evidence_stats = None
         if isinstance(prior_samples, Samples):
             if prior_samples.n_samples <= 0:
                 raise ValueError("prior_samples must contain at least one sample.")
             flat_samples, ln_likelihoods = self._evaluate_in_memory(
-                prepared, prior_samples, data
+                prepared, prior_samples, data, flag_key=flag_key
             )
         else:
             stream = self._evaluate_from_hdf5(
@@ -1417,6 +1463,7 @@ class RejectionSampler(AbstractSampler):
                 randomize_prior_order=randomize_prior_order,
                 top_k=top_k,
                 ignore_non_finite=ignore_non_finite,
+                flag_key=flag_key,
             )
             flat_samples, ln_likelihoods = stream.selected(max_posterior_samples, key)
             evidence_stats = stream.evidence_stats()
@@ -1435,6 +1482,7 @@ class RejectionSampler(AbstractSampler):
             return_logprobs=return_logprobs,
             return_evidence_stats=return_evidence_stats,
             evidence_stats=evidence_stats,
+            flag_key=flag_key,
         )
 
     def _expected_prior_keys(
@@ -1526,6 +1574,7 @@ class RejectionSampler(AbstractSampler):
         prepared: _PreparedSamplerModel,
         prior_samples: Samples,
         data: Any,
+        flag_key: jax.Array | None = None,
     ) -> tuple[dict[str, jax.Array], jax.Array]:
         """In-memory branch of :meth:`run_with_samples`."""
         flat = self._flatten_prior_samples(prior_samples, prepared)
@@ -1538,8 +1587,11 @@ class RejectionSampler(AbstractSampler):
             prepared.effective_linear_prior or {},
             prepared.effective_marginalized_names,
             data,
+            flag_key,
         )
         trimmed = {k: v[:n_prior_samples] for k, v in padded.items()}
+        if flag_key is not None:
+            trimmed[_DRAW_INDEX] = jnp.arange(n_prior_samples)
         return trimmed, ln_likelihoods[:n_prior_samples]
 
     def _evaluate_from_hdf5(
@@ -1553,6 +1605,7 @@ class RejectionSampler(AbstractSampler):
         randomize_prior_order: bool,
         top_k: int | None,
         ignore_non_finite: bool,
+        flag_key: jax.Array | None = None,
     ) -> _LibraryStream:
         """Disk-streaming branch of :meth:`run_with_samples`.
 
@@ -1567,7 +1620,9 @@ class RejectionSampler(AbstractSampler):
         ``top_k`` rows, or the accepted rows for rejection, with the evidence
         statistics of every row read.  The rejection uniforms of the batch at
         file position ``b`` come from ``fold_in(rej_key, b)``, so which rows
-        are accepted does not depend on the read order.
+        are accepted does not depend on the read order. Likewise each row's
+        outlier flags are keyed by its index in the file (kept as the
+        ``_DRAW_INDEX`` column), so they do not depend on the read order either.
         """
         expected_nl, expected_lin = self._expected_prior_keys(prepared)
         expected_keys = tuple(dict.fromkeys([*expected_nl, *expected_lin]))
@@ -1628,14 +1683,17 @@ class RejectionSampler(AbstractSampler):
                     prepared.effective_linear_prior or {},
                     prepared.effective_marginalized_names,
                     data,
+                    offset=jnp.asarray(start),  # an array: static ints retrace
+                    flag_key=flag_key,
                 )[:actual]  # drop the padding
                 uniforms = None
                 if top_k is None:
                     uniforms = jr.uniform(jr.fold_in(rej_key, int(i)), (actual,))
-                stream = stream.add(
-                    {k: v[:actual] for k, v in batch.items()}, ln_lik, uniforms
-                )
-                del batch, ln_lik, uniforms
+                rows = {k: v[:actual] for k, v in batch.items()}
+                if flag_key is not None:
+                    rows[_DRAW_INDEX] = jnp.arange(start, stop)
+                stream = stream.add(rows, ln_lik, uniforms)
+                del batch, rows, ln_lik, uniforms
                 stream = stream.ready()  # reads must not run ahead of the device
 
         return stream
@@ -1652,11 +1710,16 @@ class RejectionSampler(AbstractSampler):
         # data is correlated with the (polymorphic) model and is dispatched
         # through model.log_prob; the static type cannot be narrowed here.
         data: Any,
+        *,
+        flag_key: jax.Array | None = None,
+        offset: jax.Array | int = 0,
     ) -> tuple[dict[str, jax.Array], jax.Array]:
         """Sample prior and evaluate likelihoods in batches.
 
         The model's ``log_prob`` is called either in auto mode or with the
-        sampler-resolved ``marginalized_names`` override.
+        sampler-resolved ``marginalized_names`` override. With ``flag_key`` (an
+        OutlierMixture), the draws' global indices start at ``offset`` (the
+        chunk's first row) and are returned as the ``_DRAW_INDEX`` column.
         """
         prior = self.prior
 
@@ -1695,10 +1758,12 @@ class RejectionSampler(AbstractSampler):
             return {}, jnp.full(n_prior_samples, ln_l)
 
         ln_likelihoods = self._evaluate_log_likelihoods_batched(
-            model, prior_samples, eff_linear, marginalize_names, data
+            model, prior_samples, eff_linear, marginalize_names, data, flag_key, offset
         )
 
         trimmed = {k: prior_samples[k][:n_prior_samples] for k in prior_samples}
+        if flag_key is not None:
+            trimmed[_DRAW_INDEX] = offset + jnp.arange(n_prior_samples)
         return trimmed, ln_likelihoods[:n_prior_samples]
 
     @eqx.filter_jit
@@ -1711,6 +1776,8 @@ class RejectionSampler(AbstractSampler):
         # data is correlated with the (polymorphic) model and is dispatched
         # through model.log_prob; the static type cannot be narrowed here.
         data: Any,
+        flag_key: jax.Array | None = None,
+        offset: jax.Array | int = 0,
     ) -> jax.Array:
         """Evaluate the marginal log-likelihood for a pre-sampled prior dict.
 
@@ -1746,7 +1813,13 @@ class RejectionSampler(AbstractSampler):
             batch = {k: batched[k][i] for k in model_keys}
             return acc.at[i].set(
                 self._evaluate_log_likelihoods_one_batch(
-                    model, batch, eff_linear, marginalize_names, data
+                    model,
+                    batch,
+                    eff_linear,
+                    marginalize_names,
+                    data,
+                    offset=offset + i * self.batch_size,
+                    flag_key=flag_key,
                 )
             )
 
@@ -1763,6 +1836,8 @@ class RejectionSampler(AbstractSampler):
         eff_linear: dict[str, Any],
         marginalize_names: "tuple[str, ...] | None",
         data: Any,
+        offset: jax.Array | int = 0,
+        flag_key: jax.Array | None = None,
     ) -> jax.Array:
         """Evaluate ``model.log_prob`` over a single batch of prior samples.
 
@@ -1772,33 +1847,51 @@ class RejectionSampler(AbstractSampler):
         from disk by the HDF5-streaming branch of :meth:`run_with_samples`.
         ``marginalize_names=None`` is ``log_prob``'s auto mode. With more than
         one local device the batch is split across them (:func:`_device_mesh`).
+
+        With an OutlierMixture (``flag_key`` set), each draw's log-likelihood is the
+        unbiased flag-sampling estimate (:mod:`harv.samplers._outliers`), keyed by
+        its global index ``offset + j``, so it does not depend on batching or
+        device layout.
         """
         prior = self.prior
         base_names = model._base_nonlinear_names()
 
-        def evaluate(batch: dict[str, jax.Array], data: Any) -> jax.Array:
+        def evaluate(
+            batch: dict[str, jax.Array], data: Any, keys: jax.Array | None
+        ) -> jax.Array:
             wrapped = _wrap_unit_values(batch, prior.nonlinear_priors, base_names)
+            if keys is None:
+                return jax.vmap(
+                    lambda s: model.log_prob(
+                        s,
+                        data,
+                        linear_priors=eff_linear or None,
+                        marginalized_names=marginalize_names,
+                    )
+                )(wrapped)
             return jax.vmap(
-                lambda s: model.log_prob(
-                    s,
-                    data,
-                    linear_priors=eff_linear or None,
-                    marginalized_names=marginalize_names,
-                )
-            )(wrapped)
+                lambda s, k: estimate_log_likelihood(
+                    model, s, data, eff_linear or None, marginalize_names, k
+                )[0]
+            )(wrapped, keys)
 
+        keys = (
+            None
+            if flag_key is None
+            else _flag_keys(flag_key, offset + jnp.arange(self.batch_size))
+        )
         mesh = _device_mesh(self.batch_size)
         if mesh is None:
-            return evaluate(batch, data)
+            return evaluate(batch, data, keys)
         # data is a replicated argument, not a closure: shard_map cannot close over
         # unxt Quantities. check_vma=False: Quantity has no rule for jax's pvary.
         return jax.shard_map(
             evaluate,
             mesh=mesh,
-            in_specs=(P("d"), P()),
+            in_specs=(P("d"), P(), P("d")),
             out_specs=P("d"),
             check_vma=False,
-        )(batch, data)
+        )(batch, data, keys)
 
     @staticmethod
     @jax.jit
@@ -1821,6 +1914,7 @@ class RejectionSampler(AbstractSampler):
         # through model.sample_conditional_linear; cannot be narrowed here.
         data: Any,
         linear_priors: dict[str, Any] | None,
+        flag_keys: jax.Array | None = None,
     ) -> dict[str, Any]:
         """Draw conditional linear parameters for a batch of nonlinear samples.
 
@@ -1852,6 +1946,10 @@ class RejectionSampler(AbstractSampler):
             Observed data, forwarded to ``sample_conditional_linear``.
         linear_priors : dict[str, Any] | None
             Effective linear prior for this (prior, model) bundle.
+        flag_keys : jax.Array | None
+            With an OutlierMixture, each sample's outlier-flag key (the one its
+            likelihood estimate used), so its flags are re-derived and passed to
+            ``sample_conditional_linear``. ``None`` otherwise.
 
         Returns
         -------
@@ -1863,9 +1961,23 @@ class RejectionSampler(AbstractSampler):
         base_names = model._base_nonlinear_names()
         model_keys = tuple(nonlinear_samples.keys())
 
-        def _sample_one(key: jax.Array, sample: dict[str, jax.Array]) -> dict[str, Any]:
+        def _sample_one(
+            key: jax.Array, sample: dict[str, jax.Array], flag_key: jax.Array | None
+        ) -> dict[str, Any]:
             raw = {k: sample[k] for k in model_keys}
             wrapped = _wrap_unit_values(raw, prior.nonlinear_priors, base_names)
+            if flag_key is not None:
+                # The flags this draw's likelihood estimate used (same key), so
+                # (theta, b, beta) is a draw from the joint posterior.
+                _, flags = estimate_log_likelihood(
+                    model,
+                    wrapped,
+                    data,
+                    linear_priors or None,
+                    marginalized_names,
+                    flag_key,
+                )
+                wrapped = with_flags(model, wrapped, flags)
             return model.sample_conditional_linear(
                 wrapped,
                 data,
@@ -1874,7 +1986,7 @@ class RejectionSampler(AbstractSampler):
                 marginalized_names=marginalized_names,
             )
 
-        return jax.vmap(_sample_one)(keys, nonlinear_samples)
+        return jax.vmap(_sample_one)(keys, nonlinear_samples, flag_keys)
 
     def _sample_linear_parameters(
         self,
@@ -1888,6 +2000,7 @@ class RejectionSampler(AbstractSampler):
         linear_priors: dict[str, Any] | None,
         *,
         n_samples: int,
+        flag_keys: jax.Array | None = None,
     ) -> dict[str, AbstractQuantity]:
         """Sample linear parameters from conditional posterior using vmap.
 
@@ -1915,6 +2028,7 @@ class RejectionSampler(AbstractSampler):
             marginalized_names,
             data,
             linear_priors,
+            flag_keys,
         )
 
         # Attach units from the model's linear_param_units
