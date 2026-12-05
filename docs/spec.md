@@ -2661,17 +2661,25 @@ stacked into one array and the solver runs under `jax.jit(jax.vmap(...))`, so it
 compiles once per call whatever the number of samples. Because BFGS often quits
 early when its line search fails, each sample restarts BFGS up to `max_passes`
 times from the previous result and stops when the loss change falls below `tol`.
-It keeps the lowest-loss point it reached, so a failed line search (a NaN or
-higher loss) never replaces a better point. The first pass is compared against
-an infinite loss, so `max_passes=1` never converges. A sample that never meets
-`tol` gets a `UserWarning`, only when `verbose=True`.
+It keeps the lowest-loss point, counting the warm start itself, so it never
+returns a point worse than its warm start. A failed line search (a NaN or higher
+loss) never replaces a better point, and a pass that ends at a non-finite loss
+is restarted from the best point rather than from its own result. The first pass
+is compared against an infinite loss, so `max_passes=1` never converges. A
+sample that never meets `tol` gets a `UserWarning`, only when `verbose=True`.
 
 Sites the samples lack (e.g. `rv.jitter` when an astrometry-only fit starts a
 joint model) start from a uniform draw on (-2, 2) in unconstrained space, as
-numpyro's `init_to_uniform` does, drawn per sample from *key*. Unlike `run`,
-`optimize` does not warn when the samples carry both signs of an amplitude: each
-sample is refined on its own, and mixed twins are its expected input (e.g.
-`with_astrometric_mirror`).
+numpyro's `init_to_uniform` does, drawn per sample from *key*. As numpyro's
+`find_valid_initial_params` does, a sample whose starting log density is not
+finite redraws those sites, up to 100 times. A sample whose starting log density
+is still not finite raises a `ValueError` that names it and says whether its own
+values are non-finite, every draw of the missing sites failed, or (with nothing
+missing) the warm start lies where a prior or the likelihood is undefined.
+
+Unlike `run`, `optimize` does not warn when the samples carry both signs of an
+amplitude: each sample is refined on its own, and mixed twins are its expected
+input (e.g. `with_astrometric_mirror`).
 
 Linear parameters at the returned MAP are taken as the conditional posterior
 **mean** (equal to the conditional MAP since the conditional is Gaussian), not

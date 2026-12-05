@@ -188,7 +188,8 @@ def _unconstrain_site(name: str, x: jax.Array, support: Any) -> jax.Array:
 
     A finite point on the support's edge (e.g. a MAP on the UnitDisk rim)
     unconstrains to +-inf or NaN and is pulled to a finite value. A non-finite
-    init is left alone so it still fails loudly, and a finite init outside the
+    init is left alone so it still fails loudly (numpyro's init check in ``run``,
+    the starting-loss check in ``optimize``), and a finite init outside the
     support raises rather than being moved silently.
     """
     u = biject_to(support).inv(x)
@@ -229,25 +230,79 @@ def _ravel_inits(
     init: dict[str, Any],
     shapes: dict[str, tuple[int, ...]],
     n: int,
-    key: jax.Array,
-) -> tuple[jax.Array, Callable[[jax.Array], dict[str, jax.Array]]]:
-    """Stack *n* unconstrained starting points into one ``(n, d)`` array.
+) -> tuple[jax.Array, jax.Array, Callable[[jax.Array], dict[str, jax.Array]]]:
+    """Stack *n* unconstrained starting points into one ``(n, d)`` float array.
 
     *init* holds unconstrained values with a leading axis of length *n*, or
-    scalars when ``n == 1``. A site of *shapes* that *init* lacks draws from
-    Uniform(-2, 2) per point, as numpyro's ``init_to_uniform`` does. Also
-    returns ``unravel``, which maps one row back to the unconstrained site dict;
-    ``constrain_fn(model, (), {}, unravel(u))`` gives the constrained values.
+    scalars when ``n == 1``, in any float dtype. Returns the points, a ``(d,)``
+    mask of the columns of sites in *shapes* that *init* lacks (NaN until
+    :func:`_draw_missing` fills them), and ``unravel``, which maps one row back
+    to the unconstrained site dict; ``constrain_fn(model, (), {}, unravel(u))``
+    gives the constrained values.
     """
-    keys = jr.split(key, len(shapes))
+    # The default float dtype, which the loss returns: a float32 warm start
+    # would otherwise break the BFGS while_loop's carry types.
+    dtype = jnp.result_type(float)
     stacked = {
-        name: jnp.reshape(init[name], (n, *shape))
+        name: jnp.reshape(init[name], (n, *shape)).astype(dtype)
         if name in init
-        else jr.uniform(k, (n, *shape), minval=-2.0, maxval=2.0)
-        for k, (name, shape) in zip(keys, shapes.items(), strict=True)
+        else jnp.full((n, *shape), jnp.nan, dtype)
+        for name, shape in shapes.items()
     }
-    _, unravel = ravel_pytree({name: jnp.zeros(s) for name, s in shapes.items()})
-    return jax.vmap(lambda d: ravel_pytree(d)[0])(stacked), unravel
+    missing, _ = ravel_pytree(
+        {k: jnp.full(s, k not in init) for k, s in shapes.items()}
+    )
+    _, unravel = ravel_pytree({k: jnp.zeros(s, dtype) for k, s in shapes.items()})
+    return jax.vmap(lambda d: ravel_pytree(d)[0])(stacked), missing, unravel
+
+
+def _draw_missing(
+    loss: Callable[[jax.Array], jax.Array],
+    u0: jax.Array,
+    missing: jax.Array,
+    key: jax.Array,
+    tries: int = 100,
+) -> tuple[jax.Array, np.ndarray]:
+    """Fill the *missing* columns of *u0* from Uniform(-2, 2) until the loss is finite.
+
+    The draw is numpyro's ``init_to_uniform``. As its ``find_valid_initial_params``
+    does, a row whose loss is not finite redraws its missing columns, up to
+    *tries* times; a row with nothing missing is evaluated once. Returns the
+    points and a mask of the rows whose loss is still not finite.
+    """
+    batch_loss = jax.jit(jax.vmap(loss))
+    bad = np.ones(len(u0), dtype=bool)
+    for i in range(tries if bool(missing.any()) else 1):
+        draw = jr.uniform(jr.fold_in(key, i), u0.shape, u0.dtype, -2.0, 2.0)
+        u0 = jnp.where(bad[:, None] & missing, draw, u0)
+        bad = ~np.isfinite(np.asarray(batch_loss(u0)))
+        if not bad.any():
+            break
+    return u0, bad
+
+
+def _invalid_start_error(
+    bad: np.ndarray, u0: jax.Array, lacking: list[str]
+) -> ValueError:
+    """Name the *bad* rows of *u0* and say whether the warm start or the draws failed.
+
+    *lacking* names the sites the samples lack, which :func:`_draw_missing` drew.
+    """
+    nonfinite = bad & ~np.isfinite(np.asarray(u0)).all(axis=1)
+    rest = np.flatnonzero(bad & ~nonfinite).tolist()
+    parts = []
+    if nonfinite.any():
+        rows = np.flatnonzero(nonfinite).tolist()
+        parts.append(f"sample(s) {rows}, whose values include NaN or inf")
+    if rest and lacking:
+        parts.append(
+            f"sample(s) {rest}, for each of 100 draws of the sites the samples lack "
+            f"({', '.join(lacking)}); add those sites to the samples"
+        )
+    elif rest:
+        parts.append(f"sample(s) {rest}, where a prior or the likelihood is undefined")
+    msg = "The log density is not finite at the warm start of " + "; and ".join(parts)
+    return ValueError(msg + ".")
 
 
 def _bfgs_restarts(
@@ -259,10 +314,11 @@ def _bfgs_restarts(
     """Restart BFGS from its last point until the loss changes by less than *tol*.
 
     jax's BFGS often stops early when its line search fails, and a restart
-    recovers further progress. Returns the lowest-loss point seen, which a failed
-    pass (a NaN or higher loss) never replaces, and the last loss change, so the
-    run converged if ``last_change < tol``. The first pass is compared against
-    ``inf``, so ``max_passes=1`` never converges.
+    recovers further progress. A pass that ends at a non-finite loss is restarted
+    from the best point instead. Returns the lowest-loss point seen, *u0*
+    included, so never one worse than the start, and the last loss change, so
+    the run converged if ``last_change < tol``. The first pass is compared
+    against ``inf``, so ``max_passes=1`` never converges.
     """
 
     def keep_going(carry: tuple[Any, ...]) -> jax.Array:
@@ -273,17 +329,18 @@ def _bfgs_restarts(
         i, u, prev_loss, best_u, best_loss, _ = carry
         res = minimize(loss, u, method="BFGS")
         better = res.fun < best_loss
+        best_u = jnp.where(better, res.x, best_u)
         return (
             i + 1,
-            res.x,
+            jnp.where(jnp.isfinite(res.fun), res.x, best_u),
             res.fun,
-            jnp.where(better, res.x, best_u),
+            best_u,
             jnp.where(better, res.fun, best_loss),
             jnp.abs(prev_loss - res.fun),
         )
 
     inf = jnp.asarray(jnp.inf, u0.dtype)
-    carry = (0, u0, inf, u0, inf, inf)
+    carry = (0, u0, inf, u0, loss(u0), inf)
     _, _, _, best_u, _, last_change = jax.lax.while_loop(keep_going, one_pass, carry)
     return best_u, last_change
 
@@ -685,7 +742,9 @@ class NumpyroSampler(AbstractSampler):
         of ``ln_prior + marginal ln_likelihood`` at the constrained values (no
         Jacobian term). It compiles once per call whatever the number of samples.
         A site the samples lack starts from a uniform draw on (-2, 2) in
-        unconstrained space, as numpyro's ``init_to_uniform`` does. The returned
+        unconstrained space, as numpyro's ``init_to_uniform`` does, redrawn up to
+        100 times while the log density there is not finite. A warm start whose
+        log density stays non-finite raises ``ValueError``. The returned
         :class:`~harv.samplers.samples.Samples` has the
         refined nonlinear values, linear values set to the conditional posterior
         **mean** (equal to the conditional MAP since the conditional is Gaussian)
@@ -710,8 +769,8 @@ class NumpyroSampler(AbstractSampler):
             Maximum number of BFGS restarts per sample. The wrapped
             ``jax.scipy.optimize.minimize`` BFGS often quits early when its line
             search fails; restarting from the previous result frequently
-            recovers further progress. Each sample keeps its lowest-loss point.
-            Default 10.
+            recovers further progress. Each sample keeps its lowest-loss point,
+            so it never ends worse than its warm start. Default 10.
         tol
             Loss-change tolerance for the BFGS-restart loop. If the loss
             changes by less than ``tol`` on a pass, optimization is
@@ -757,7 +816,7 @@ class NumpyroSampler(AbstractSampler):
 
         # One stacked set of unconstrained starting points, one row per sample.
         n = samples.n_samples
-        key_sites, key_init = jr.split(key)
+        key_sites, key_init, key_post = jr.split(key, 3)
         init = self._build_init_params(
             model_obj,
             samples,
@@ -773,9 +832,8 @@ class NumpyroSampler(AbstractSampler):
             effective_linear_prior=effective_linear_prior,
             nonlinear_extension_priors=nonlinear_extension_priors,
         )
-        u0, unravel = _ravel_inits(
-            init, _latent_shapes(numpyro_model, key_sites), n, key_init
-        )
+        shapes = _latent_shapes(numpyro_model, key_sites)
+        u0, missing, unravel = _ravel_inits(init, shapes, n)
 
         # jit: BFGS differentiates the loss at several call sites, and a jitted
         # loss is traced through the model once rather than at each of them.
@@ -786,6 +844,11 @@ class NumpyroSampler(AbstractSampler):
             # the MAP in the prior's own coordinates.
             params = constrain_fn(numpyro_model, (), {}, unravel(u))
             return -log_density(numpyro_model, (), {}, params)[0]
+
+        u0, bad = _draw_missing(loss, u0, missing, key_init)
+        if bad.any():
+            lacking = [name for name in shapes if name not in init]
+            raise _invalid_start_error(bad, u0, lacking)
 
         def solve(u: jax.Array) -> tuple[dict[str, jax.Array], jax.Array]:
             u_best, last_change = _bfgs_restarts(loss, u, max_passes, tol)
@@ -810,7 +873,7 @@ class NumpyroSampler(AbstractSampler):
         return self._posterior_to_samples(
             model_obj,
             posterior,
-            key,
+            key_post,
             data=data,
             effective_linear_prior=effective_linear_prior,
             marginalized=True,
