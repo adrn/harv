@@ -708,11 +708,15 @@ returns a `HarvPrior` with:
 - `period`: `LogUniform(period_min, period_max)` wrapped in `QD`
 - `eccentricity`: `TruncatedNormal(0, 0.5, low=0, high=1)`, a half-normal cut at `e = 1`
   (`harv.stats.eccentricity.HALF_NORMAL_ECC`; see §Eccentricity disks for why)
-- `phase_peri`: `Uniform(0, 1)`
-- `arg_peri`: `Uniform(0, 2π)`
+- `phase_peri`: `PeriodicUniform(0, 1)`
+- `arg_peri`: `QD(PeriodicUniform(0, 2π), "rad")`
 - `rv_semiamp` linear prior: `PeriodDependentKPrior(sigma_K0, period_ref)` — a callable
   that scales the K prior with period and eccentricity
 - `v_sys` linear prior: `QD(Normal(0, sigma_v0), unit)`
+
+`PeriodicUniform` is uniform on its interval with the two ends joined, so NUTS moves
+through `phase_peri = 0 = 1` and `ω = 0 = 2π` (§`PeriodicUniform`). Every default prior
+uses it for its angles and for `phase_peri`.
 
 Any nonlinear or linear prior can be overridden by name via `**kwargs`.
 
@@ -747,11 +751,11 @@ of `e` came out ~10× too large). `e = x² + y²` also has a finite gradient at 
 returns a `HarvPrior` with the same period / linear (`rv_semiamp`, `v_sys`) priors as
 `StandardRV.default_prior`, plus:
 
-- `mean_longitude`: `QD(Uniform(0, 2π), "rad")`, like `arg_peri` in `StandardRV`
+- `mean_longitude`: `QD(PeriodicUniform(0, 2π), "rad")`, like `arg_peri` in `StandardRV`
 
 Passing `phase_peri=` raises `TypeError`, since `SqrtEccRV` has no such parameter
 and the override would otherwise be silently ignored as an extension prior. A `mean_longitude=` override must carry an angle unit (e.g.
-`QD(dist.Uniform(0, 2π), "rad")`), as for `arg_peri`.
+`QD(PeriodicUniform(0, 2π), "rad")`), as for `arg_peri`.
 
 - `sqrte_cosw`, `sqrte_sinw`: `joint(("sqrte_cosw", "sqrte_sinw"), HalfNormalDisk())`,
   the default half-normal eccentricity prior with uniform `omega`, written as a density
@@ -788,7 +792,7 @@ sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
 - `period`, `eccentricity`, `phase_peri`, `arg_peri`: same defaults as
   `StandardRV.default_prior`
 - `cos_i`: `Uniform(-1, 1)`
-- `lon_asc_node`: `Uniform(0, 2π)`
+- `lon_asc_node`: `QD(PeriodicUniform(0, 2π), "rad")`
 - `semi_major_axis`: `PeriodDependentSemiMajorAxisPrior(sigma_a0, period_ref,
   scale_parallax)` — a callable that scales the semi-major axis prior with period
   and parallax
@@ -871,7 +875,7 @@ sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
 `HarvPrior` with:
 
 - Nonlinear: `period` (log-uniform), `eccentricity` (half-normal, as `StandardRV`),
-  `phase_peri` (`Uniform(0, 1)`).
+  `phase_peri` (`PeriodicUniform(0, 1)`).
 - Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax` -- same defaults as
   `StandardGaiaAstrometry.default_prior`, including `scale_parallax`.
 - Linear (TI constants): `ti_A`, `ti_B`, `ti_F`, `ti_G` -- each gets a
@@ -1876,12 +1880,12 @@ the same `JointPrior(names, distribution)` (in `harv.distributions`):
 import numpyro.distributions as dist
 
 import harv
-from harv.stats import UnitDisk
+from harv.stats import PeriodicUniform, UnitDisk
 
 nonlinear_priors = {
     "period": harv.QD(dist.LogUniform(2.0, 1000.0), "day"),
     **harv.joint(("sqrte_cosw", "sqrte_sinw"), UnitDisk()),
-    "mean_longitude": harv.QD(dist.Uniform(0.0, 6.283185307179586), "rad"),
+    "mean_longitude": harv.QD(PeriodicUniform(0.0, 6.283185307179586), "rad"),
 }
 # {"sqrte_cosw": JointPrior(...), "sqrte_sinw": JointPrior(...)} inside the dict
 ```
@@ -2672,6 +2676,10 @@ used as it is. Explicit linear values are converted when their prior is a `QD`;
 otherwise they are read in the sample's own unit, which must be the data's unit, as it
 is in rejection output.
 
+The default angle and `phase_peri` priors are `PeriodicUniform`, whose sites NUTS
+samples as a point in the plane, so chains cross `0 = 2π` freely. A warm-start value
+enters at radius `√(2·regularized)` (§`PeriodicUniform`).
+
 Under the sign-free default amplitude priors (§Why the default amplitude priors are
 sign-free), rejection output holds each orbit together with its `K → −K` twin. NUTS
 cannot cross between the twins. Chains started in different twins therefore report bad
@@ -3175,6 +3183,51 @@ unit disk, `event_shape=(2,)`, `log_prob = -log(π)` inside the closed disk and 
 outside it (so stale samples from a wider prior get `ln_prior = -inf`), with a registered
 `biject_to(unit_disk)` so NUTS can sample it. On `(sqrte_cosw, sqrte_sinw)` it
 implies a uniform `e`.
+
+### `PeriodicUniform`
+
+`harv.stats.PeriodicUniform(low, high, *, regularized=10.0)` is a uniform distribution
+on `[low, high)` for a periodic parameter, whose two ends are the same point. It is the
+default prior on every angle (`arg_peri`, `lon_asc_node`, `mean_longitude`, as
+`QD(PeriodicUniform(0, 2π), "rad")`) and on `phase_peri` (`PeriodicUniform(0, 1)`).
+
+Its `sample` makes the same `jax.random.uniform` call as `dist.Uniform(low, high)`, so
+a rejection run gives bit-identical output under either prior. Its `log_prob` is
+`-log(high - low)`, broadcast to the input's shape, as for `Uniform`, so `ln_prior`
+is unchanged too. The two differ only in their `support`, and so only under NUTS and
+`optimize`.
+
+The support is the closed interval `[low, high]`, carrying `regularized`, and
+`biject_to` maps it to `PeriodicTransform`. NUTS then samples the parameter through a
+point `x` in the plane, with `r = |x|`:
+
+- forward: `y = low + (high − low) · (atan2(x₀, x₁) mod 2π) / 2π`
+- inverse: `x = √(2·regularized) · (sin φ, cos φ)`, with `φ = 2π (y − low) / (high − low)`
+- `log|J| = regularized · log r² − r²/2 + log((high − low) / 2π)`
+
+The map is not a bijection: the radius is an extra dimension that the model never sees.
+The `log|J|` term gives it a proper density, `∝ r^(2·regularized + 1) exp(−r²/2)`
+after integrating over the angle, so NUTS samples it alongside `y`, and `y` stays
+uniform. The `r^(2·regularized)` factor keeps chains away from the origin, where a
+small step in `x` turns the angle a long way. `regularized` must be positive
+(`ValueError`). The inverse puts a warm start at `r² = 2·regularized`, where the
+unconstrained density peaks along each ray, so a chain (or `optimize`'s `AutoDelta`)
+begins at the radial mode. Such a site holds two numbers per chain in unconstrained
+space. `forward_shape` / `inverse_shape` declare the extra axis to numpyro, and the
+warm-start unconstraining (§Joint nonlinear priors) carries it.
+
+A chain therefore moves through `0 = 2π` as it does through any other angle, and a
+posterior pinned at `ω ≈ 0` is sampled as one mode, where a hard-edged `Uniform`
+truncates it at the edge the chain starts on. The transform is the only place the ends
+are joined. A value outside `[low, high]` is not wrapped into it, so a warm start there
+still raises; `wrap_angles`, the sample conversions and `campbell_from_thiele_innes`
+all return angles in `[0, 2π)`, the default interval. Overriding an angle prior with a
+plain `Uniform` brings the edges back.
+
+The support and the transform compare equal only when `low`, `high` and `regularized`
+all match, and pytree flattening keeps all three (`regularized` as static auxiliary
+data), so numpyro and `eqx.filter_jit` never confuse two periodic priors with
+different intervals.
 
 ### Eccentricity disks
 
@@ -4061,15 +4114,6 @@ None currently open.
 ______________________________________________________________________
 
 ## Planned features and known gaps
-
-### Wrap-around angle priors
-
-`arg_peri` (`StandardRV`) and `mean_longitude` (`SqrtEccRV`) get hard-edged
-`Uniform(0, 2π)` priors, so NUTS cannot cross `0 = 2π`: a posterior pinned near
-`λ ≈ 0` splits into two modes at the edges. The vendored
-`harv.stats.numpyro_ext.Angle` (sampled through `(sin, cos)`, no discontinuity) is
-the likely fix; it needs a decision on its normalization and how rejection sampling
-and warm starts handle its 2-D unconstrained space.
 
 ### Chain-distribution helper for joint priors
 

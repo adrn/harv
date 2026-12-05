@@ -29,7 +29,7 @@ from harv.models.priors import (
     default_sb2_prior,
 )
 from harv.models.priors.callables import PeriodDependentKPrior
-from harv.stats import HalfNormalDisk, UnitDisk
+from harv.stats import HalfNormalDisk, PeriodicUniform, UnitDisk
 from harv.stats.eccentricity import HALF_NORMAL_ECC
 
 # Common default_rv kwargs used throughout tests
@@ -203,6 +203,66 @@ class TestDefaultEccentricityPrior:
         prior = hm.SqrtEccRV().default_prior(**_DEFAULT_RV_KWARGS)
         for name in ("sqrte_cosw", "sqrte_sinw"):
             assert isinstance(prior.nonlinear_priors[name].distribution, HalfNormalDisk)
+
+
+class TestDefaultPeriodicPriors:
+    """Every default angle and phase prior is PeriodicUniform (§PeriodicUniform)."""
+
+    @pytest.mark.parametrize(
+        ("make", "angles", "phases"),
+        [
+            (
+                lambda: hm.StandardRV().default_prior(**_DEFAULT_RV_KWARGS),
+                ("arg_peri",),
+                ("phase_peri",),
+            ),
+            (
+                lambda: hm.SqrtEccRV().default_prior(**_DEFAULT_RV_KWARGS),
+                ("mean_longitude",),
+                (),
+            ),
+            (
+                lambda: default_sb2_prior(**_DEFAULT_RV_KWARGS),
+                ("arg_peri",),
+                ("phase_peri",),
+            ),
+            (
+                lambda: hm.StandardGaiaAstrometry().default_prior(
+                    **_DEFAULT_ASTRO_KWARGS
+                ),
+                ("arg_peri", "lon_asc_node"),
+                ("phase_peri",),
+            ),
+            (
+                lambda: ThieleInnesGaiaAstrometry().default_prior(
+                    **_DEFAULT_ASTRO_KWARGS
+                ),
+                (),
+                ("phase_peri",),
+            ),
+        ],
+        ids=[
+            "StandardRV",
+            "SqrtEccRV",
+            "sb2",
+            "StandardGaiaAstrometry",
+            "ThieleInnesGaiaAstrometry",
+        ],
+    )
+    def test_angles_and_phases_are_periodic(self, make, angles, phases):
+        prior = make()
+        for name in angles:
+            d = prior.nonlinear_priors[name]
+            assert isinstance(d, QD)
+            assert str(d.unit) == "rad"
+            assert isinstance(d.distribution, PeriodicUniform)
+            assert (d.distribution.low, d.distribution.high) == (0.0, 2 * np.pi)
+        for name in phases:
+            d = prior.nonlinear_priors[name]
+            assert isinstance(d, PeriodicUniform)
+            assert (d.low, d.high) == (0.0, 1.0)
+        # The prior keeps its periodic supports through a filter_jit round trip.
+        assert eqx.tree_equal(eqx.filter_jit(lambda p: p)(prior), prior)
 
 
 class TestParameterOverrides:
