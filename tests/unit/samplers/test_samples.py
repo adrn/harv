@@ -163,6 +163,27 @@ class TestSamplesAccess:
         # (log10_period, time_peri, inclination, semi_major_axis_AU) = 16
         assert len(keys) == 16
 
+    def test_joint_samples_do_not_list_mass_keys(self, astrometry_samples):
+        """Joint RV+Gaia samples don't list the mass keys, which raise for them.
+
+        Their linear names don't collide, so they stay bare, and only the
+        per-component jitters are namespaced.
+        """
+        ones = jnp.ones(astrometry_samples.n_samples)
+        joint = Samples(
+            nonlinear={
+                **astrometry_samples.nonlinear,
+                "rv.jitter": Q(ones, "km/s"),
+                "astrom.jitter": Q(ones, "mas"),
+            },
+            linear={**astrometry_samples.linear, "rv_semiamp": Q(ones, "km/s")},
+            model_type="JointModel",
+        )
+        keys = joint.keys()
+        assert "binary_mass_function" not in keys
+        assert "semi_major_axis_AU" not in keys
+        assert set(joint.median()) == set(keys)
+
     def test_unit_conversion_angles(self):
         """Test that angles are returned with correct units."""
         nonlinear = {

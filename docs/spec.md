@@ -2741,9 +2741,10 @@ to construct a new `Samples` with the same metadata).
   - `"time_peri"` → `Q` (derived from `phase_peri * period + time_ref`; see
     §`phase_peri` vs `time_peri` for `SqrtEccRV` samples)
   - `"inclination"` → `Q` in radians (derived from `arccos(cos_i)`)
-  - `"binary_mass_function"` → `Q` in `Msun` (present only for RV samples)
-  - `"semi_major_axis_AU"` → `Q` in `AU` (present only for astrometry samples
-    carrying `semi_major_axis` and `parallax`)
+  - `"binary_mass_function"` → `Q` in `Msun` (present only for single-component
+    RV samples)
+  - `"semi_major_axis_AU"` → `Q` in `AU` (present only for single-component
+    astrometry samples carrying `semi_major_axis` and `parallax`)
   - `"weight"` → dimensionless array; equivalent to the `weight` property
     below. Deliberately **not** listed by `keys()`, since `keys()` enumerates
     model parameters and drives the default axes of `plot_corner` / `to_arviz`

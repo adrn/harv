@@ -602,9 +602,12 @@ class Samples(eqx.Module):
             derived_keys.append("time_peri")
         if "cos_i" in self.nonlinear:
             derived_keys.append("inclination")
-        if "rv_semiamp" in self.linear:
+        # The mass quantities raise for joint samples (_require_single_component),
+        # so only single-component samples list them.
+        single = not any("." in k for k in base_keys)
+        if single and "rv_semiamp" in self.linear:
             derived_keys.append("binary_mass_function")
-        if "semi_major_axis" in self.linear and "parallax" in self.linear:
+        if single and "semi_major_axis" in self.linear and "parallax" in self.linear:
             derived_keys.append("semi_major_axis_AU")
         return base_keys + derived_keys
 
