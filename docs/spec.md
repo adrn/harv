@@ -2674,7 +2674,14 @@ is in rejection output.
 
 The default angle and `phase_peri` priors are `PeriodicUniform`, whose sites NUTS
 samples as a point in the plane, so chains cross `0 = 2π` freely. A warm-start value
-enters at radius `√(2·regularized)` (§`PeriodicUniform`).
+enters at radius `√(2·regularized)` (§`PeriodicUniform`). A well-constrained periodic
+site is a narrow streak along the radius in that plane, diagonal unless the angle is a
+multiple of `π/2`, and a diagonal mass matrix cannot adapt to it. When the kernel is `HMC` or `NUTS` (or a
+subclass) and `kernel_kwargs` holds no `dense_mass`, `run` therefore passes
+`dense_mass=[(site,), ...]`: one dense block per periodic site, every other site
+diagonal. The sites are read from one abstract trace of the numpyro model, so joint and
+component-qualified names are those numpyro uses. A `dense_mass` the caller passes is
+used unchanged.
 
 Under the sign-free default amplitude priors (§Why the default amplitude priors are
 sign-free), rejection output holds each orbit together with its `K → −K` twin. NUTS
@@ -3212,6 +3219,13 @@ unconstrained density peaks along each ray, so a chain (or `optimize`'s `AutoDel
 begins at the radial mode. Such a site holds two numbers per chain in unconstrained
 space. `forward_shape` / `inverse_shape` declare the extra axis to numpyro, and the
 warm-start unconstraining (§Joint nonlinear priors) carries it.
+
+When the data pin the parameter to a width `σ`, the site is a narrow streak along the
+radius, about `√(2·regularized)·σ` wide and `0.7` long, pointing in the direction of
+the angle, so a diagonal mass matrix fits it badly. `NumpyroSampler.run` gives each periodic site its own dense mass
+block (§MCMC sampling). On a high-S/N `StandardRV` fit (`ω = π/4`, `e = 0.3`,
+`σ_ω ≈ 0.002`), NUTS then took fewer leapfrog steps per draw than under `Uniform`
+priors (485 vs 550), and with a diagonal mass matrix it took 910.
 
 A chain therefore moves through `0 = 2π` as it does through any other angle, and a
 posterior pinned at `ω ≈ 0` is sampled as one mode, where a hard-edged `Uniform`

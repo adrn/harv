@@ -55,6 +55,7 @@ from harv.samplers.rejection import (
     _wrap_unit_values,
 )
 from harv.samplers.samples import Samples, _find_namespaced_keys
+from harv.stats.numpyro_ext import _PeriodicConstraint
 
 __all__ = ("NumpyroSampler",)
 
@@ -371,6 +372,51 @@ def _bfgs_restarts(
     carry = (0, u0, inf, u0, loss(u0), inf)
     _, _, _, best_u, _, last_change = jax.lax.while_loop(keep_going, one_pass, carry)
     return best_u, last_change
+
+
+def _periodic_sites(numpyro_model: Callable[[], None]) -> list[str]:
+    """Names of the latent sites whose support is a ``PeriodicUniform`` interval.
+
+    Read off one abstract trace of the model (no FLOPs), so joint and
+    component-qualified site names come out as numpyro sees them.
+    """
+    names: list[str] = []
+
+    def collect() -> None:
+        tr = trace(seed(numpyro_model, jr.key(0))).get_trace()
+        names.extend(
+            name
+            for name, site in tr.items()
+            if site["type"] == "sample"
+            and not site["is_observed"]
+            and isinstance(site["fn"].support, _PeriodicConstraint)
+        )
+
+    jax.eval_shape(collect)
+    return names
+
+
+def _kernel_kwargs(
+    kernel: type,
+    numpyro_model: Callable[[], None],
+    kernel_kwargs: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The user's kernel kwargs, plus a dense mass block per periodic site.
+
+    A periodic site is a thin arc in its 2-D unconstrained space, diagonal off
+    the axes, which a diagonal mass matrix cannot adapt to. HMC/NUTS get one
+    dense block per such site (all other sites stay diagonal), unless the user
+    set ``dense_mass``.
+    """
+    kwargs = dict(kernel_kwargs or {})
+    if (
+        isinstance(kernel, type)
+        and issubclass(kernel, _numpyro_infer.HMC)
+        and "dense_mass" not in kwargs
+        and (periodic := _periodic_sites(numpyro_model))
+    ):
+        kwargs["dense_mass"] = [(name,) for name in periodic]
+    return kwargs
 
 
 def _build_extra_numpyro_model(
@@ -726,7 +772,9 @@ class NumpyroSampler(AbstractSampler):
         # Create and run MCMC
         rng_key = key
 
-        kernel_instance = kernel(numpyro_model, **(kernel_kwargs or {}))
+        kernel_instance = kernel(
+            numpyro_model, **_kernel_kwargs(kernel, numpyro_model, kernel_kwargs)
+        )
         mcmc = _numpyro_infer.MCMC(
             kernel_instance,
             num_chains=num_chains,

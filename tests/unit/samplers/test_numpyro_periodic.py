@@ -1,13 +1,17 @@
 """Samplers under the PeriodicUniform angle and phase defaults (§PeriodicUniform)."""
 
+from typing import ClassVar
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+import numpyro
 import numpyro.distributions as dist
 import pytest
 from numpyro.diagnostics import split_gelman_rubin
 from numpyro.distributions.transforms import biject_to
+from numpyro.infer import NUTS
 from unxt import Q
 from unxt.quantity import ustrip
 
@@ -17,7 +21,7 @@ from harv import QD
 from harv.data import RVData
 from harv.kepler.orbits import rv_at_times
 from harv.models.priors import HarvPrior
-from harv.samplers.numpyro import _unconstrain_site
+from harv.samplers.numpyro import _periodic_sites, _unconstrain_site
 from harv.samplers.samples import Samples
 from harv.stats import PeriodicUniform
 
@@ -29,6 +33,16 @@ PRIOR = hm.StandardRV().default_prior(
     sigma_v0=Q(20.0, "km/s"),
 )
 TRUTH = {"period": 80.0, "eccentricity": 0.5, "phase_peri": 0.3, "arg_peri": 0.01}
+INIT = Samples(
+    nonlinear={
+        "period": Q([TRUTH["period"]], "day"),
+        "eccentricity": Q([TRUTH["eccentricity"]], ""),
+        "phase_peri": Q([TRUTH["phase_peri"]], ""),
+        "arg_peri": Q([TRUTH["arg_peri"]], "rad"),
+    },
+    linear={"rv_semiamp": Q([10.0], "km/s"), "v_sys": Q([0.0], "km/s")},
+    model_type="RVModel",
+)
 
 
 @pytest.fixture(scope="module")
@@ -64,22 +78,76 @@ def test_unconstrain_site_rejects_values_outside_the_interval():
         _unconstrain_site("arg_peri", jnp.array([1.0, -0.5]), support)
 
 
+def test_periodic_sites_are_the_latent_periodic_ones():
+    def model():
+        numpyro.sample("w", PeriodicUniform(0.0, TWO_PI))
+        numpyro.sample("x", dist.Uniform(0.0, TWO_PI))
+        numpyro.sample("obs", PeriodicUniform(0.0, 1.0), obs=0.3)
+
+    assert _periodic_sites(model) == ["w"]
+
+
+class _KernelBuiltError(Exception):
+    pass
+
+
+class _RecordingNUTS(NUTS):
+    """Records its constructor kwargs and stops ``run`` before any sampling."""
+
+    calls: ClassVar[list[dict]] = []
+
+    def __init__(self, model: object, **kwargs: object) -> None:
+        self.calls.append(kwargs)
+        raise _KernelBuiltError
+
+
+UNIFORM_PRIOR = HarvPrior(
+    nonlinear_priors={
+        **PRIOR.nonlinear_priors,
+        "phase_peri": dist.Uniform(0.0, 1.0),
+        "arg_peri": QD(dist.Uniform(0.0, TWO_PI), "rad"),
+    },
+    linear_priors=PRIOR.linear_priors,
+)
+
+
+@pytest.mark.parametrize(
+    ("prior", "kernel_kwargs", "expected"),
+    [
+        (PRIOR, None, {("arg_peri",), ("phase_peri",)}),
+        (PRIOR, {"dense_mass": False}, False),
+        (
+            PRIOR,
+            {"dense_mass": [("period", "eccentricity")]},
+            [("period", "eccentricity")],
+        ),
+        (UNIFORM_PRIOR, None, None),
+    ],
+    ids=["default", "user-false", "user-blocks", "no-periodic-sites"],
+)
+def test_run_gives_each_periodic_site_a_dense_mass_block(
+    data, prior, kernel_kwargs, expected
+):
+    with pytest.raises(_KernelBuiltError):
+        harv.NumpyroSampler(prior, harv.RVModel()).run(
+            data,
+            key=jax.random.key(0),
+            init_samples=INIT,
+            num_chains=1,
+            kernel=_RecordingNUTS,
+            kernel_kwargs=kernel_kwargs,
+            progress_bar=False,
+        )
+    dense = _RecordingNUTS.calls[-1].get("dense_mass")
+    assert (set(dense) if kernel_kwargs is None and dense else dense) == expected
+
+
 def test_nuts_chain_crosses_the_wall(data):
     """One chain samples a posterior pinned at omega = 0 on both sides of 2 pi."""
-    init = Samples(
-        nonlinear={
-            "period": Q([TRUTH["period"]], "day"),
-            "eccentricity": Q([TRUTH["eccentricity"]], ""),
-            "phase_peri": Q([TRUTH["phase_peri"]], ""),
-            "arg_peri": Q([TRUTH["arg_peri"]], "rad"),
-        },
-        linear={"rv_semiamp": Q([10.0], "km/s"), "v_sys": Q([0.0], "km/s")},
-        model_type="RVModel",
-    )
     out = harv.NumpyroSampler(PRIOR, harv.RVModel()).run(
         data,
         key=jax.random.key(0),
-        init_samples=init,
+        init_samples=INIT,
         num_chains=1,
         num_warmup=300,
         num_samples=600,
@@ -97,19 +165,11 @@ def test_nuts_chain_crosses_the_wall(data):
 
 
 def test_rejection_output_is_bit_identical_to_uniform_defaults(data):
-    uniform = HarvPrior(
-        nonlinear_priors={
-            **PRIOR.nonlinear_priors,
-            "phase_peri": dist.Uniform(0.0, 1.0),
-            "arg_peri": QD(dist.Uniform(0.0, TWO_PI), "rad"),
-        },
-        linear_priors=PRIOR.linear_priors,
-    )
     old, new = (
         harv.RejectionSampler(prior, harv.RVModel()).run(
             data, key=jax.random.key(5), n_prior_samples=4096, return_logprobs=True
         )
-        for prior in (uniform, PRIOR)
+        for prior in (UNIFORM_PRIOR, PRIOR)
     )
     assert old.n_samples > 0
     for field in ("nonlinear", "linear", "ln_likelihood", "ln_prior"):
