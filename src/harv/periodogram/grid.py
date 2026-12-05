@@ -7,31 +7,12 @@ __all__ = ("frequency_grid",)
 
 import math
 
-import jax
 import quaxed.numpy as jnp
-from jaxtyping import Float
 from unxt import Q, ustrip
 
 from harv.custom_types import NFrequency, ScalarQTime
 from harv.data.containers import AbstractDatasetContainer
 from harv.data.datasets import AbstractData
-
-
-def _data_time_span(
-    data: AbstractData | AbstractDatasetContainer, unit: str
-) -> Float[jax.Array, ""]:
-    """Total time baseline spanned by all observations, in ``unit``.
-
-    Returned as a JAX scalar rather than a Python ``float`` so that it stays
-    usable under ``jax.jit`` / ``jax.vmap``; callers that need a concrete value
-    (grid sizing) take ``float()`` themselves. Reduced with JAX rather than the
-    builtin ``min``/``max``, which would branch on a tracer.
-    """
-    datasets = (
-        list(data.values()) if isinstance(data, AbstractDatasetContainer) else [data]
-    )
-    t = jnp.concatenate([jnp.ravel(ustrip(unit, d.time)) for d in datasets])
-    return jnp.max(t) - jnp.min(t)
 
 
 def frequency_grid(
@@ -104,7 +85,7 @@ def frequency_grid(
     # lets periodogram(data, period_min=..., period_max=..., n_grid=...) trace.
     def span() -> float:
         value = (
-            float(_data_time_span(data, unit))
+            float(ustrip(unit, data.time_span))
             if data is not None
             # time_span is not None here -- guaranteed by the exactly-one check above:
             else float(ustrip(unit, time_span))  # ty: ignore[no-matching-overload]
