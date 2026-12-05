@@ -361,3 +361,47 @@ class TestSharedTimeRef:
         t_b = jnp.array([-500.0, 1.0, 9.0])
         out = jax.vmap(shared)(t_a, t_b)
         assert jnp.allclose(out, jnp.array([-500.0, 1.0, 75.0]))
+
+
+def _with_time_unit(ds, unit: str):
+    return eqx.tree_at(lambda d: d.time, ds, ds.time.uconvert(unit))
+
+
+class TestTimeSpan:
+    """Spec §SourceData / §SystemData: the baseline across all datasets."""
+
+    @pytest.mark.parametrize("container", [SourceData, SystemData])
+    def test_spans_all_datasets(self, container):
+        # times are 0, 50 and 100, 150
+        data = container(a=_make_rv_data(0.0), b=_make_rv_data(100.0))
+        assert str(data.time_span.unit) == "d"
+        assert float(data.time_span.value) == pytest.approx(150.0)
+
+    def test_source_data_mixed_types(self):
+        # RV at 0, 50; astrometry at 200, 300
+        data = SourceData(rv=_make_rv_data(0.0), gaia=_make_astrometry_data(200.0))
+        assert float(data.time_span.to("day").value) == pytest.approx(300.0)
+
+    @pytest.mark.parametrize("container", [SourceData, SystemData])
+    def test_mixed_time_units_use_first_dataset_unit(self, container):
+        data = container(
+            a=_with_time_unit(_make_rv_data(0.0), "yr"), b=_make_rv_data(100.0)
+        )
+        assert str(data.time_span.unit) == "yr"
+        assert float(data.time_span.to("day").value) == pytest.approx(150.0)
+
+    def test_under_jit(self):
+        data = SystemData(
+            a=_make_rv_data(0.0), b=_with_time_unit(_make_rv_data(100.0), "yr")
+        )
+        span = jax.jit(lambda d: d.time_span)(data)
+        assert float(span.to("day").value) == pytest.approx(150.0)
+
+    def test_under_vmap_over_stacked_containers(self):
+        sources = [
+            SourceData(a=_make_rv_data(0.0), b=_make_rv_data(start))
+            for start in (10.0, 100.0)
+        ]
+        stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *sources)
+        spans = jax.vmap(lambda d: d.time_span)(stacked)
+        assert jnp.allclose(spans.to("day").value, jnp.array([60.0, 150.0]))
