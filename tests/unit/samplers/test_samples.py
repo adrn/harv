@@ -163,6 +163,71 @@ class TestSamplesAccess:
         # (log10_period, time_peri, inclination, semi_major_axis_AU) = 16
         assert len(keys) == 16
 
+    def test_joint_rv_gaia_keys_all_work(self, astrometry_samples):
+        """RV + Gaia joint samples get the mass keys despite namespaced jitters.
+
+        Their linear names don't collide, so they stay bare, and only the
+        per-component jitters are namespaced.
+        """
+        n = astrometry_samples.n_samples
+        ones = jnp.ones(n)
+        joint = Samples(
+            nonlinear={
+                **astrometry_samples.nonlinear,
+                "rv.jitter": Q(ones, "km/s"),
+                "astrom.jitter": Q(ones, "mas"),
+            },
+            linear={**astrometry_samples.linear, "rv_semiamp": Q(ones, "km/s")},
+            model_type="JointModel",
+        )
+        keys = joint.keys()
+        assert {"binary_mass_function", "semi_major_axis_AU"} <= set(keys)
+        assert set(joint.median()) == set(keys)
+        # Joint RV + Gaia uses the astrometric mass function, ignoring sin_i.
+        m1 = Q(1.0, "Msun")
+        expected = astrometry_samples.companion_mass(m1).value
+        assert jnp.allclose(joint.companion_mass(m1).value, expected)
+        assert jnp.allclose(joint.companion_mass(m1, sin_i=0.1).value, expected)
+
+    def test_keys_skip_derived_keys_without_bare_inputs(self):
+        """Per-component periods, SqrtEccRV, and a bare input with a namespaced copy."""
+        ones = jnp.ones(2)
+        per_star_periods = Samples(
+            nonlinear={
+                "primary.period": Q(ones, "day"),
+                "secondary.period": Q(ones, "day"),
+            },
+            linear={
+                "primary.rv_semiamp": Q(ones, "km/s"),
+                "secondary.rv_semiamp": Q(ones, "km/s"),
+            },
+            model_type="JointModel",
+        )
+        sqrt_ecc = Samples(
+            nonlinear={
+                "period": Q(ones, "day"),
+                "sqrte_cosw": Q(0.1 * ones, ""),
+                "sqrte_sinw": Q(0.1 * ones, ""),
+                "mean_longitude": Q(ones, "rad"),
+            },
+            linear={"rv_semiamp": Q(ones, "km/s")},
+            model_type="RVModel",
+        )
+        bare_and_namespaced = Samples(
+            nonlinear={
+                "period": Q(ones, "day"),
+                "eccentricity": Q(0.1 * ones, ""),
+                "astro.eccentricity": Q(0.2 * ones, ""),
+            },
+            linear={"rv_semiamp": Q(ones, "km/s")},
+            model_type="JointModel",
+        )
+        assert "log10_period" not in per_star_periods
+        assert "binary_mass_function" not in sqrt_ecc
+        assert "binary_mass_function" not in bare_and_namespaced
+        for s in (per_star_periods, sqrt_ecc, bare_and_namespaced):
+            assert set(s.median()) == set(s.keys())
+
     def test_unit_conversion_angles(self):
         """Test that angles are returned with correct units."""
         nonlinear = {

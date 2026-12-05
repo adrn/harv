@@ -55,6 +55,9 @@ _EVIDENCE_KEYS = ("ln_Z_int", "ln_Z_int_ess", "max_ln_likelihood", "n_prior_samp
 
 # What SqrtEccRV.phase_peri reads; time_peri is derivable from these or phase_peri.
 _SQRT_ECC_PHASE_KEYS = ("sqrte_cosw", "sqrte_sinw", "mean_longitude")
+# What binary_mass_function and semi_major_axis_AU read.
+_BMF_INPUTS = ("period", "rv_semiamp", "eccentricity")
+_SMA_AU_INPUTS = ("semi_major_axis", "parallax")
 
 
 def _has_time_peri_inputs(nonlinear: dict[str, Any]) -> bool:
@@ -595,16 +598,19 @@ class Samples(eqx.Module):
     def keys(self) -> list[str]:
         """All available parameter names (nonlinear + linear + derived)."""
         base_keys = list(self.nonlinear.keys()) + list(self.linear.keys())
-        derived_keys = ["log10_period"]
+        # A derived key is listed only when it can be computed: joint samples
+        # with per-component periods have no bare "period", and the mass keys
+        # need their inputs bare with no namespaced copies (see _derivable).
+        derived_keys = ["log10_period"] if "period" in self.nonlinear else []
         # Kepler-free samples (e.g. Fourier parameterizations) have no
         # periastron phase, so time_peri is only derivable when one exists.
         if _has_time_peri_inputs(self.nonlinear):
             derived_keys.append("time_peri")
         if "cos_i" in self.nonlinear:
             derived_keys.append("inclination")
-        if "rv_semiamp" in self.linear:
+        if self._derivable(*_BMF_INPUTS):
             derived_keys.append("binary_mass_function")
-        if "semi_major_axis" in self.linear and "parallax" in self.linear:
+        if self._derivable(*_SMA_AU_INPUTS):
             derived_keys.append("semi_major_axis_AU")
         return base_keys + derived_keys
 
@@ -1303,13 +1309,35 @@ class Samples(eqx.Module):
     # Sample analysis (ported from thejoker.samples_analysis)
     #
 
-    def _require_single_component(self, method: str) -> None:
-        """Raise if the samples carry namespaced (joint-model) parameters."""
-        namespaced = sorted(k for k in (*self.nonlinear, *self.linear) if "." in k)
+    def _namespaced(self, names: tuple[str, ...] | None = None) -> list[str]:
+        """Namespaced (joint-model) parameter names; with ``names``, only theirs."""
+        return sorted(
+            k
+            for k in (*self.nonlinear, *self.linear)
+            if "." in k and (names is None or k.rsplit(".", 1)[1] in names)
+        )
+
+    def _derivable(self, *names: str) -> bool:
+        """Whether every name in ``names`` is present bare, with no namespaced copy."""
+        return {*names} <= {*self.nonlinear, *self.linear} and not self._namespaced(
+            names
+        )
+
+    def _require_single_component(
+        self, method: str, names: tuple[str, ...] | None = None
+    ) -> None:
+        """Raise if ``method``'s inputs are namespaced (joint-model) parameters.
+
+        ``names`` are the bare names ``method`` reads; ``None`` means every
+        parameter. Namespaced parameters it doesn't read (e.g. the ``rv.jitter``
+        of an RV + Gaia fit) don't count.
+        """
+        namespaced = self._namespaced(names)
         if namespaced:
             msg = (
-                f"{method}() supports single-component samples only; namespaced "
-                f"(joint-model) parameters are not supported: {namespaced!r}"
+                f"{method}() needs single-component parameters, but these are "
+                f"namespaced (joint-model) ones: {namespaced!r}. Use "
+                "samples.component(name) first."
             )
             raise NotImplementedError(msg)
 
@@ -1707,11 +1735,18 @@ class Samples(eqx.Module):
         Raises
         ------
         KeyError
-            If the samples do not contain ``rv_semiamp`` (not an RV fit).
+            If the samples lack ``rv_semiamp``, ``period``, or ``eccentricity``
+            (not an RV fit, or ``SqrtEccRV``).
+        NotImplementedError
+            If an input is namespaced, e.g. an SB2's ``primary.rv_semiamp``.
         """
-        self._require_single_component("binary_mass_function")
-        if "rv_semiamp" not in self.linear:
-            msg = "binary_mass_function() requires RV samples with 'rv_semiamp'."
+        self._require_single_component("binary_mass_function", _BMF_INPUTS)
+        if not self._derivable(*_BMF_INPUTS):
+            msg = (
+                "binary_mass_function() requires RV samples with 'rv_semiamp', "
+                "'period', and 'eccentricity'; convert SqrtEccRV samples with "
+                "convert_parameterization() first."
+            )
             raise KeyError(msg)
         return masses.binary_mass_function(
             self.nonlinear["period"],
@@ -1732,8 +1767,10 @@ class Samples(eqx.Module):
         ------
         KeyError
             If the samples lack ``semi_major_axis`` or ``parallax``.
+        NotImplementedError
+            If an input is a namespaced (joint-model) parameter.
         """
-        self._require_single_component("semi_major_axis_AU")
+        self._require_single_component("semi_major_axis_AU", _SMA_AU_INPUTS)
         if "semi_major_axis" not in self.linear or "parallax" not in self.linear:
             msg = (
                 "semi_major_axis_AU() requires astrometry samples with "
@@ -1747,11 +1784,12 @@ class Samples(eqx.Module):
     def companion_mass(self, m_primary: Q, *, sin_i: float | None = None) -> Q:
         """Companion mass :math:`m_2` given the primary mass.
 
-        For RV samples the mass function is
+        For astrometry samples the unseen-companion astrometric mass function is
+        used and ``sin_i`` is ignored (the inclination is already encoded in the
+        physical orbit size). So do joint RV + Gaia samples, which carry both. For
+        RV samples the mass function is
         :func:`~harv.kepler.masses.binary_mass_function`; ``sin_i`` defaults to 1
-        (the *minimum* companion mass).  For astrometry samples the unseen-companion
-        astrometric mass function is used and ``sin_i`` is ignored (the inclination
-        is already encoded in the physical orbit size).
+        (the *minimum* companion mass).
 
         Parameters
         ----------
@@ -1763,24 +1801,30 @@ class Samples(eqx.Module):
         Returns
         -------
             The companion mass (a ``Q`` in solar masses), one per sample.
+
+        Raises
+        ------
+        KeyError
+            If the samples carry neither the astrometric nor the RV inputs.
+        NotImplementedError
+            If neither set of inputs is usable because some are namespaced.
         """
-        self._require_single_component("companion_mass")
-        is_astrometry = "semi_major_axis" in self.linear and "parallax" in self.linear
-        if "rv_semiamp" in self.linear and not is_astrometry:
-            mass_function = self.binary_mass_function()
-            return masses.companion_mass_from_mass_function(
-                mass_function, m_primary, 1.0 if sin_i is None else sin_i
-            )
-        if is_astrometry:
+        if self._derivable("period", *_SMA_AU_INPUTS):
             mass_function = masses.astrometric_mass_function(
                 self.semi_major_axis_AU(), self.nonlinear["period"]
             )
             return masses.companion_mass_from_mass_function(
                 mass_function, m_primary, 1.0
             )
+        if self._derivable(*_BMF_INPUTS):
+            return masses.companion_mass_from_mass_function(
+                self.binary_mass_function(), m_primary, 1.0 if sin_i is None else sin_i
+            )
+        self._require_single_component("companion_mass", _BMF_INPUTS + _SMA_AU_INPUTS)
         msg = (
-            "companion_mass() needs either RV ('rv_semiamp') or astrometry "
-            "('semi_major_axis' + 'parallax') samples."
+            "companion_mass() needs either astrometry ('semi_major_axis', "
+            "'parallax', 'period') or RV ('rv_semiamp', 'period', 'eccentricity') "
+            "samples."
         )
         raise KeyError(msg)
 
