@@ -363,7 +363,7 @@ class TestSharedTimeRef:
         assert jnp.allclose(out, jnp.array([-500.0, 1.0, 75.0]))
 
 
-def _with_time_unit(ds, unit: str):
+def _with_time_unit(ds: RVData, unit: str) -> RVData:
     return eqx.tree_at(lambda d: d.time, ds, ds.time.uconvert(unit))
 
 

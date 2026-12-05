@@ -294,6 +294,11 @@ array (barycentric TCB) and an optional keyword-only `time_ref` reference epoch
 observed quantities and their uncertainties. Declares abstract class variables
 `_obs_name` and `_err_name` that point to the observation and error field names.
 
+`AbstractData` exposes `n_obs` (the number of observations; the length of
+`time`) and `time_span` (the time baseline, `max(time) - min(time)`, as a time
+`Quantity` in the unit of `time`). `time_span` is jit/vmap-safe, including under
+`jax.vmap` over stacked datasets.
+
 ### `GaiaAstrometryData`
 
 `GaiaAstrometryData` (via `AbstractAstrometryData`) stores the Gaia epoch astrometry
@@ -359,11 +364,6 @@ arguments are forwarded to `ax.errorbar()` and override the defaults.
 - `phase_fold`: a `Q["time"]` period. When provided, the x-axis shows
   `(time - time_ref) / phase_fold mod 1` (orbital phase in \[0, 1)) instead of absolute
   time. Mutually exclusive with `relative_to_time_ref`.
-
-`AbstractData` exposes `n_obs` (the number of observations; the length of
-`time`) and `time_span` (the time baseline, `max(time) - min(time)`, as a time
-`Quantity` in the unit of `time`). `time_span` is computed with `quaxed.numpy`,
-so it works under `jax.jit` and under `jax.vmap` over stacked datasets.
 
 ### Indexing data objects
 
