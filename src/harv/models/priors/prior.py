@@ -233,6 +233,12 @@ class HarvPrior(eqx.Module):
             :meth:`RejectionSampler.run_with_samples` or for caching via
             :func:`harv.samplers.make_prior_cache`.
 
+        Raises
+        ------
+        ValueError
+            If ``model`` has nothing to sample (e.g. a null model without
+            jitter); use :meth:`RejectionSampler.run` there.
+
         Examples
         --------
         >>> import jax
@@ -269,6 +275,16 @@ class HarvPrior(eqx.Module):
         effective_marginalized_names = resolve_effective_marginalized_names(
             effective_linear_prior, marginalized_names, verbose=verbose
         )
+        explicit_names = explicit_linear_names(
+            effective_linear_prior, effective_marginalized_names
+        )
+        if not (self.nonlinear_priors or nonlinear_extension_priors or explicit_names):
+            msg = (
+                "This model has nothing to sample (e.g. a null model without "
+                "jitter), so a prior draw has no columns. Use RejectionSampler.run, "
+                "which needs no prior library here and returns an exact ln_Z_int."
+            )
+            raise ValueError(msg)
 
         # 1. Base nonlinear orbital params (bare arrays).
         key, nonlinear_key = jr.split(key)
@@ -288,9 +304,7 @@ class HarvPrior(eqx.Module):
         # ``RejectionSampler.run_with_samples`` expects.  In the common
         # Gaussian-linear case (no override) this is empty.
         explicit_linear: dict[str, jax.Array] = {}
-        for name in explicit_linear_names(
-            effective_linear_prior, effective_marginalized_names
-        ):
+        for name in explicit_names:
             d = effective_linear_prior[name]
             key, k = jr.split(key)
             explicit_linear[name] = _unwrap_dist(d).sample(k, (n_samples,))

@@ -1614,6 +1614,11 @@ The null model runs through the existing samplers:
 - `NumpyroSampler` needs a sample site. With none (the case above, under
   `marginalized=True`), `run` and `optimize` raise `ValueError` pointing to
   `RejectionSampler`.
+- A prior library is pointless when there is nothing to sample, since `run`
+  is already exact. `HarvPrior.sample` (and so `make_prior_cache`) and
+  `RejectionSampler.run_with_samples` raise `ValueError` pointing to
+  `RejectionSampler.run`, the latter also for a library that carries columns
+  the null model does not use.
 
 ```python
 null, null_prior = hm.null_model(model, prior)

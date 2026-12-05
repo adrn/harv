@@ -15,7 +15,7 @@ from unxt import Q
 import harv.models as hm
 from harv import RVData, RejectionSampler
 from harv.distributions import QD
-from harv.samplers import NumpyroSampler, Samples
+from harv.samplers import NumpyroSampler, Samples, make_prior_cache
 from harv.samplers._prior_resolution import effective_linear_prior_from_prior
 from harv.simulate import simulate_gaia_epoch_astrometry
 
@@ -175,6 +175,53 @@ class TestGaiaNull:
         expected = null.log_prob({}, data, linear_priors=null_prior.linear_priors)
         assert samples.metadata["ln_Z_int"] == pytest.approx(float(expected), rel=1e-12)
         assert samples.n_samples == 500
+
+
+class TestNoPriorLibrary:
+    """With nothing to sample, prior libraries are refused in favour of run()."""
+
+    @staticmethod
+    def _null() -> tuple:
+        return hm.null_model(hm.RVModel(), _rv_prior())
+
+    def test_prior_sample(self):
+        null, null_prior = self._null()
+        with pytest.raises(
+            ValueError, match=r"nothing to sample.*RejectionSampler\.run"
+        ):
+            null_prior.sample(100, key=jax.random.key(0), model=null)
+
+    def test_make_prior_cache(self, tmp_path):
+        null, null_prior = self._null()
+        path = tmp_path / "null.h5"
+        with pytest.raises(
+            ValueError, match=r"nothing to sample.*RejectionSampler\.run"
+        ):
+            make_prior_cache(
+                null_prior, null, 100, path, key=jax.random.key(0), return_logprobs=True
+            )
+        assert not path.exists()
+
+    def test_run_with_samples_in_memory(self):
+        # A companion library carries columns the null does not use; it is
+        # refused for the same reason as an empty one.
+        null, null_prior = self._null()
+        library = _rv_prior().sample(100, key=jax.random.key(0), model=hm.RVModel())
+        sampler = RejectionSampler(null_prior, null)
+        with pytest.raises(
+            ValueError, match=r"nothing to sample.*RejectionSampler\.run"
+        ):
+            sampler.run_with_samples(_rv_data(), library, key=jax.random.key(1))
+
+    def test_run_with_samples_hdf5(self, tmp_path):
+        null, null_prior = self._null()
+        path = tmp_path / "companion.h5"
+        make_prior_cache(_rv_prior(), hm.RVModel(), 100, path, key=jax.random.key(0))
+        sampler = RejectionSampler(null_prior, null)
+        with pytest.raises(
+            ValueError, match=r"nothing to sample.*RejectionSampler\.run"
+        ):
+            sampler.run_with_samples(_rv_data(), path, key=jax.random.key(1))
 
 
 class TestNumpyro:

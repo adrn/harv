@@ -951,7 +951,8 @@ class RejectionSampler(AbstractSampler):
         ------
         ValueError
             If both ``max_posterior_samples`` and ``top_k`` are set, if
-            ``top_k`` is not positive, or if ``prior_samples`` is empty.
+            ``top_k`` is not positive, if ``prior_samples`` is empty, or if the
+            model has nothing to sample (use :meth:`run`).
         """
         _validate_data(data, self.model)
         _validate_selection_policy(max_posterior_samples, top_k)
@@ -962,6 +963,14 @@ class RejectionSampler(AbstractSampler):
             self.marginalized_names,
             verbose=self.verbose,
         )
+        if not any(self._expected_prior_keys(prepared)):
+            msg = (
+                "This model has nothing to sample (e.g. a null model without "
+                "jitter), so every prior draw has the same likelihood and a prior "
+                "library adds nothing. Use RejectionSampler.run, which evaluates "
+                "that likelihood once and returns an exact ln_Z_int."
+            )
+            raise ValueError(msg)
 
         rej_key = jr.fold_in(key, 1)
 
