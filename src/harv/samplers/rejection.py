@@ -453,9 +453,10 @@ class RejectionSampler(AbstractSampler):
             f"{n_marginalized} marginalized" + (f", {n_tied} tied" if n_tied else "")
         )
 
-        lines.append("")
-        lines.append("Nonlinear parameters (sampled)")
-        lines.extend(_fmt_table(("name", "prior", "unit"), nonlinear_rows))
+        if nonlinear_rows:  # a null model without jitter has none
+            lines.append("")
+            lines.append("Nonlinear parameters (sampled)")
+            lines.extend(_fmt_table(("name", "prior", "unit"), nonlinear_rows))
 
         if linear_rows:
             lines.append("")
@@ -694,6 +695,9 @@ class RejectionSampler(AbstractSampler):
 
         linear_key = jr.fold_in(key, 2)
         # TODO: support oversampling of linear parameters?
+        # Rows are counted from the log-likelihoods: a model with nothing to sample
+        # (e.g. the RV null model without jitter) has an empty sample dict.
+        n_accepted = int(accepted_log_likelihood.shape[0])
         linear_samples = self._sample_linear_parameters(
             model,
             linear_key,
@@ -701,6 +705,7 @@ class RejectionSampler(AbstractSampler):
             effective_marginalized_names,
             data,
             effective_linear_prior,
+            n_samples=n_accepted,
         )
 
         # Build nonlinear dict as Quantities with units from the prior.
@@ -736,7 +741,6 @@ class RejectionSampler(AbstractSampler):
             k: v if isinstance(v, int) else float(v)
             for k, v in _prior_monte_carlo_evidence_stats(ln_likelihoods).items()
         }
-        n_accepted = int(next(iter(accepted_nonlinear.values())).shape[0])
         well_resolved, resolution_msg = _assess_resolution(
             n_prior=int(evidence_meta["n_prior_samples"]),
             n_accepted=n_accepted,
@@ -775,8 +779,10 @@ class RejectionSampler(AbstractSampler):
         ln_prior_arr: jax.Array | None = None
         if return_logprobs or top_k is not None:
             ln_likelihood_arr = accepted_log_likelihood
-            ln_prior_arr = _evaluate_nonlinear_log_prior(
-                _all_nl_priors, accepted_nonlinear
+            ln_prior_arr = (
+                _evaluate_nonlinear_log_prior(_all_nl_priors, accepted_nonlinear)
+                if accepted_nonlinear
+                else jnp.zeros_like(accepted_log_likelihood)
             )
 
         return Samples(
@@ -867,7 +873,7 @@ class RejectionSampler(AbstractSampler):
         # ``top_k`` fixes that at the source, which is why the branch above
         # needs no equivalent.
         if max_posterior_samples is not None:
-            n_accepted = len(next(iter(accepted.values())))
+            n_accepted = int(accepted_ll.shape[0])
             if n_accepted > max_posterior_samples:
                 idx = jr.choice(
                     jr.fold_in(key, 3),
@@ -1222,6 +1228,17 @@ class RejectionSampler(AbstractSampler):
             for (model_key, d), k in zip(ext_nl_priors.items(), ext_keys, strict=True):
                 prior_samples[model_key] = _unwrap_dist(d).sample(k, (n_total,))
 
+        if not prior_samples:
+            # Nothing is sampled (e.g. the RV null model without jitter), so every
+            # row has the same likelihood: evaluate it once. ln_Z_int is then exact.
+            ln_l = model.log_prob(
+                {},
+                data,
+                linear_priors=eff_linear or None,
+                marginalized_names=marginalize_names,
+            )
+            return {}, jnp.full(n_prior_samples, ln_l)
+
         ln_likelihoods = self._evaluate_log_likelihoods_batched(
             model, prior_samples, eff_linear, marginalize_names, data
         )
@@ -1417,6 +1434,8 @@ class RejectionSampler(AbstractSampler):
         # through model.sample_conditional_linear; cannot be narrowed here.
         data: Any,
         linear_priors: dict[str, Any] | None,
+        *,
+        n_samples: int,
     ) -> dict[str, AbstractQuantity]:
         """Sample linear parameters from conditional posterior using vmap.
 
@@ -1424,8 +1443,9 @@ class RejectionSampler(AbstractSampler):
         ``marginalized_names`` override when one is provided.  The vmap itself
         lives in :meth:`_vmap_conditional_linear` so it can be jit-compiled;
         this method handles the empty-input case and re-attaches units.
+        ``n_samples`` is the row count, which ``nonlinear_samples`` cannot give
+        when there is nothing to sample.
         """
-        n_samples = len(next(iter(nonlinear_samples.values())))
         if n_samples == 0:
             if isinstance(model, JointModel):
                 names: list[str] = []

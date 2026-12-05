@@ -46,6 +46,7 @@ from harv.models.component import (
 )
 from harv.models.joint import JointModel
 from harv.models.priors import HarvPrior
+from harv.samplers._prior_resolution import explicit_linear_names
 from harv.samplers.base import AbstractSampler, _validate_data
 from harv.samplers.rejection import (
     _CALLER_FRAME_SKIP,
@@ -108,6 +109,30 @@ def _build_all_priors(
     all_priors: dict[str, NonlinearPriorDist] = dict(prior.nonlinear_priors)
     all_priors.update(nonlinear_extension_priors)
     return all_priors
+
+
+def _require_latent_sites(
+    all_priors: dict[str, NonlinearPriorDist],
+    effective_linear_prior: dict[str, Any] | None,
+    effective_marginalized_names: tuple[str, ...] | None,
+) -> None:
+    """Raise if the marginalized model would have no sample site for MCMC to move.
+
+    This is the null model with every linear parameter marginalized and no jitter:
+    its likelihood is one number, which ``RejectionSampler`` evaluates exactly.
+    """
+    if all_priors or explicit_linear_names(
+        effective_linear_prior or {}, effective_marginalized_names
+    ):
+        return
+    msg = (
+        "This model has no parameters to sample: every linear parameter is "
+        "analytically marginalized and there are no nonlinear ones (e.g. the null "
+        "model without jitter). Use RejectionSampler instead, whose ln_Z_int is "
+        "then exact and whose linear draws come from the exact conditional "
+        "posterior, or run with marginalized=False."
+    )
+    raise ValueError(msg)
 
 
 def _warn_mixed_sign_inits(samples: Samples, indices: list[int]) -> None:
@@ -379,7 +404,7 @@ class NumpyroSampler(AbstractSampler):
     ... )  # doctest: +SKIP
     """
 
-    def run(
+    def run(  # noqa: C901
         self,
         data: InputData,
         *,
@@ -503,6 +528,10 @@ class NumpyroSampler(AbstractSampler):
 
         prior = self.prior
         all_priors = _build_all_priors(prior, nonlinear_extension_priors)
+        if marginalized and extra_model is None:
+            _require_latent_sites(
+                all_priors, effective_linear_prior, effective_marginalized_names
+            )
 
         # Build numpyro model
         if extra_model is not None:
@@ -659,6 +688,9 @@ class NumpyroSampler(AbstractSampler):
         linear_extension_names = prepared.linear_extension_names
 
         all_priors = _build_all_priors(self.prior, nonlinear_extension_priors)
+        _require_latent_sites(
+            all_priors, effective_linear_prior, effective_marginalized_names
+        )
         numpyro_model = model_obj.numpyro_model(
             all_priors,
             # data validated at entry; correlated with the polymorphic model.

@@ -223,7 +223,8 @@ def _nl(period: Any, period_unit: str) -> dict[str, Any]:
     distortion), but carrying it lets eccentricity-dependent amplitude priors
     (e.g. :class:`~harv.models.priors.PeriodDependentKPrior`) resolve at
     ``e = 0`` through the standard prior machinery. It is ignored by the
-    Fourier design matrix.
+    Fourier design matrix. The base (null) model declares neither ``period`` nor
+    ``eccentricity``; they reach it only for a callable prior on a base column.
     """
     return {"period": Q(period, period_unit), "eccentricity": 0.0}
 

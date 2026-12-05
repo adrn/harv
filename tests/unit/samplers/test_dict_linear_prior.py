@@ -67,12 +67,14 @@ class TestDictLinearPriorRV:
             marginalized_names,
             data,
             linear_priors,
+            *,
+            n_samples,
         ):
-            del self, model, key, marginalized_names, data, linear_priors
-            n = len(next(iter(nonlinear_samples.values())))
+            del self, model, key, nonlinear_samples, marginalized_names, data
+            del linear_priors
             return {
-                "rv_semiamp": Q(jnp.zeros(n), "km/s"),
-                "v_sys": Q(jnp.zeros(n), "km/s"),
+                "rv_semiamp": Q(jnp.zeros(n_samples), "km/s"),
+                "v_sys": Q(jnp.zeros(n_samples), "km/s"),
             }
 
         monkeypatch.setattr(
@@ -136,12 +138,14 @@ class TestDictLinearPriorRV:
             marginalized_names,
             data,
             linear_priors,
+            *,
+            n_samples,
         ):
-            del self, model, key, marginalized_names, data, linear_priors
-            n = len(next(iter(nonlinear_samples.values())))
+            del self, model, key, nonlinear_samples, marginalized_names, data
+            del linear_priors
             return {
-                "rv_semiamp": Q(jnp.zeros(n), "km/s"),
-                "v_sys": Q(jnp.zeros(n), "km/s"),
+                "rv_semiamp": Q(jnp.zeros(n_samples), "km/s"),
+                "v_sys": Q(jnp.zeros(n_samples), "km/s"),
             }
 
         monkeypatch.setattr(

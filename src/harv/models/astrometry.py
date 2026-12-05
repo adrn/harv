@@ -113,9 +113,14 @@ class GaiaAstrometryModel(AbstractComponentModel):
 
         Kepler-free path used by Fourier parameterizations: no periastron
         phase (absorbed into the linear amplitude pairs) and no Kepler solve.
+        The null model (``n_terms = 0``) has no harmonic columns and no period.
         """
-        M = mean_anomaly(data.time - data.time_ref, nonlinear_values["period"])
-        m_rad = ustrip(AllowValue, "rad", M)
+        # Only FourierGaiaAstrometry reaches here (dispatched in _base_design_matrix).
+        if self.parameterization.n_terms == 0:  # ty: ignore[unresolved-attribute]
+            m_rad = jnp.zeros(data.time.shape)
+        else:
+            M = mean_anomaly(data.time - data.time_ref, nonlinear_values["period"])
+            m_rad = ustrip(AllowValue, "rad", M)
         return jnp.sin(m_rad), jnp.cos(m_rad)
 
     def _base_design_matrix(

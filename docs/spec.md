@@ -250,6 +250,7 @@ src/harv/
 │   ├── rv.py                # RVModel (final)
 │   ├── astrometry.py        # GaiaAstrometryModel (final)
 │   ├── joint.py             # JointModel (composition of components)
+│   ├── null.py              # null_model (no-companion model + prior)
 │   └── _helpers.py          # PriorDist, LinearPriorCallable, _needs_explicit_sampling
 ├── samplers/
 │   ├── base.py              # AbstractSampler (shared base)
@@ -886,25 +887,28 @@ than at each sampled parallax; both are zeroth-order approximations.
 
 Two **Kepler-free** parameterizations replace the Keplerian orbit with a
 truncated Fourier series in the mean longitude `M = 2π(t − time_ref)/P` whose
-coefficients are all *linear*. The only nonlinear parameter is `period`: the
-periastron phase is absorbed into each `(cos, sin)` amplitude pair, and
-eccentricity distortion of the orbit shape is absorbed by the higher
-harmonics. **No Kepler solve occurs** — `RVModel` / `GaiaAstrometryModel`
-dispatch (at trace time, on the parameterization type) to a mean-longitude
-branch instead of `_solve_kepler`.
+coefficients are all *linear*. The only nonlinear parameter is `period` (none
+at `n_terms = 0`): the periastron phase is absorbed into each `(cos, sin)`
+amplitude pair, and eccentricity distortion of the orbit shape is absorbed by
+the higher harmonics. **No Kepler solve occurs** — `RVModel` /
+`GaiaAstrometryModel` dispatch (at trace time, on the parameterization type) to
+a mean-longitude branch instead of `_solve_kepler`.
 
 `n_terms: int` is a **static** field; the parameter list is computed from it
 (the same pattern as `MonomialTrend.order` / `MultiSurveyOffset`). `n_terms =
 0` is the valid **null (no-signal) model**, which the periodogram uses as its
-base model.
+base model and `null_model` returns (§Null models). It has no harmonic columns
+and so declares no `period`, and the models do not read one.
 
-- `FourierRV(n_terms=H)` — nonlinear: `period`. Linear: `cos_amp_k`,
-  `sin_amp_k` for `k = 1..H` (unit kind `speed`), plus `v_sys`. Design matrix
-  `(n_obs, 2H + 1)`: `[cos(kM), sin(kM)] for k = 1..H` plus a constant column.
-- `FourierGaiaAstrometry(n_terms=H)` — nonlinear: `period`. Linear: the same
-  five astrometric-solution parameters as `StandardGaiaAstrometry` (`ra0`,
-  `dec0`, `pmra`, `pmdec`, `parallax`), plus per harmonic the Thiele-Innes-like
-  amplitudes `ti_A_k`, `ti_B_k`, `ti_F_k`, `ti_G_k`. Design matrix
+- `FourierRV(n_terms=H)` — nonlinear: `period` (for `H ≥ 1`). Linear:
+  `cos_amp_k`, `sin_amp_k` for `k = 1..H` (unit kind `speed`), plus `v_sys`.
+  Design matrix `(n_obs, 2H + 1)`: `[cos(kM), sin(kM)] for k = 1..H` plus a
+  constant column.
+- `FourierGaiaAstrometry(n_terms=H)` — nonlinear: `period` (for `H ≥ 1`).
+  Linear: the same five astrometric-solution parameters as
+  `StandardGaiaAstrometry` (`ra0`, `dec0`, `pmra`, `pmdec`, `parallax`), plus
+  per harmonic the Thiele-Innes-like amplitudes `ti_A_k`, `ti_B_k`, `ti_F_k`,
+  `ti_G_k`. Design matrix
   `(n_obs, 5 + 4H)`; per harmonic the four columns are
   `[cos(kM)·cosψ, cos(kM)·sinψ, sin(kM)·cosψ, sin(kM)·sinψ]` — the
   circular-orbit Thiele-Innes structure (i.e. `ThieleInnesGaiaAstrometry` at
@@ -919,6 +923,11 @@ priors must be appropriate for the data's actual offsets. Every Gaia linear
 prior is a plain Gaussian (including `parallax`, a zero-mean nuisance by
 default) so the model marginalizes analytically; override `parallax=` with a
 catalog-informed `Normal` when known.
+
+At `n_terms = 0` there is no period and no amplitude, so the period bounds (or
+`period=`) and the amplitude scales are optional and unused, and the returned
+prior has no nonlinear priors. One set of arguments therefore builds both the
+trial prior and the null prior.
 
 These are first-class parameterizations: extensions that add linear columns
 (`MultiSurveyOffset`, `MonomialTrend`) and the `RejectionSampler` work as
@@ -1570,6 +1579,59 @@ velocity through a true 3-D space velocity is bilinear in two linear parameters
 (proper motion × `v_r`), so a tie can express it only when one side is sampled
 explicitly; otherwise it needs a dedicated model term.
 
+### Null models
+
+`harv.models.null_model(model, prior) -> (null_model, null_prior)` returns the
+model with no companion and the prior to use with it. The two uses are a Bayes
+factor for the companion (the difference of the two `ln_Z_int`) and draws from
+the null posterior, e.g. to simulate null data sets for a false-alarm
+probability.
+
+- An `RVModel` maps to an `RVModel` with `FourierRV(n_terms=0)` (a constant
+  `v_sys`), and a `GaiaAstrometryModel` to one with
+  `FourierGaiaAstrometry(n_terms=0)` (the 5-parameter astrometric solution).
+  Every other field is kept, so the extensions and `pm_time_unit` are the same.
+- The null prior has no nonlinear priors and keeps exactly the linear and
+  extension priors the null model declares. Under the Gaia defaults the
+  `pmra` / `pmdec` callables, which read `parallax`, stay (so `parallax` is
+  still sampled; §Linear prior classification), and `semi_major_axis` goes. The
+  two models therefore share the prior on every parameter they have in common,
+  and the Bayes factor compares like with like.
+- A kept callable prior whose `requires` names a parameter the null model does
+  not have (e.g. a `v_sys` prior that reads `period`) raises `ValueError`. It is
+  not replaced, because the companion and null priors would then differ.
+- A `JointModel` raises `NotImplementedError`, and any other model `TypeError`.
+
+The null model runs through the existing samplers:
+
+- `RejectionSampler` treats jitter and an explicitly sampled `parallax` as
+  usual. With nothing to sample at all (RV without jitter, or Gaia with
+  `scale_parallax`), every prior draw has the same likelihood, which is
+  evaluated once. `ln_Z_int` is then exact, `ln_Z_int_ess` equals
+  `n_prior_samples` up to rounding, and every row is accepted, each with its own
+  draw of the linear parameters from their conditional posterior. Cap the
+  output with `max_posterior_samples`.
+- `NumpyroSampler` needs a sample site. With none (the case above, under
+  `marginalized=True`), `run` and `optimize` raise `ValueError` pointing to
+  `RejectionSampler`.
+
+```python
+null, null_prior = hm.null_model(model, prior)
+kw = dict(key=key, n_prior_samples=1_000_000, max_posterior_samples=256,
+          return_evidence_stats=True)
+with_companion = RejectionSampler(prior, model).run(data, **kw)
+without = RejectionSampler(null_prior, null).run(data, **kw)
+ln_bf = with_companion.metadata["ln_Z_int"] - without.metadata["ln_Z_int"]
+```
+
+Both `ln_Z_int` carry Monte Carlo error (`ln_Z_int_mcse`, §Interpreting
+acceptance). The companion's is usually the larger, and the null's is zero when
+it has nothing to sample.
+
+**Future: `JointModel`.** The null of a joint model is a joint model of the
+components' nulls: the shared orbit and any tie go, and shared linear
+parameters (an SB2's `v_sys`) stay shared.
+
 ### Numpyro model generation
 
 Each component model has a `numpyro_model(nonlinear_priors, *, marginalized=True)`
@@ -2216,7 +2278,8 @@ single component model, or `dict[component_name, tuple[Extension, ...]]` for a
    model auto-classifies which linear params to marginalize from its own
    `linear_priors`. If `marginalized_names` is set on the sampler, that subset is
    passed through explicitly.
-   Evaluated via `jax.lax.fori_loop` to bound memory.
+   Evaluated via `jax.lax.fori_loop` to bound memory. A model with nothing to
+   sample (§Null models) has one likelihood for every draw, evaluated once.
 
 1. **Selection.** One of two mutually exclusive policies:
 
@@ -2453,7 +2516,8 @@ The string contains:
   `JointModel`), the active extensions, and a `parameters` line giving the count of
   sampled vs. marginalized parameters (plus tied ones, if any);
 - a **Nonlinear parameters** table — base orbital params plus any nonlinear extension
-  params (marked `(ext)`), which are always sampled explicitly;
+  params (marked `(ext)`), which are always sampled explicitly; omitted when there
+  are none (a null model without jitter);
 - a **Linear parameters** table classifying each linear param as:
   - `marginalized` — analytically integrated out (in the effective marginalized
     set);
@@ -2647,6 +2711,10 @@ Two model variants are supported via `marginalized`:
   conditionally sampled afterward to populate the returned `Samples`.
 - `marginalized=False`: MCMC samples all parameters jointly (nonlinear + linear).
 
+A marginalized model with no sample site at all (a null model without jitter,
+§Null models) raises `ValueError` from `run` and `optimize`, pointing to
+`RejectionSampler`, which is exact there.
+
 ### `NumpyroSampler.optimize(samples, data, *, key, max_passes=10, tol=1e-4) -> Samples`
 
 Refines each input sample to the local posterior MAP using BFGS via
@@ -2818,7 +2886,9 @@ the first entry.
   joint model's, unchanged, and `model_type` becomes `"<model_type>.<name>"`.
   Raises `KeyError` if no parameter belongs to `name`.
 - `n_samples -> int` — number of samples per batch entry (trailing-axis
-  length; equals total samples for a flat 1-D `Samples`)
+  length; equals total samples for a flat 1-D `Samples`). Read from the linear
+  parameters when there are no nonlinear ones (a null model), and `0` when
+  there are neither
 - `batch_shape -> tuple[int, ...]` — leading batch dimensions
   (empty tuple for a flat `Samples`; e.g. `(N_stars,)` after
   `pad_and_stack_samples`)
@@ -3300,14 +3370,16 @@ delta_ln_likelihood(f) = ln L(f) − ln L_base
 
 - `ln L(f)` = `model.log_prob({"period": 1/f, ...}, data, linear_priors=...)`
   with `FourierX(n_terms=H)`.
-- `ln L_base` = the same call with `FourierX(n_terms=0)` — the null model (RV:
-  the constant offset alone; Gaia: the 5-parameter astrometric solution
-  alone). It carries no Fourier columns, so it is period-independent and
-  evaluated **once** — *unless* one of its own linear priors is a
-  `LinearPriorCallable`, which resolves against the trial period and so makes
-  the baseline vary across the grid. That case is detected and the base model
-  is evaluated on the grid too; `PeriodogramResult.ln_likelihood_base` is a
-  scalar in the common case and a per-frequency array in that one.
+- `ln L_base` = the same call with `FourierX(n_terms=0)` — the null model of
+  §Null models (RV: the constant offset alone; Gaia: the 5-parameter
+  astrometric solution alone). It declares no period and carries no Fourier
+  columns, so it is period-independent and evaluated **once** — *unless* one of
+  its own linear priors is a `LinearPriorCallable`, which resolves against the
+  trial period and so makes the baseline vary across the grid. That case is
+  detected and the base model is evaluated on the grid too;
+  `PeriodogramResult.ln_likelihood_base` is a scalar in the common case and a
+  per-frequency array in that one. The scan passes the base model the trial
+  period and `e = 0` for this case only; the model itself ignores them.
 
 Δ is therefore a per-frequency log Bayes factor of "base + orbit harmonics" vs.
 the base model, **under exactly the priors supplied** by the required `prior`
@@ -4097,6 +4169,15 @@ samples = sampler.run(data, key=jax.random.key(0), n_prior_samples=500_000)
 # With max posterior samples:
 samples = sampler.run(
     data, key=jax.random.key(0), n_prior_samples=500_000, max_posterior_samples=128
+)
+
+# --- Evidence for a companion: Bayes factor against the null model ---
+null, null_prior = hm.null_model(RVModel(), prior)  # constant v_sys, same v_sys prior
+kw = dict(key=jax.random.key(0), n_prior_samples=500_000, max_posterior_samples=128,
+          return_evidence_stats=True)
+ln_bf = (
+    RejectionSampler(prior, RVModel()).run(data, **kw).metadata["ln_Z_int"]
+    - RejectionSampler(null_prior, null).run(data, **kw).metadata["ln_Z_int"]
 )
 
 # --- RV with custom extensions and parameterization ---

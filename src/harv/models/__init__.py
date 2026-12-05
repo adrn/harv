@@ -5,6 +5,7 @@ This subpackage contains:
 - Parameterization objects (internal): declare parameter roles and design matrices.
 - Concrete model classes: ``RVModel``, ``GaiaAstrometryModel``.
 - ``JointModel``: composition of multiple component models.
+- ``null_model``: the no-companion model of a component model, for Bayes factors.
 """
 
 from harv.models import parameterizations
@@ -22,6 +23,7 @@ from harv.models.parameterizations import (
 from harv.models.extensions import GP, Jitter, MultiSurveyOffset, MonomialTrend
 from harv.models.rv import RVModel
 from harv.models.priors import HarvPrior, default_sb2_prior
+from harv.models.null import null_model
 from harv.models.ties import rv_semiamp_per_semi_major_axis, tied
 
 __all__ = (
@@ -41,6 +43,7 @@ __all__ = (
     "StandardGaiaAstrometry",
     "StandardRV",
     "default_sb2_prior",
+    "null_model",
     "parameterizations",
     "rv_semiamp_per_semi_major_axis",
     "tied",
