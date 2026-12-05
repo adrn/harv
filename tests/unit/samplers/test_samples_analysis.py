@@ -279,6 +279,49 @@ class TestSingleComponentGuard:
         with pytest.raises(NotImplementedError, match="single-component"):
             s.binary_mass_function()
 
+    def test_companion_mass_uses_whichever_branch_is_bare(self):
+        ones = jnp.ones(3)
+        orbit = {"period": Q(50.0 * ones, "day"), "eccentricity": Q(0.1 * ones, "")}
+        two_rv = {"a.rv_semiamp": Q(ones, "km/s"), "b.rv_semiamp": Q(ones, "km/s")}
+        astrom = {"semi_major_axis": Q(ones, "mas"), "parallax": Q(10 * ones, "mas")}
+        m1 = Q(1.0, "Msun")
+        # Two RV instruments namespace rv_semiamp; the astrometric inputs are bare.
+        s = Samples(nonlinear=orbit, linear={**two_rv, **astrom}, model_type="J")
+        assert s.companion_mass(m1).shape == (3,)
+        # Two Gaia components namespace parallax; the RV inputs are bare.
+        two_gaia = {
+            "semi_major_axis": Q(ones, "mas"),
+            "g1.parallax": Q(10 * ones, "mas"),
+            "g2.parallax": Q(10 * ones, "mas"),
+        }
+        s = Samples(
+            nonlinear=orbit,
+            linear={"rv_semiamp": Q(ones, "km/s"), **two_gaia},
+            model_type="J",
+        )
+        assert s.companion_mass(m1).shape == (3,)
+        with pytest.raises(NotImplementedError, match="parallax"):
+            s.semi_major_axis_AU()
+        # Neither branch is usable: the error names companion_mass.
+        sb2 = Samples(nonlinear=orbit, linear=two_rv, model_type="J")
+        with pytest.raises(NotImplementedError, match=r"companion_mass\(\)"):
+            sb2.companion_mass(m1)
+
+    def test_binary_mass_function_sqrt_ecc_explains(self):
+        ones = jnp.ones(3)
+        s = Samples(
+            nonlinear={
+                "period": Q(50.0 * ones, "day"),
+                "sqrte_cosw": Q(0.1 * ones, ""),
+                "sqrte_sinw": Q(0.1 * ones, ""),
+                "mean_longitude": Q(ones, "rad"),
+            },
+            linear={"rv_semiamp": Q(ones, "km/s")},
+            model_type="RVModel",
+        )
+        with pytest.raises(KeyError, match="convert_parameterization"):
+            s.binary_mass_function()
+
 
 # ---------------------------------------------------------------------------
 # Derived physical quantities

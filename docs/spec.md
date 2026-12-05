@@ -2736,15 +2736,18 @@ to construct a new `Samples` with the same metadata).
 - Nonlinear params (`"period"`, `"eccentricity"`, `"phase_peri"`, etc.) → `Q`
   with units
 - Linear params (`"rv_semiamp"`, `"v_sys"`, `"ra0"`, etc.) → `Q` with units
-- Derived keys:
-  - `"log10_period"` → dimensionless array (`log10(period in data time units)`)
+- Derived keys, each listed by `keys()` only when it can be computed: its inputs
+  exist under bare names, with no namespaced copies (so joint samples get them
+  when those inputs are shared or don't collide):
+  - `"log10_period"` → dimensionless array (`log10(period in data time units)`;
+    absent for joint samples with per-component periods)
   - `"time_peri"` → `Q` (derived from `phase_peri * period + time_ref`; see
     §`phase_peri` vs `time_peri` for `SqrtEccRV` samples)
   - `"inclination"` → `Q` in radians (derived from `arccos(cos_i)`)
-  - `"binary_mass_function"` → `Q` in `Msun` (present only for single-component
-    RV samples)
-  - `"semi_major_axis_AU"` → `Q` in `AU` (present only for single-component
-    astrometry samples carrying `semi_major_axis` and `parallax`)
+  - `"binary_mass_function"` → `Q` in `Msun` (present only for samples carrying
+    `rv_semiamp`, `period`, and `eccentricity`, so not for `SqrtEccRV`)
+  - `"semi_major_axis_AU"` → `Q` in `AU` (present only for samples carrying
+    `semi_major_axis` and `parallax`)
   - `"weight"` → dimensionless array; equivalent to the `weight` property
     below. Deliberately **not** listed by `keys()`, since `keys()` enumerates
     model parameters and drives the default axes of `plot_corner` / `to_arviz`
@@ -2950,8 +2953,14 @@ every component (as in `JointModel.for_sb2`), with a container (`SystemData`,
 `SourceData`) as `data`: they then use every component's observation times and
 the container's shared `time_ref`. Joint samples with per-component periods
 raise `NotImplementedError`. `map_sample` and `acceptance_diagnostics` work on
-any samples; the goodness-of-fit and derived-quantity methods below need one
-component's model and raise for joint samples (use `component(name)` first).
+any samples. The goodness-of-fit methods below need one component's model and
+raise `NotImplementedError` for samples with any namespaced (joint-model)
+parameter (use `component(name)` first). The derived-quantity methods read only
+the bare parameter names they need, so they work on joint samples whose inputs are
+shared or don't collide (e.g. RV + Gaia from `JointModel.for_rv_and_gaia`, whose
+only namespaced parameters are typically the per-component jitters). They raise
+`NotImplementedError` when an input they read is namespaced, e.g. an SB2's
+`primary.rv_semiamp`.
 
 - `map_sample(return_index=False) -> Samples` — the maximum a posteriori sample
   (highest `ln_posterior`), as a length-1 `Samples`. Requires `return_logprobs`.
@@ -2992,9 +3001,11 @@ These wrap the pure functions in `harv.kepler.masses` (see "Mass functions").
 - `semi_major_axis_AU() -> Q` — physical semi-major axis (`AU`) from the angular
   size and parallax (astrometry samples).
 - `companion_mass(m_primary, *, sin_i=None) -> Q` — companion mass given the primary
-  mass `m_primary`. RV samples use the binary mass function (default `sin_i=1`, i.e. the
-  minimum companion mass); astrometry samples use the unseen-companion astrometric
-  mass function and ignore `sin_i`.
+  mass `m_primary`. Samples whose astrometric inputs (`semi_major_axis`, `parallax`,
+  `period`) are usable use the unseen-companion astrometric mass function and ignore
+  `sin_i`; this includes joint RV + Gaia samples, which carry both. Otherwise RV
+  samples use the binary mass function (default `sin_i=1`, i.e. the minimum
+  companion mass).
 - `minimum_companion_mass(m_primary) -> Q` — convenience for `companion_mass(m_primary, sin_i=1)`.
 
 ______________________________________________________________________
