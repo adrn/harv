@@ -1554,9 +1554,9 @@ joint_init = joint_sampler.optimize(candidates, joint_data, key=key)
 joint_mcmc = joint_sampler.run(joint_data, init_samples=joint_init.map_sample(), ...)
 ```
 
-`optimize` initializes sites the astrometry fit lacks (e.g. `rv.jitter`) with
-numpyro's default strategy, and component-specific names are mapped onto the joint
-model's (§MCMC sampling).
+`optimize` initializes sites the astrometry fit lacks (e.g. `rv.jitter`) as
+numpyro's default strategy would, and component-specific names are mapped onto the
+joint model's (§MCMC sampling).
 
 **Future: luminous companions.** With a luminous companion the photocenter orbit is
 `a = a₁ ϖ (1 − β / B)` (`β` the companion's fractional flux, `B = q / (1 + q)`), so
@@ -2583,8 +2583,8 @@ component, that component's own nonlinear names are moved onto whichever joint s
 exists, bare or component-qualified (`jitter` -> `astrom.jitter`, and `cos_i` ->
 `astrom.cos_i` when the joint prior is keyed that way), as explicit linear parameters
 already are (`parallax` -> `astrom.parallax`). Shared orbital names need no mapping. `run` needs a
-value for every sampled site; `optimize` falls back to numpyro's default
-initialization for missing ones.
+value for every sampled site; `optimize` starts missing ones from a uniform draw
+in unconstrained space, as numpyro's default initialization does.
 
 A nonlinear site draws its value in its prior's unit, so each warm-start value is
 converted to that unit first: an `arg_peri` stored in `deg` starts a chain at the same
@@ -2649,14 +2649,29 @@ Two model variants are supported via `marginalized`:
 
 ### `NumpyroSampler.optimize(samples, data, *, key, max_passes=10, tol=1e-4) -> Samples`
 
-Refines each input sample to the local posterior MAP using BFGS via
-`numpyro.optim.Minimize` (which wraps `jax.scipy.optimize.minimize`) with an
-`AutoDelta` guide. Each sample in *samples* is used as a warm start for an
-independent BFGS run that maximises `log_prior + marginal_log_likelihood`.
-Because `jax.scipy.optimize.minimize` BFGS often quits early when its line
-search fails, `optimize` restarts BFGS up to `max_passes` times from the
-previous result, breaking when the loss change falls below `tol` and emitting a
-per-sample `UserWarning` if it never does -- only when `verbose=True`.
+Refines each input sample to the local posterior MAP with BFGS
+(`jax.scipy.optimize.minimize`). Each sample in *samples* is a warm start for an
+independent run that maximises `log_prior + marginal_log_likelihood` at the
+constrained parameter values. BFGS steps in numpyro's unconstrained coordinates,
+but the objective carries no Jacobian term (it is not numpyro's
+`potential_energy`), so the optimum is the MAP in the prior's own coordinates.
+
+The samples are optimized together. Their unconstrained starting points are
+stacked into one array and the solver runs under `jax.jit(jax.vmap(...))`, so it
+compiles once per call whatever the number of samples. Because BFGS often quits
+early when its line search fails, each sample restarts BFGS up to `max_passes`
+times from the previous result and stops when the loss change falls below `tol`.
+It keeps the lowest-loss point it reached, so a failed line search (a NaN or
+higher loss) never replaces a better point. The first pass is compared against
+an infinite loss, so `max_passes=1` never converges. A sample that never meets
+`tol` gets a `UserWarning`, only when `verbose=True`.
+
+Sites the samples lack (e.g. `rv.jitter` when an astrometry-only fit starts a
+joint model) start from a uniform draw on (-2, 2) in unconstrained space, as
+numpyro's `init_to_uniform` does, drawn per sample from *key*. Unlike `run`,
+`optimize` does not warn when the samples carry both signs of an amplitude: each
+sample is refined on its own, and mixed twins are its expected input (e.g.
+`with_astrometric_mirror`).
 
 Linear parameters at the returned MAP are taken as the conditional posterior
 **mean** (equal to the conditional MAP since the conditional is Gaussian), not

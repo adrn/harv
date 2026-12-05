@@ -1,9 +1,9 @@
 """Tests for NumpyroSampler.optimize().
 
-Refines posterior samples to the local MAP using ``numpyro.optim.Minimize``
-(BFGS) with an :class:`AutoDelta` guide. Tests verify that refined samples
-have higher posterior density than the warm-start input and that the joint
-model path is supported.
+Refines posterior samples to the local MAP with one jitted, vmapped BFGS solve
+over all of them. Tests verify that refined samples have higher posterior
+density than the warm-start input, that batching changes neither the result
+nor the number of traces, and that the joint model path is supported.
 """
 
 import warnings
@@ -13,9 +13,11 @@ import jax.numpy as jnp
 import numpy as np
 import numpyro.distributions as ndist
 import pytest
+from numpyro.infer.util import log_density
 from unxt import Q
 
 import harv.models as hm
+import harv.samplers.numpyro as hn
 from harv.data import GaiaAstrometryData, RVData, SourceData
 from harv.distributions import QD
 from harv.kepler.orbits import (
@@ -31,6 +33,7 @@ from harv.kepler.orbits import (
 )
 from harv.models._helpers import _evaluate_nonlinear_log_prior
 from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.extensions import Jitter
 from harv.models.joint import JointModel
 from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
 from harv.models.priors import HarvPrior
@@ -268,6 +271,89 @@ class TestNumpyroSamplerOptimize:
         )
         with pytest.raises(ValueError, match="no samples"):
             rv_sampler.optimize(empty, rv_data_and_truth, key=jax.random.key(0))
+
+
+@pytest.fixture(scope="module")
+def rv_one_at_a_time(rv_case):
+    """rv_case's warm starts optimized one call each, and loss traces per call.
+
+    The last count is for all of them in one call. A Python side effect in
+    ``log_density``, which only the loss calls, counts the traces.
+    """
+    sampler, data, warm, _ = rv_case
+    calls: list[None] = []
+
+    def counting_log_density(*args: object, **kwargs: object) -> object:
+        calls.append(None)
+        return log_density(*args, **kwargs)
+
+    singles, counts = [], []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hn, "log_density", counting_log_density)
+        for part in [warm[i : i + 1] for i in range(warm.n_samples)] + [warm]:
+            calls.clear()
+            singles.append(sampler.optimize(part, data, key=jax.random.key(0)))
+            counts.append(len(calls))
+    return singles[:-1], counts
+
+
+class TestOptimizeBatched:
+    """All samples share one jitted, vmapped BFGS solve."""
+
+    def test_loss_traces_do_not_grow_with_samples(self, rv_one_at_a_time):
+        _, counts = rv_one_at_a_time
+        assert counts[0] > 0
+        assert counts == [counts[0]] * len(counts)
+
+    def test_batched_matches_one_at_a_time(self, rv_case, rv_one_at_a_time):
+        *_, refined = rv_case
+        singles, _ = rv_one_at_a_time
+        for i, single in enumerate(singles):
+            for name in refined.nonlinear:
+                np.testing.assert_allclose(
+                    refined.nonlinear[name].value[i],
+                    single.nonlinear[name].value[0],
+                    rtol=1e-6,
+                    err_msg=name,
+                )
+            np.testing.assert_allclose(
+                refined.ln_posterior[i], single.ln_posterior[0], rtol=1e-8
+            )
+
+
+def test_site_missing_from_samples_is_optimized(rv_data_and_truth, off_mode_sample):
+    """A jitter site the warm start lacks starts from a uniform draw and refines."""
+    prior = hm.StandardRV().default_prior(
+        period_min=Q(30.0, "day"),
+        period_max=Q(150.0, "day"),
+        sigma_K0=Q(20.0, "km/s"),
+        sigma_v0=Q(20.0, "km/s"),
+        jitter=QD(ndist.HalfNormal(1.0), "km/s"),
+    )
+    sampler = NumpyroSampler(prior, RVModel(extensions=(Jitter(obs_unit="km/s"),)))
+    assert "jitter" not in off_mode_sample.nonlinear
+    refined = sampler.optimize(
+        off_mode_sample, rv_data_and_truth, key=jax.random.key(0), max_passes=2
+    )
+    assert refined.nonlinear["jitter"].shape == (1,)
+    assert bool(jnp.isfinite(refined.ln_posterior).all())
+
+
+def test_ravel_inits_fills_missing_sites_from_uniform():
+    shapes = {"a": (), "b": (2,)}
+    init = {"a": jnp.array([0.5, -0.5, 1.5])}
+    u0, unravel = hn._ravel_inits(init, shapes, 3, jax.random.key(0))
+    assert u0.shape == (3, 3)
+    rows = [unravel(u) for u in u0]
+    np.testing.assert_allclose([r["a"] for r in rows], init["a"])
+    b = np.stack([r["b"] for r in rows])
+    assert b.shape == (3, 2)
+    assert np.all(np.abs(b) < 2.0)
+    assert np.unique(b).size == b.size  # one draw per point
+
+    # A single sample's init is a scalar per site.
+    u1, _ = hn._ravel_inits({"a": jnp.asarray(0.5)}, {"a": ()}, 1, jax.random.key(0))
+    np.testing.assert_allclose(u1, [[0.5]])
 
 
 # ---------------------------------------------------------------------------
