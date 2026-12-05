@@ -54,6 +54,9 @@ class TestPeriodicUniform:
         # ``high`` is the same point as ``low``; either is a correct answer.
         y_high = float(t(t.inv(jnp.asarray(high))))
         assert np.isclose(y_high, high) or np.isclose(y_high, low)
+        # Just clockwise of the wall, mod rounds the angle up to 2 pi exactly;
+        # the output still stays below ``high``.
+        assert t(jnp.array([-1e-17, 1.0])) == low
 
     def test_inverse_lands_on_the_radial_mode(self, low, high):
         t = biject_to(PeriodicUniform(low, high, regularized=4.0).support)
@@ -116,7 +119,7 @@ def test_periodic_support_and_transform_compare_bounds_and_regularized():
         assert jax.tree.unflatten(treedef, leaves) == obj
 
 
-@pytest.mark.parametrize("regularized", [0.0, -1.0])
+@pytest.mark.parametrize("regularized", [0.0, -1.0, float("inf"), float("nan")])
 def test_regularized_must_be_positive(regularized):
     with pytest.raises(ValueError, match="regularized"):
         PeriodicUniform(0.0, 1.0, regularized=regularized)

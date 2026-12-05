@@ -1,11 +1,12 @@
 """Vendored numpyro extensions, formerly from numpyro-ext."""
 
-__all__ = [
+__all__ = (
     "UnitDisk",
     "PeriodicUniform",
     "MarginalizedLinear",
-]
+)
 
+import math
 from typing import final
 
 import jax
@@ -14,6 +15,7 @@ import jax.scipy as jsp
 import numpyro.distributions as dist
 from jax import lax
 from jax.scipy.linalg import cho_factor, cho_solve
+from jax.typing import ArrayLike
 from numpyro.distributions import constraints, transforms
 from numpyro.distributions.util import promote_shapes, validate_sample
 from numpyro.util import is_prng_key
@@ -39,10 +41,13 @@ class _UnitDiskConstraint(constraints.Constraint):
         return jnp.zeros_like(prototype)
 
 
+@final
 class _PeriodicConstraint(constraints._Interval):
     """The interval ``[low, high]`` of a periodic parameter; see ``PeriodicUniform``."""
 
-    def __init__(self, lower_bound, upper_bound, regularized: float):
+    def __init__(
+        self, lower_bound: ArrayLike, upper_bound: ArrayLike, regularized: float
+    ) -> None:
         super().__init__(lower_bound, upper_bound)
         self.regularized = regularized
 
@@ -52,7 +57,7 @@ class _PeriodicConstraint(constraints._Interval):
             {"regularized": self.regularized},
         )
 
-    def eq(self, other, static=False):
+    def eq(self, other: object, static: bool = False) -> ArrayLike:
         if not isinstance(other, _PeriodicConstraint):
             return False
         if self.regularized != other.regularized:
@@ -102,6 +107,7 @@ class UnitDiskTransform(transforms.Transform):
         return 0.5 * jnp.log(1 - jnp.clip(x[..., 0], -1.0, 1.0) ** 2)
 
 
+@final
 class PeriodicTransform(transforms.Transform):
     """Map a point in the plane to ``[low, high]`` through its polar angle.
 
@@ -112,13 +118,13 @@ class PeriodicTransform(transforms.Transform):
 
     domain = constraints.real_vector
 
-    def __init__(self, low, high, regularized: float):
+    def __init__(self, low: ArrayLike, high: ArrayLike, regularized: float) -> None:
         self.low = low
         self.high = high
         self.regularized = regularized
 
     @property
-    def codomain(self):
+    def codomain(self) -> constraints.Constraint:
         return _PeriodicConstraint(self.low, self.high, self.regularized)
 
     def tree_flatten(self):
@@ -127,23 +133,27 @@ class PeriodicTransform(transforms.Transform):
             {"regularized": self.regularized},
         )
 
-    def eq(self, other, static=False):
+    def eq(self, other: object, static: bool = False) -> ArrayLike:
         if not isinstance(other, PeriodicTransform):
             return False
         return self.codomain.eq(other.codomain, static=static)
 
-    def __call__(self, x):
+    def __call__(self, x: ArrayLike) -> jax.Array:
         assert jnp.ndim(x) >= 1 and jnp.shape(x)[-1] == 2
         angle = jnp.mod(jnp.arctan2(x[..., 0], x[..., 1]), 2 * jnp.pi)
-        return self.low + (self.high - self.low) * angle / (2 * jnp.pi)
+        y = self.low + (self.high - self.low) * angle / (2 * jnp.pi)
+        # mod rounds a tiny negative angle up to exactly 2 pi; keep y < high.
+        return jnp.where(y >= self.high, self.low, y)
 
-    def _inverse(self, y):
+    def _inverse(self, y: ArrayLike) -> jax.Array:
         # Radius sqrt(2 * regularized) is where the unconstrained density peaks.
         phi = 2 * jnp.pi * (y - self.low) / (self.high - self.low)
         r = jnp.sqrt(2.0 * self.regularized)
         return r * jnp.stack((jnp.sin(phi), jnp.cos(phi)), axis=-1)
 
-    def log_abs_det_jacobian(self, x, y, intermediates=None):
+    def log_abs_det_jacobian(
+        self, x: ArrayLike, y: ArrayLike, intermediates: None = None
+    ) -> jax.Array:
         del y, intermediates
         r2 = jnp.sum(jnp.square(x), axis=-1)
         scale = jnp.log((self.high - self.low) / (2 * jnp.pi))
@@ -220,7 +230,7 @@ class PeriodicUniform(dist.Distribution):
     ``sample`` and ``log_prob`` are those of ``dist.Uniform(low, high)``. Only the
     support differs: NUTS samples the value through a point in the plane, so a
     chain moves through ``low = high`` like through any other value. Larger
-    ``regularized`` (must be positive) keeps that point further from the origin.
+    ``regularized`` (positive and finite) keeps that point further from the origin.
     See ``docs/spec.md`` ("Statistical utilities" -> "PeriodicUniform").
 
     Examples
@@ -245,9 +255,16 @@ class PeriodicUniform(dist.Distribution):
     pytree_data_fields = ("low", "high")
     pytree_aux_fields = ("regularized",)
 
-    def __init__(self, low, high, *, regularized: float = 10.0, validate_args=None):
-        if not regularized > 0:
-            msg = f"regularized must be positive, got {regularized!r}."
+    def __init__(
+        self,
+        low: ArrayLike,
+        high: ArrayLike,
+        *,
+        regularized: float = 10.0,
+        validate_args: bool | None = None,
+    ) -> None:
+        if not (math.isfinite(regularized) and regularized > 0):
+            msg = f"regularized must be positive and finite, got {regularized!r}."
             raise ValueError(msg)
         self.low, self.high = promote_shapes(low, high)
         self.regularized = float(regularized)
@@ -255,16 +272,16 @@ class PeriodicUniform(dist.Distribution):
         super().__init__(batch_shape=batch_shape, validate_args=validate_args)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
-    def support(self):
+    def support(self) -> constraints.Constraint:
         return _PeriodicConstraint(self.low, self.high, self.regularized)
 
-    def sample(self, key, sample_shape=()):
+    def sample(self, key: jax.Array, sample_shape: tuple[int, ...] = ()) -> jax.Array:
         assert is_prng_key(key)
         shape = sample_shape + self.batch_shape
         return jax.random.uniform(key, shape=shape, minval=self.low, maxval=self.high)
 
     @validate_sample
-    def log_prob(self, value):
+    def log_prob(self, value: ArrayLike) -> jax.Array:
         shape = lax.broadcast_shapes(jnp.shape(value), self.batch_shape)
         return -jnp.broadcast_to(jnp.log(self.high - self.low), shape)
 

@@ -708,15 +708,11 @@ returns a `HarvPrior` with:
 - `period`: `LogUniform(period_min, period_max)` wrapped in `QD`
 - `eccentricity`: `TruncatedNormal(0, 0.5, low=0, high=1)`, a half-normal cut at `e = 1`
   (`harv.stats.eccentricity.HALF_NORMAL_ECC`; see §Eccentricity disks for why)
-- `phase_peri`: `PeriodicUniform(0, 1)`
+- `phase_peri`: `PeriodicUniform(0, 1)` (see §`PeriodicUniform`)
 - `arg_peri`: `QD(PeriodicUniform(0, 2π), "rad")`
 - `rv_semiamp` linear prior: `PeriodDependentKPrior(sigma_K0, period_ref)` — a callable
   that scales the K prior with period and eccentricity
 - `v_sys` linear prior: `QD(Normal(0, sigma_v0), unit)`
-
-`PeriodicUniform` is uniform on its interval with the two ends joined, so NUTS moves
-through `phase_peri = 0 = 1` and `ω = 0 = 2π` (§`PeriodicUniform`). Every default prior
-uses it for its angles and for `phase_peri`.
 
 Any nonlinear or linear prior can be overridden by name via `**kwargs`.
 
@@ -3201,7 +3197,8 @@ The support is the closed interval `[low, high]`, carrying `regularized`, and
 `biject_to` maps it to `PeriodicTransform`. NUTS then samples the parameter through a
 point `x` in the plane, with `r = |x|`:
 
-- forward: `y = low + (high − low) · (atan2(x₀, x₁) mod 2π) / 2π`
+- forward: `y = low + (high − low) · (atan2(x₀, x₁) mod 2π) / 2π`, with a `y` that
+  rounds to `high` returned as `low`, so every value lies in `[low, high)`
 - inverse: `x = √(2·regularized) · (sin φ, cos φ)`, with `φ = 2π (y − low) / (high − low)`
 - `log|J| = regularized · log r² − r²/2 + log((high − low) / 2π)`
 
@@ -3209,8 +3206,8 @@ The map is not a bijection: the radius is an extra dimension that the model neve
 The `log|J|` term gives it a proper density, `∝ r^(2·regularized + 1) exp(−r²/2)`
 after integrating over the angle, so NUTS samples it alongside `y`, and `y` stays
 uniform. The `r^(2·regularized)` factor keeps chains away from the origin, where a
-small step in `x` turns the angle a long way. `regularized` must be positive
-(`ValueError`). The inverse puts a warm start at `r² = 2·regularized`, where the
+small step in `x` turns the angle a long way. `regularized` must be positive and
+finite (`ValueError`). The inverse puts a warm start at `r² = 2·regularized`, where the
 unconstrained density peaks along each ray, so a chain (or `optimize`'s `AutoDelta`)
 begins at the radial mode. Such a site holds two numbers per chain in unconstrained
 space. `forward_shape` / `inverse_shape` declare the extra axis to numpyro, and the
@@ -3220,14 +3217,13 @@ A chain therefore moves through `0 = 2π` as it does through any other angle, an
 posterior pinned at `ω ≈ 0` is sampled as one mode, where a hard-edged `Uniform`
 truncates it at the edge the chain starts on. The transform is the only place the ends
 are joined. A value outside `[low, high]` is not wrapped into it, so a warm start there
-still raises; `wrap_angles`, the sample conversions and `campbell_from_thiele_innes`
-all return angles in `[0, 2π)`, the default interval. Overriding an angle prior with a
-plain `Uniform` brings the edges back.
+still raises in `run`; `wrap_angles`, the sample conversions and
+`campbell_from_thiele_innes` all return angles in `[0, 2π)`, the default interval.
+Overriding an angle prior with a plain `Uniform` brings the edges back.
 
-The support and the transform compare equal only when `low`, `high` and `regularized`
-all match, and pytree flattening keeps all three (`regularized` as static auxiliary
-data), so numpyro and `eqx.filter_jit` never confuse two periodic priors with
-different intervals.
+A posterior near the wall comes back split between values just above `low` and just
+below `high`, so a plain mean, median or percentile of the raw values (and r_hat or ESS
+on them) is misleading; `docs/sharp-bits.md` says how to handle it.
 
 ### Eccentricity disks
 
