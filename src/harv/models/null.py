@@ -50,6 +50,8 @@ def null_model(
     ValueError
         If a kept prior is a callable whose ``requires`` names a parameter the
         null model does not have (e.g. a ``v_sys`` prior that reads ``period``).
+        Only ``requires`` is checked: a callable that reads ``period`` without
+        declaring it raises ``KeyError`` when the null model is evaluated.
 
     Examples
     --------

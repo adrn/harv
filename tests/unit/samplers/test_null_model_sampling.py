@@ -230,10 +230,13 @@ class TestNumpyro:
         null, null_prior = hm.null_model(hm.RVModel(), _rv_prior())
         init = _run(null_prior, null, data, n_prior_samples=10)
         sampler = NumpyroSampler(null_prior, null)
-        with pytest.raises(ValueError, match="Use RejectionSampler"):
+        with pytest.raises(ValueError, match="Use RejectionSampler") as run_err:
             sampler.run(data, key=jax.random.key(1), init_samples=init)
-        with pytest.raises(ValueError, match="Use RejectionSampler"):
+        assert "marginalized=False" in str(run_err.value)
+        # optimize has no `marginalized` argument, so it is not suggested there.
+        with pytest.raises(ValueError, match="Use RejectionSampler") as opt_err:
             sampler.optimize(init[:1], data, key=jax.random.key(1))
+        assert "marginalized=False" not in str(opt_err.value)
 
     @pytest.mark.parametrize("jitter", [False, True])
     def test_runs_when_there_is_a_site(self, jitter):

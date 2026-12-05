@@ -1599,7 +1599,11 @@ probability.
   and the Bayes factor compares like with like.
 - A kept callable prior whose `requires` names a parameter the null model does
   not have (e.g. a `v_sys` prior that reads `period`) raises `ValueError`. It is
-  not replaced, because the companion and null priors would then differ.
+  not replaced, because the companion and null priors would then differ. The
+  check reads `requires` only: a callable that reads `period` without declaring
+  it gets past `null_model` and raises `KeyError` when the null model is first
+  evaluated. Probing the callables instead would need parameter values with
+  units, which come from the data.
 - A `JointModel` raises `NotImplementedError`, and any other model `TypeError`.
 
 The null model runs through the existing samplers:
@@ -3383,8 +3387,9 @@ delta_ln_likelihood(f) = ln L(f) − ln L_base
   trial period and so makes the baseline vary across the grid. That case is
   detected and the base model is evaluated on the grid too;
   `PeriodogramResult.ln_likelihood_base` is a scalar in the common case and a
-  per-frequency array in that one. The scan passes the base model the trial
-  period and `e = 0` for this case only; the model itself ignores them.
+  per-frequency array in that one. The scan always passes the base model the
+  trial period and `e = 0`, though it declares neither; only a callable prior
+  on a base column reads them.
 
 Δ is therefore a per-frequency log Bayes factor of "base + orbit harmonics" vs.
 the base model, **under exactly the priors supplied** by the required `prior`

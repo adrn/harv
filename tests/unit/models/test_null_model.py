@@ -6,6 +6,7 @@ import pytest
 from unxt import Q
 
 import harv.models as hm
+from harv import RVData
 from harv.distributions import QD
 from harv.models.priors.callables import (
     ParallaxDependentProperMotionPrior,
@@ -96,6 +97,23 @@ def test_callable_reading_a_dropped_parameter_raises():
     prior = _rv_prior(v_sys=k_prior)
     with pytest.raises(ValueError, match=r"'v_sys' reads \['eccentricity', 'period'\]"):
         hm.null_model(hm.RVModel(), prior)
+
+
+def test_undeclared_reader_is_not_caught():
+    # Only `requires` is checked (docs/spec.md, "Null models"): a callable that
+    # reads period without declaring it fails when the null model is evaluated.
+    def v_sys_prior(params: dict) -> QD:
+        return QD(dist.Normal(0.0, 10.0 * params["period"].value), "km/s")
+
+    null, null_prior = hm.null_model(hm.RVModel(), _rv_prior(v_sys=v_sys_prior))
+    assert null_prior.linear_priors["v_sys"] is v_sys_prior
+    data = RVData(
+        time=Q(jnp.linspace(0.0, 10.0, 5), "day"),
+        rv=Q(jnp.zeros(5), "km/s"),
+        rv_err=Q(jnp.ones(5), "km/s"),
+    )
+    with pytest.raises(KeyError, match="period"):
+        null.log_prob({}, data, linear_priors=null_prior.linear_priors)
 
 
 def test_joint_model_not_implemented():
