@@ -20,7 +20,7 @@ from jax.scipy.optimize import minimize
 from numpyro import infer as _numpyro_infer
 from numpyro.distributions import biject_to, constraints
 from numpyro.handlers import seed, trace
-from numpyro.infer.util import constrain_fn, log_density
+from numpyro.infer.util import constrain_fn, log_density, potential_energy
 from unxt import AbstractQuantity, Q
 from unxt.quantity import ustrip
 
@@ -51,6 +51,7 @@ from harv.samplers._prior_resolution import explicit_linear_names
 from harv.samplers.base import AbstractSampler, _validate_data
 from harv.samplers.rejection import (
     _CALLER_FRAME_SKIP,
+    _PreparedSamplerModel,
     _prepare_sampler_model,
     _wrap_unit_values,
 )
@@ -557,7 +558,8 @@ class NumpyroSampler(AbstractSampler):
         Optional subset of linear parameters to analytically marginalize.
     verbose
         Emit harv's advisory warnings (a non-Gaussian linear prior that cannot be
-        marginalized; BFGS non-convergence in :meth:`optimize`). Default ``False``.
+        marginalized; BFGS non-convergence in :meth:`optimize` and
+        :meth:`inverse_mass_matrix`). Default ``False``.
 
     Examples
     --------
@@ -866,46 +868,10 @@ class NumpyroSampler(AbstractSampler):
             msg = "Cannot optimize: no samples provided."
             raise ValueError(msg)
 
-        prepared = _prepare_sampler_model(
-            self.prior, self.model, self.marginalized_names, verbose=self.verbose
-        )
-        model_obj = prepared.model
-        nonlinear_extension_priors = prepared.nonlinear_extension_priors
-        effective_linear_prior = prepared.effective_linear_prior
-        effective_marginalized_names = prepared.effective_marginalized_names
-        linear_extension_names = prepared.linear_extension_names
-
-        all_priors = _build_all_priors(self.prior, nonlinear_extension_priors)
-        _require_latent_sites(
-            all_priors, effective_linear_prior, effective_marginalized_names
-        )
-        numpyro_model = model_obj.numpyro_model(
-            all_priors,
-            # data validated at entry; correlated with the polymorphic model.
-            cast("Any", data),
-            effective_linear_prior,
-            marginalized=True,
-            marginalized_names=effective_marginalized_names,
-        )
-
         # One stacked set of unconstrained starting points, one row per sample.
         n = samples.n_samples
         key_init, key_post = jr.split(key)
-        init = self._build_init_params(
-            model_obj,
-            samples,
-            all_priors=all_priors,
-            effective_linear_prior=effective_linear_prior,
-            effective_marginalized_names=effective_marginalized_names,
-            marginalized=True,
-            num_chains=n,
-        )
-        init = _unconstrain_init_params(
-            init,
-            self.prior,
-            effective_linear_prior=effective_linear_prior,
-            nonlinear_extension_priors=nonlinear_extension_priors,
-        )
+        prepared, numpyro_model, init = self._marginalized_inits(samples, data)
         shapes = _latent_shapes(_latent_sites(numpyro_model))
         u0, missing, unravel = _ravel_inits(init, shapes, n)
 
@@ -945,19 +911,232 @@ class NumpyroSampler(AbstractSampler):
                     )
 
         return self._posterior_to_samples(
-            model_obj,
+            prepared.model,
             posterior,
             key_post,
             data=data,
-            effective_linear_prior=effective_linear_prior,
+            effective_linear_prior=prepared.effective_linear_prior,
             marginalized=True,
-            nonlinear_extension_priors=nonlinear_extension_priors,
-            effective_marginalized_names=effective_marginalized_names,
-            linear_extension_names=linear_extension_names,
+            nonlinear_extension_priors=prepared.nonlinear_extension_priors,
+            effective_marginalized_names=prepared.effective_marginalized_names,
+            linear_extension_names=prepared.linear_extension_names,
             num_chains=1,
             return_logprobs=True,
             use_mean=True,
         )
+
+    def inverse_mass_matrix(
+        self,
+        sample: "Samples",
+        data: InputData,
+        *,
+        max_passes: int = 10,
+        tol: float = 1e-4,
+    ) -> dict[tuple[str, ...], jax.Array]:
+        """A dense inverse mass matrix for NUTS from the curvature at the mode.
+
+        Starting from *sample*, BFGS minimizes numpyro's ``potential_energy`` (the
+        negative log joint in unconstrained coordinates, log-Jacobian included,
+        i.e. what NUTS samples), and the matrix is the inverse Hessian there: the
+        Laplace approximation to NUTS's target. It is keyed and laid out as numpyro
+        expects a dense block: one key, the tuple of all sampled sites sorted by
+        name, and rows in that order with each site raveled. Pass it to :meth:`run`
+        as ``kernel_kwargs={"dense_mass": True, "inverse_mass_matrix": m}``. With
+        numpyro's default ``adapt_mass_matrix=True`` it is only warmup's starting
+        value, replaced at the end of the first slow adaptation window; add
+        ``"adapt_mass_matrix": False`` to keep it for the whole run.
+
+        :meth:`optimize` maximizes the posterior without the log-Jacobian, so its
+        point is not this mode, and a site whose best value is on the edge of its
+        support (e.g. a jitter the errors already explain) sits deep in the
+        unconstrained tail there. Its output is a good start, not a requirement.
+
+        Parameters
+        ----------
+        sample
+            Exactly one unbatched sample with a value for every sampled site, near
+            the mode, e.g. ``optimize(...).map_sample()``.
+        data
+            Observed data (same shape/type as :meth:`run`).
+        max_passes
+            Maximum number of BFGS restarts, as in :meth:`optimize`. Default 10.
+        tol
+            Loss-change tolerance for the BFGS restarts, as in :meth:`optimize`.
+            Default ``1e-4``.
+
+        Returns
+        -------
+            ``{tuple(sorted(sites)): inv}``, with ``inv`` of shape ``(d, d)`` for
+            ``d`` unconstrained coordinates, symmetric.
+
+        Raises
+        ------
+        ValueError
+            If *sample* is not exactly one unbatched sample or lacks a sampled
+            site; if the Hessian is not finite (the model returned NaN or inf
+            there); or if it is not positive definite, i.e. BFGS stopped at a
+            saddle or on a flat direction. Eigenvalues are never clipped.
+
+        Notes
+        -----
+        The matrix fits :meth:`run` with ``marginalized=True`` (the default) and no
+        ``extra_model`` only, and needs ``dense_mass=True``. Other models have other
+        sites, and numpyro then fails with an ``AssertionError`` about conflicting
+        site names. When ``verbose=True``, emits a :class:`UserWarning` if BFGS does
+        not converge within ``max_passes`` restarts. See ``docs/spec.md``,
+        §``NumpyroSampler.inverse_mass_matrix``.
+
+        Examples
+        --------
+        >>> import jax
+        >>> import jax.numpy as jnp
+        >>> from unxt import Q
+        >>> from harv import NumpyroSampler, RVData, RVModel, Samples, SqrtEccRV
+        >>> t = jnp.linspace(0.0, 100.0, 24)
+        >>> data = RVData(
+        ...     time=Q(t, "day"),
+        ...     rv=Q(5.0 * jnp.sin(2 * jnp.pi * t / 30.0), "km/s"),
+        ...     rv_err=Q(jnp.full(24, 0.5), "km/s"),
+        ... )
+        >>> prior = SqrtEccRV().default_prior(  # a near-circular orbit: SqrtEccRV
+        ...     period_min=Q(10.0, "day"),
+        ...     period_max=Q(100.0, "day"),
+        ...     sigma_K0=Q(20.0, "km/s"),
+        ...     sigma_v0=Q(20.0, "km/s"),
+        ... )
+        >>> sampler = NumpyroSampler(prior, RVModel(parameterization=SqrtEccRV()))
+        >>> warm = Samples(  # e.g. one rejection sample
+        ...     nonlinear={
+        ...         "period": Q(jnp.array([30.2]), "day"),
+        ...         "sqrte_cosw": Q(jnp.array([0.1]), ""),
+        ...         "sqrte_sinw": Q(jnp.array([0.1]), ""),
+        ...         "mean_longitude": Q(jnp.array([1.0]), "rad"),
+        ...     },
+        ...     linear={
+        ...         "rv_semiamp": Q(jnp.array([5.0]), "km/s"),
+        ...         "v_sys": Q(jnp.array([0.0]), "km/s"),
+        ...     },
+        ...     model_type="RVModel",
+        ...     metadata={"time_ref": 0.0},
+        ... )
+        >>> key_opt, key_run = jax.random.split(jax.random.key(0))
+        >>> best = sampler.optimize(warm, data, key=key_opt).map_sample()
+        >>> m = sampler.inverse_mass_matrix(best, data)
+        >>> list(m)
+        [('mean_longitude', 'period', 'sqrte_cosw,sqrte_sinw')]
+        >>> m["mean_longitude", "period", "sqrte_cosw,sqrte_sinw"].shape
+        (5, 5)
+        >>> mcmc = sampler.run(  # doctest: +SKIP
+        ...     data,
+        ...     init_samples=best,
+        ...     key=key_run,
+        ...     kernel_kwargs={"dense_mass": True, "inverse_mass_matrix": m},
+        ... )
+        """
+        _validate_data(data, self.model)
+
+        if sample.n_samples != 1 or sample.batch_shape != ():
+            msg = (
+                "inverse_mass_matrix needs exactly one unbatched sample, got "
+                f"n_samples={sample.n_samples}, batch_shape={sample.batch_shape}; "
+                "pass e.g. optimize(...).map_sample()."
+            )
+            raise ValueError(msg)
+
+        _, numpyro_model, init = self._marginalized_inits(sample, data)
+        shapes = _latent_shapes(_latent_sites(numpyro_model))
+        if lacking := sorted(set(shapes) - set(init)):
+            msg = (
+                f"The sample lacks the sampled site(s) {lacking}, so there is no "
+                "point to take the curvature at; add them to the sample."
+            )
+            raise ValueError(msg)
+        # ravel_pytree sorts the sites by name and ravels each in turn, which is
+        # numpyro's dense-mass layout for the block tuple(sorted(sites)).
+        u0, _, unravel = _ravel_inits(init, shapes, 1)
+
+        @jax.jit
+        def potential(u: jax.Array) -> jax.Array:
+            return potential_energy(numpyro_model, (), {}, unravel(u))
+
+        # The Laplace approximation is taken at the mode of what NUTS samples.
+        # optimize's point (no log-Jacobian) can sit deep in an exp/logit tail,
+        # where the curvature along that coordinate is near zero.
+        u_mode, last_change = jax.jit(
+            lambda u: _bfgs_restarts(potential, u, max_passes, tol)
+        )(u0[0])
+        if self.verbose and not last_change < tol:
+            warnings.warn(
+                f"BFGS did not converge on the potential energy after {max_passes} "
+                f"restarts (last loss change={float(last_change):.3e}, "
+                f"tol={tol:.1e}). The matrix may not be at the mode.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+        hess = jax.jit(jax.hessian(potential))(u_mode)
+        if not jnp.isfinite(hess).all():
+            msg = (
+                "The curvature of the potential energy could not be evaluated: its "
+                "Hessian is not finite, because the model returns NaN or inf there "
+                "(e.g. a NaN in the sample, or an eccentricity at 1)."
+            )
+            raise ValueError(msg)
+        evals, evecs = jnp.linalg.eigh((hess + hess.T) / 2)
+        floor = len(evals) * jnp.finfo(evals.dtype).eps * jnp.abs(evals).max()
+        if not evals[0] > floor:
+            msg = (
+                "The Hessian of the potential energy where BFGS stopped is not "
+                f"positive definite (smallest eigenvalue {float(evals[0]):.3g}): a "
+                "saddle point, or a direction the posterior is flat along. Start "
+                "from a sample nearer the mode, e.g. "
+                "sampler.optimize(samples, data, key=key).map_sample()."
+            )
+            raise ValueError(msg)
+        inv = (evecs / evals) @ evecs.T
+        return {tuple(sorted(shapes)): (inv + inv.T) / 2}
+
+    def _marginalized_inits(
+        self, samples: "Samples", data: InputData
+    ) -> tuple[_PreparedSamplerModel, Callable[[], None], dict[str, Any]]:
+        """The marginalized numpyro model and *samples* as its unconstrained inits.
+
+        Shared by :meth:`optimize` and :meth:`inverse_mass_matrix`. The init values
+        have a leading axis of length ``samples.n_samples``, or none for one sample.
+        """
+        prepared = _prepare_sampler_model(
+            self.prior, self.model, self.marginalized_names, verbose=self.verbose
+        )
+        all_priors = _build_all_priors(self.prior, prepared.nonlinear_extension_priors)
+        _require_latent_sites(
+            all_priors,
+            prepared.effective_linear_prior,
+            prepared.effective_marginalized_names,
+        )
+        numpyro_model = prepared.model.numpyro_model(
+            all_priors,
+            # data validated at entry; correlated with the polymorphic model.
+            cast("Any", data),
+            prepared.effective_linear_prior,
+            marginalized=True,
+            marginalized_names=prepared.effective_marginalized_names,
+        )
+        init = self._build_init_params(
+            prepared.model,
+            samples,
+            all_priors=all_priors,
+            effective_linear_prior=prepared.effective_linear_prior,
+            effective_marginalized_names=prepared.effective_marginalized_names,
+            marginalized=True,
+            num_chains=samples.n_samples,
+        )
+        init = _unconstrain_init_params(
+            init,
+            self.prior,
+            effective_linear_prior=prepared.effective_linear_prior,
+            nonlinear_extension_priors=prepared.nonlinear_extension_priors,
+        )
+        return prepared, numpyro_model, init
 
     def _build_init_params(  # noqa: C901
         self,

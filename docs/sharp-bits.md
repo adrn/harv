@@ -148,3 +148,37 @@ w_centered = center + np.angle(np.exp(1j * (w - center)))  # anywhere
 ```
 
 For `phase_peri`, apply the same to $2\pi$ times the phase.
+
+## NUTS starts warmup from an identity mass matrix
+
+By default, NUTS starts warmup with an identity mass matrix and learns the posterior's
+scales and correlations from its own draws. When rejection sampling returns a single
+sample, or a few inside one mode, that mode is often narrow and strongly correlated
+(e.g., period and phase for an orbit observed over many cycles), and warmup has to learn
+this from draws made with the wrong metric. In that case we can start from the curvature
+at the mode instead. `NumpyroSampler.inverse_mass_matrix` finds the mode of the density
+NUTS samples, starting from the sample we give it, and returns the inverse Hessian
+there; refining the sample with `NumpyroSampler.optimize` first gives it a good start.
+We pass the result to `run`, with `dense_mass=True`:
+
+```python
+key_opt, key_run = jax.random.split(key)
+best = mcmc_sampler.optimize(rej_samples, data, key=key_opt).map_sample()
+inv_mass = mcmc_sampler.inverse_mass_matrix(best, data)
+mcmc_samples = mcmc_sampler.run(
+    data,
+    init_samples=best,
+    key=key_run,
+    kernel_kwargs={"dense_mass": True, "inverse_mass_matrix": inv_mass},
+)
+```
+
+The matrix only fits `run` with the default `marginalized=True` and no `extra_model`.
+Warmup still adapts it from its draws, so it only has to be a good start; add
+`"adapt_mass_matrix": False` to keep it for the whole run. `inverse_mass_matrix` raises
+an error if the curvature cannot be evaluated (the model returns NaN or inf there) or is
+not positive definite (the optimizer stopped at a saddle or along a flat direction), and
+with `verbose=True` it warns if the optimizer did not converge. A near-circular orbit
+fit with `StandardRV` has such a flat direction (only `arg_peri` plus the phase is
+constrained), so use `SqrtEccRV` for those. It is not the default
+because a posterior with several modes has no single curvature to start from.
