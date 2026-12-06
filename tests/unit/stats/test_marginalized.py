@@ -20,6 +20,7 @@ from scipy.stats import norm, truncnorm
 from harv.stats import MarginalizedLinear
 from harv.stats import marginalized as m
 from harv.stats.marginalized import (
+    DiagonalMarginalizedLinear,
     GeneralizedMarginalizedLinear,
     ResolvedLinearPrior,
     _ln_bvn_rect,
@@ -322,20 +323,19 @@ def test_error_names_the_offending_params(problem):
 
 
 # ---------------------------------------------------------------------------
-# Fast path is untouched
+# Dispatch
 # ---------------------------------------------------------------------------
 
 
-def test_untruncated_single_gaussian_takes_the_bare_fast_path(problem):
-    """An ordinary Gaussian prior must not pay for this feature.
+def test_untruncated_single_gaussian_takes_the_diagonal_fast_path(problem):
+    """An ordinary Gaussian prior with diagonal noise skips the general path.
 
-    Asserts both that no wrapper is constructed and that ``log_prob`` is
-    *bitwise* identical to the pre-existing construction.
+    It must agree with the vendored construction it replaces to round-off.
     """
     design, _, obs, data_dist = problem
     prior = _prior([-INF, -INF], [INF, INF])
     built = build_marginalized(jnp.asarray(design), prior, data_dist)
-    assert type(built) is MarginalizedLinear
+    assert type(built) is DiagonalMarginalizedLinear
 
     direct = MarginalizedLinear(
         design_matrix=jnp.asarray(design),
@@ -344,9 +344,25 @@ def test_untruncated_single_gaussian_takes_the_bare_fast_path(problem):
         ),
         data_distribution=data_dist,
     )
-    assert float(built.log_prob(jnp.asarray(obs))) == float(
-        direct.log_prob(jnp.asarray(obs))
+    assert float(built.log_prob(jnp.asarray(obs))) == pytest.approx(
+        float(direct.log_prob(jnp.asarray(obs))), rel=1e-13
     )
+
+
+def test_full_noise_covariance_keeps_the_vendored_path(problem):
+    """A GP-style dense noise covariance is not diagonal, so it stays vendored."""
+    design, err, _, _ = problem
+    noise = dist.MultivariateNormal(
+        jnp.zeros(len(err)), jnp.diag(jnp.asarray(err) ** 2)
+    )
+    plain = build_marginalized(
+        jnp.asarray(design), _prior([-INF] * 2, [INF] * 2), noise
+    )
+    assert type(plain) is MarginalizedLinear
+    wrapped = build_marginalized(
+        jnp.asarray(design), _prior([0.0, -INF], [INF, INF]), noise
+    )
+    assert type(wrapped.inner) is MarginalizedLinear
 
 
 def test_truncated_prior_takes_the_wrapper(problem):
@@ -355,6 +371,7 @@ def test_truncated_prior_takes_the_wrapper(problem):
         jnp.asarray(design), _prior([0.0, -INF], [INF, INF]), data_dist
     )
     assert isinstance(built, GeneralizedMarginalizedLinear)
+    assert type(built.inner) is DiagonalMarginalizedLinear
 
 
 # ---------------------------------------------------------------------------
@@ -735,3 +752,165 @@ def test_deep_tail_draws_match_the_analytic_truncated_moments():
     assert draws.min() >= 8.0
     assert draws.mean() == pytest.approx(ref_m, abs=5 * np.sqrt(ref_v / n_draws))
     assert draws.std() == pytest.approx(np.sqrt(ref_v), rel=0.05)
+
+
+# ---------------------------------------------------------------------------
+# DiagonalMarginalizedLinear against the dense Gaussian
+# ---------------------------------------------------------------------------
+
+
+def _diag_problem(k: int, mu_scale: float, n: int = 40):
+    """A diagonal-noise problem far from the origin: data offset ``m = 250``."""
+    rng = np.random.default_rng(k)
+    X = rng.normal(size=(n, k))
+    mu = mu_scale * rng.normal(size=k)
+    s = rng.uniform(0.5, 3.0, size=k)
+    v = rng.uniform(0.05, 0.3, size=n) ** 2
+    m = 250.0
+    y = m + X @ (mu + s * rng.normal(size=k)) + np.sqrt(v) * rng.normal(size=n)
+    return X, mu, s, m, v, y
+
+
+def _vendored(X, mu, s, m, v):
+    return MarginalizedLinear(
+        jnp.asarray(X),
+        dist.MultivariateNormal(jnp.asarray(mu), scale_tril=jnp.diag(jnp.asarray(s))),
+        dist.Normal(m, jnp.sqrt(jnp.asarray(v))),
+    )
+
+
+# ``mu_scale = 100`` is the cancellation case: ``X mu`` sits ~1e3 noise sigma
+# from zero, so ``yy - 2 mu.b0 + mu.G.mu`` cancels ~1e8 down to O(n). The
+# expanded form is off by ~4e-8 nats there (measured), against ~1e-11 for the
+# vendored residual form; both are far below anything a sampler resolves.
+@pytest.mark.parametrize(("mu_scale", "ln_tol"), [(1.0, 1e-9), (100.0, 1e-6)])
+@pytest.mark.parametrize("k", [2, 5, 9])
+def test_diagonal_matches_dense_gaussian(k: int, mu_scale: float, ln_tol: float):
+    X, mu, s, m, v, y = _diag_problem(k, mu_scale)
+    marg = DiagonalMarginalizedLinear(
+        jnp.asarray(X), jnp.asarray(mu), jnp.asarray(s), m, jnp.asarray(v)
+    )
+    got = float(marg.log_prob(jnp.asarray(y)))
+    expected = smvn(X @ mu + m, np.diag(v) + (X * s**2) @ X.T).logpdf(y)
+    assert got == pytest.approx(expected, abs=ln_tol)
+    vendored = _vendored(X, mu, s, m, v)
+    assert got == pytest.approx(float(vendored.log_prob(jnp.asarray(y))), abs=ln_tol)
+
+    precision = np.diag(1 / s**2) + X.T @ (X / v[:, None])
+    mean = np.linalg.solve(precision, mu / s**2 + X.T @ ((y - m) / v))
+    cond = marg.conditional(jnp.asarray(y))
+    np.testing.assert_allclose(cond.mean, mean, rtol=1e-10)
+    np.testing.assert_allclose(cond.precision_matrix, precision, rtol=1e-12)
+    np.testing.assert_allclose(
+        cond.mean, vendored.conditional(jnp.asarray(y)).mean, rtol=1e-10
+    )
+
+
+def test_diagonal_mixture_axis_matches_per_component():
+    """A ``(C, k)`` prior is C independent ``(k,)`` integrals sharing G and b0."""
+    X, _, s, m, v, y = _diag_problem(3, 1.0)
+    mus = np.array([[-2.0, 1.0, 0.5], [1.5, -1.0, 0.0]])
+    scales = np.stack([s, 2.0 * s])
+    mix = DiagonalMarginalizedLinear(
+        jnp.asarray(X), jnp.asarray(mus), jnp.asarray(scales), m, jnp.asarray(v)
+    )
+    singles = [
+        DiagonalMarginalizedLinear(
+            jnp.asarray(X),
+            jnp.asarray(mus[c]),
+            jnp.asarray(scales[c]),
+            m,
+            jnp.asarray(v),
+        )
+        for c in range(2)
+    ]
+    y = jnp.asarray(y)
+    assert mix.log_prob(y).shape == (2,)
+    assert mix.conditional_inv_tril.shape == (2, 3, 3)
+    np.testing.assert_allclose(
+        mix.log_prob(y), [float(d.log_prob(y)) for d in singles], rtol=1e-13
+    )
+    np.testing.assert_allclose(
+        mix.conditional(y).loc, np.stack([d.conditional(y).loc for d in singles])
+    )
+
+
+def test_diagonal_rejects_a_batched_design_matrix():
+    with pytest.raises(ValueError, match=r"Use jax\.vmap"):
+        DiagonalMarginalizedLinear(
+            jnp.ones((2, 4, 3)), jnp.zeros(3), jnp.ones(3), 0.0, jnp.ones(4)
+        )
+
+
+WRAPPED_PRIORS = {
+    "one positive": {"low": [0.0, -INF], "high": [INF, INF]},
+    "quadrant (+,-)": {"low": [0.0, -INF], "high": [INF, 0.0]},
+    "mixture": {
+        "low": [-INF, -INF],
+        "high": [INF, INF],
+        "loc": [[-2.0, 1.0], [1.5, -1.0]],
+        "scale": [[1.0, 2.0], [3.0, 1.0]],
+        "ln_weights": np.log([0.3, 0.7]),
+    },
+    "truncated mixture": {
+        "low": [0.0, -INF],
+        "high": [INF, INF],
+        "loc": [[-2.0, 1.0], [1.5, -1.0]],
+        "scale": [[1.0, 2.0], [3.0, 1.0]],
+        "ln_weights": np.log([0.3, 0.7]),
+    },
+}
+
+
+@pytest.mark.parametrize("case", list(WRAPPED_PRIORS))
+def test_wrapper_agrees_across_inner_classes(problem, case):
+    """The wrapper reads the same things from either inner Gaussian integral."""
+    design, _, obs, data_dist = problem
+    kw = dict(WRAPPED_PRIORS[case])
+    prior = _prior(kw.pop("low"), kw.pop("high"), **kw)
+    diag = build_marginalized(jnp.asarray(design), prior, data_dist)
+    assert type(diag.inner) is DiagonalMarginalizedLinear
+    vendored = GeneralizedMarginalizedLinear(
+        inner=MarginalizedLinear(
+            jnp.asarray(design),
+            dist.MultivariateNormal(
+                prior.loc, scale_tril=jax.vmap(jnp.diag)(prior.scale)
+            ),
+            data_dist,
+        ),
+        prior=prior,
+    )
+    y = jnp.asarray(obs)
+    assert float(diag.log_prob(y)) == pytest.approx(
+        float(vendored.log_prob(y)), abs=LN_PROB_TOL
+    )
+    np.testing.assert_allclose(
+        diag.conditional(y).mean, vendored.conditional(y).mean, rtol=1e-10
+    )
+
+
+def test_diagonal_is_jit_vmap_and_grad_safe() -> None:
+    """log_prob and conditional mean, and their gradients in every input that a
+    sampler differentiates through (X via the nonlinear params, the noise via
+    jitter, the prior scale via callable priors), match the vendored class."""
+    X, mu, s, _, v, y = (jnp.asarray(a) for a in _diag_problem(4, 1.0))
+
+    def fast(X, v, s, y):
+        m = DiagonalMarginalizedLinear(X, mu, s, 250.0, v)
+        return m.log_prob(y) + jnp.sum(m.conditional(y).mean)
+
+    def vendored(X, v, s, y):
+        m = _vendored(X, mu, s, 250.0, v)
+        return m.log_prob(y) + jnp.sum(m.conditional(y).mean)
+
+    ys = jnp.stack([y, y + 0.1])
+    batched = jax.jit(jax.vmap(fast, in_axes=(None, None, None, 0)))(X, v, s, ys)
+    expected = jax.vmap(vendored, in_axes=(None, None, None, 0))(X, v, s, ys)
+    assert batched.shape == (2,)
+    np.testing.assert_allclose(batched, expected, rtol=0, atol=LN_PROB_TOL)
+
+    grads = jax.jit(jax.grad(fast, argnums=(0, 1, 2)))(X, v, s, y)
+    expected_grads = jax.grad(vendored, argnums=(0, 1, 2))(X, v, s, y)
+    for got, want in zip(grads, expected_grads, strict=True):
+        assert np.all(np.isfinite(np.asarray(got)))
+        np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9)

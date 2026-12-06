@@ -9,6 +9,10 @@ leaving the vendored code untouched, by composing around it:
   the signed SB2 semi-amplitudes ``K_1 > 0``, ``K_2 < 0``;
 - a **mixture** of Gaussians sharing one support.
 
+It also holds :class:`DiagonalMarginalizedLinear`, the same Gaussian integral
+specialized to diagonal noise, which :func:`build_marginalized` uses in place of
+the vendored class whenever the noise is diagonal.
+
 See ``docs/spec.md`` §Support-constrained and mixture linear priors for the
 normative description. The identity both classes rest on is, for a prior
 restricted to a box ``S``,
@@ -30,6 +34,7 @@ smooth one-dimensional integral for two, and unsupported above that.
 """
 
 __all__ = (
+    "DiagonalMarginalizedLinear",
     "GeneralizedMarginalizedLinear",
     "ResolvedLinearPrior",
     "build_marginalized",
@@ -37,7 +42,7 @@ __all__ = (
 
 import math
 from collections.abc import Callable
-from typing import final
+from typing import Any, final
 
 import equinox as eqx
 import jax
@@ -596,6 +601,165 @@ def _sample_truncated_gaussian(
 
 
 # -------------------------------------------------------------------------
+# Diagonal-noise Gaussian integral
+# -------------------------------------------------------------------------
+
+
+@final
+class DiagonalMarginalizedLinear(eqx.Module):
+    r"""Linear marginalization with diagonal noise and a diagonal Gaussian prior.
+
+    The same model and the same ``log_prob(y)`` / ``conditional(y)`` methods as
+    the vendored :class:`~harv.stats.MarginalizedLinear` --
+    ``y = X beta + eps`` with ``beta ~ N(mu, diag(s^2))`` and
+    ``eps ~ N(m, diag(v))`` -- specialized to the case every model without a GP
+    is in. Every length-``n`` quantity is a sufficient statistic built as its own
+    reduction: each entry of the Gram matrix ``G = X^T W X`` (``W = diag(1/v)``)
+    is one column-pair sum, and so are ``b0 = X^T W (y - m)`` and
+    ``(y - m)^T W (y - m)``. Under ``jax.vmap`` XLA fuses each of those sums into
+    the producer of ``X``, and no ``(n, k, k)`` array is ever expressed.
+
+    With ``Lambda = G + diag(1/s^2)`` and ``rb = b0 - G mu`` (determinant lemma
+    plus Woodbury, expanded around ``mu``),
+
+    .. math::
+
+        \ln p(y) = -\tfrac12\left[(y-m)^T W (y-m) - 2\mu^T b_0 + \mu^T G \mu
+            - r_b^T \Lambda^{-1} r_b + \ln|\Lambda| + \sum \ln s^2
+            + \sum \ln v + n \ln 2\pi\right],
+
+    and the conditional posterior is ``N(Lambda^-1 (mu/s^2 + b0), Lambda^-1)``.
+
+    The prior may carry a leading mixture axis: ``prior_loc`` / ``prior_scale``
+    of shape ``(C, k)`` share ``G`` and ``b0`` across components, and
+    ``log_prob`` then returns shape ``(C,)``. The design matrix is a single
+    ``(n, k)``; batch with ``jax.vmap``. See ``docs/spec.md`` §Diagonal-noise
+    marginalization.
+
+    Examples
+    --------
+    >>> import jax.numpy as jnp
+    >>> import numpyro.distributions as dist
+    >>> from harv.stats import MarginalizedLinear
+    >>> from harv.stats.marginalized import DiagonalMarginalizedLinear
+    >>> X = jnp.array([[1.0, 1.0], [0.5, 1.0], [-1.0, 1.0]])
+    >>> y = jnp.array([1.0, 0.4, -1.2])
+    >>> fast = DiagonalMarginalizedLinear(X, jnp.zeros(2), jnp.full(2, 3.0),
+    ...                                   0.0, jnp.full(3, 0.04))
+    >>> general = MarginalizedLinear(
+    ...     X, dist.MultivariateNormal(jnp.zeros(2), scale_tril=3.0 * jnp.eye(2)),
+    ...     dist.Normal(0.0, jnp.full(3, 0.2)))
+    >>> bool(jnp.isclose(fast.log_prob(y), general.log_prob(y), rtol=1e-12))
+    True
+
+    A ``(C, k)`` prior gives one value per component:
+
+    >>> mix = DiagonalMarginalizedLinear(X, jnp.zeros((3, 2)), jnp.ones((3, 2)),
+    ...                                  0.0, jnp.full(3, 0.04))
+    >>> mix.log_prob(y).shape, mix.conditional(y).loc.shape
+    ((3,), (3, 2))
+    """
+
+    design_matrix: jax.Array  # X, (n, k)
+    prior_loc: jax.Array  # mu, (..., k)
+    prior_scale: jax.Array  # s, (..., k)
+    data_loc: jax.Array | float  # m
+    noise_var: jax.Array  # v, (n,)
+    # Derived once here: the Thiele-Innes Jacobian correction calls both
+    # log_prob and conditional on the same instance, and under jit whatever a
+    # call does not use is dead code.
+    gram: jax.Array  # G = X^T W X, (k, k)
+    conditional_precision_matrix: jax.Array  # Lambda, (..., k, k)
+    conditional_inv_tril: jax.Array  # chol(Lambda), lower, (..., k, k)
+
+    def __init__(
+        self,
+        design_matrix: jax.Array,
+        prior_loc: jax.Array,
+        prior_scale: jax.Array,
+        data_loc: jax.Array | float,
+        noise_var: jax.Array,
+    ) -> None:
+        if jnp.ndim(design_matrix) != 2:
+            msg = (
+                "DiagonalMarginalizedLinear takes one (n, k) design matrix; got "
+                f"shape {jnp.shape(design_matrix)}. Use jax.vmap to batch."
+            )
+            raise ValueError(msg)
+        X = design_matrix
+        k = X.shape[1]
+        w = 1.0 / noise_var
+        Xw = X * w[:, None]
+        # One n-length reduction per upper-triangle entry. Never ``X.T @ Xw``
+        # (a batched tiny matmul under vmap) nor a broadcast to (n, k, k), which
+        # XLA materialized under the sampler's vmap.
+        g = {(a, c): jnp.sum(Xw[:, a] * X[:, c]) for a in range(k) for c in range(a, k)}
+        gram = jnp.stack(
+            [jnp.stack([g[min(a, c), max(a, c)] for c in range(k)]) for a in range(k)]
+        )
+        precision = gram + (1.0 / prior_scale**2)[..., None] * jnp.eye(
+            k, dtype=gram.dtype
+        )
+        self.design_matrix = X
+        self.prior_loc = prior_loc
+        self.prior_scale = prior_scale
+        self.data_loc = data_loc
+        self.noise_var = noise_var
+        self.gram = gram
+        self.conditional_precision_matrix = precision
+        self.conditional_inv_tril = jnp.linalg.cholesky(precision)
+
+    def _data_moments(self, value: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """``b0 = X^T W r0`` (k column sums) and ``r0^T W r0``, for ``r0 = y - m``.
+
+        ``Xw`` is the same expression as in ``__init__``, so XLA computes it once.
+        """
+        X = self.design_matrix
+        w = 1.0 / self.noise_var
+        Xw = X * w[:, None]
+        r0 = value - self.data_loc
+        b0 = jnp.stack([jnp.sum(Xw[:, a] * r0) for a in range(X.shape[1])])
+        return b0, jnp.sum(w * r0 * r0)
+
+    def _solve(self, rhs: jax.Array) -> jax.Array:
+        """``Lambda^-1 rhs`` for ``rhs`` of shape ``(..., k)``."""
+        # Solve against the (..., k, 1) column and drop the axis after: jax >= 0.11
+        # deprecates batched 1-D right-hand sides in cho_solve.
+        return cho_solve((self.conditional_inv_tril, True), rhs[..., None])[..., 0]
+
+    def log_prob(self, value: jax.Array) -> jax.Array:
+        """Marginal log-likelihood of ``value`` with ``beta`` integrated out."""
+        b0, yy = self._data_moments(value)
+        mu = self.prior_loc
+        g_mu = jnp.einsum("ij,...j->...i", self.gram, mu)
+        rb = b0 - g_mu
+        quad = (
+            yy
+            - 2 * jnp.sum(mu * b0, axis=-1)
+            + jnp.sum(mu * g_mu, axis=-1)
+            - jnp.sum(rb * self._solve(rb), axis=-1)
+        )
+        diag = jnp.diagonal(self.conditional_inv_tril, axis1=-2, axis2=-1)
+        ln_det = (
+            2 * jnp.sum(jnp.log(diag), axis=-1)
+            + 2 * jnp.sum(jnp.log(self.prior_scale), axis=-1)
+            + jnp.sum(jnp.log(self.noise_var))
+        )
+        n = self.design_matrix.shape[0]
+        return -0.5 * (quad + ln_det + n * jnp.log(2 * jnp.pi))
+
+    # Typed ``Any`` like the vendored class it stands in for: numpyro annotates
+    # ``MultivariateNormal.mean`` / ``.sample`` too loosely for callers to index.
+    def conditional(self, value: jax.Array) -> Any:
+        """Conditional posterior (a ``MultivariateNormal``) over ``beta``."""
+        b0, _ = self._data_moments(value)
+        return dist.MultivariateNormal(
+            loc=self._solve(self.prior_loc / self.prior_scale**2 + b0),
+            precision_matrix=self.conditional_precision_matrix,
+        )
+
+
+# -------------------------------------------------------------------------
 # Public wrapper
 # -------------------------------------------------------------------------
 
@@ -674,15 +838,16 @@ class _GeneralizedConditional(eqx.Module):
 class GeneralizedMarginalizedLinear(eqx.Module):
     r"""Linear marginalization under a truncated and/or mixture Gaussian prior.
 
-    Wraps the vendored :class:`~harv.stats.MarginalizedLinear` rather than
-    editing it, and exposes the same two methods harv's marginalization path
-    uses -- ``log_prob(y)`` and ``conditional(y)`` -- so every call site is
-    unchanged.
+    Wraps an untruncated Gaussian integral -- :class:`DiagonalMarginalizedLinear`
+    for diagonal noise, the vendored :class:`~harv.stats.MarginalizedLinear`
+    otherwise -- rather than editing it, and exposes the same two methods harv's
+    marginalization path uses -- ``log_prob(y)`` and ``conditional(y)`` -- so
+    every call site is unchanged.
 
-    Mixture components live on the *batch* axis of the inner distribution, which
-    :class:`~harv.stats.MarginalizedLinear` already supports, so a mixture needs
-    no new linear algebra at all: ``inner.log_prob(y)`` returns one value per
-    component and the answer is a weighted ``logsumexp``.
+    Mixture components live on the leading (batch) axis of the inner prior,
+    which both inner classes support, so a mixture needs no new linear algebra
+    at all: ``inner.log_prob(y)`` returns one value per component and the answer
+    is a weighted ``logsumexp``.
 
     The mixture and the truncation interact in one place that is easy to get
     silently wrong. Because every component shares the same support, the
@@ -732,7 +897,7 @@ class GeneralizedMarginalizedLinear(eqx.Module):
     True
     """
 
-    inner: MarginalizedLinear
+    inner: MarginalizedLinear | DiagonalMarginalizedLinear
     prior: ResolvedLinearPrior
 
     def _conditional_moments(self, value: jax.Array) -> tuple[jax.Array, jax.Array]:
@@ -797,13 +962,16 @@ def build_marginalized(
     design_matrix: jax.Array,
     prior: ResolvedLinearPrior,
     data_distribution: dist.Distribution,
-) -> MarginalizedLinear | GeneralizedMarginalizedLinear:
+) -> DiagonalMarginalizedLinear | MarginalizedLinear | GeneralizedMarginalizedLinear:
     """Assemble the marginalized likelihood for a resolved linear prior.
 
-    Returns a bare :class:`~harv.stats.MarginalizedLinear` for an untruncated
-    single Gaussian, so that the overwhelmingly common path is bit-identical to
-    the pre-existing code and costs nothing extra. Anything else gets the
-    :class:`GeneralizedMarginalizedLinear` wrapper.
+    The untruncated Gaussian integral is :class:`DiagonalMarginalizedLinear` when
+    the noise is diagonal (a ``dist.Normal``, i.e. any model without a GP) and the
+    design matrix is a single ``(n, k)``, and the vendored
+    :class:`~harv.stats.MarginalizedLinear` otherwise (a full noise covariance,
+    e.g. a GP). An untruncated single Gaussian prior gets that integral bare;
+    anything else gets the :class:`GeneralizedMarginalizedLinear` wrapper around
+    it.
 
     Examples
     --------
@@ -820,35 +988,43 @@ def build_marginalized(
     ...         low, jnp.full(2, jnp.inf), (low_finite, False), (False, False),
     ...         ("a", "b"),
     ...     )
-    >>> type(build_marginalized(design, prior(False), data_dist)) is MarginalizedLinear
+    >>> type(build_marginalized(design, prior(False), data_dist)).__name__
+    'DiagonalMarginalizedLinear'
+    >>> mvn = dist.MultivariateNormal(jnp.zeros(3), 0.04 * jnp.eye(3))
+    >>> type(build_marginalized(design, prior(False), mvn)) is MarginalizedLinear
     True
-    >>> type(build_marginalized(design, prior(True), data_dist)).__name__
-    'GeneralizedMarginalizedLinear'
+    >>> wrapped = build_marginalized(design, prior(True), data_dist)
+    >>> type(wrapped).__name__, type(wrapped.inner).__name__
+    ('GeneralizedMarginalizedLinear', 'DiagonalMarginalizedLinear')
     """
-    # Not done (ideas, Oct 2026). (1) A diagonal-noise specialization of this path
-    # was tried and reverted: building X^T W X elementwise was ~3x faster than
-    # XLA's batched matmul at Gaia-4's shape, but under the sampler's vmap XLA
-    # materialized the (batch, n, k, k) product at other shapes (+2 GB in the
-    # joint periodogram test), so it is not memory-safe. (2) For Thiele-Innes Gaia
-    # (k = 8) the ra0/dec0/pmra/pmdec columns depend only on the data, so their
-    # block of X^T W X is one (batch, n) @ (n, 10) GEMM and the cross terms are
-    # GEMMs too; only the orbit block is per-sample. Needs the parameterization
-    # to say which columns are data-only.
-    if prior.is_plain_gaussian:
-        return MarginalizedLinear(
+    # (1) Done: diagonal noise builds X^T W X and X^T W y as per-column-pair sums
+    # (DiagonalMarginalizedLinear). An Oct 2026 version broadcast to an (n, k, k)
+    # product and summed it, which XLA materialized as (batch, n, k, k) under the
+    # sampler's vmap (+2 GB in the joint periodogram test); one n-length sum per
+    # Gram entry puts no such array in the graph, so each fuses into X's producer.
+    # Not done (idea): (2) For Thiele-Innes Gaia (k = 8) the ra0/dec0/pmra/pmdec
+    # columns depend only on the data, so their block of X^T W X is one
+    # (batch, n) @ (n, 10) GEMM and the cross terms are GEMMs too; only the orbit
+    # block is per-sample. Needs the parameterization to say which columns are
+    # data-only.
+    plain = prior.is_plain_gaussian
+    loc, scale = (prior.loc[0], prior.scale[0]) if plain else (prior.loc, prior.scale)
+    inner: DiagonalMarginalizedLinear | MarginalizedLinear
+    if isinstance(data_distribution, dist.Normal) and design_matrix.ndim == 2:
+        inner = DiagonalMarginalizedLinear(
+            design_matrix,
+            loc,
+            scale,
+            data_distribution.loc,
+            jnp.broadcast_to(data_distribution.scale**2, design_matrix.shape[:1]),
+        )
+    else:
+        inner = MarginalizedLinear(
             design_matrix=design_matrix,
             prior_distribution=dist.MultivariateNormal(
-                loc=prior.loc[0], scale_tril=jnp.diag(prior.scale[0])
+                loc=loc,
+                scale_tril=jnp.diag(scale) if plain else jax.vmap(jnp.diag)(scale),
             ),
             data_distribution=data_distribution,
         )
-    return GeneralizedMarginalizedLinear(
-        inner=MarginalizedLinear(
-            design_matrix=design_matrix,
-            prior_distribution=dist.MultivariateNormal(
-                loc=prior.loc, scale_tril=jax.vmap(jnp.diag)(prior.scale)
-            ),
-            data_distribution=data_distribution,
-        ),
-        prior=prior,
-    )
+    return inner if plain else GeneralizedMarginalizedLinear(inner=inner, prior=prior)

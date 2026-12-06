@@ -269,7 +269,8 @@ src/harv/
 │   ├── eccentricity.py      # HALF_NORMAL_ECC, HalfNormalDisk, KippingDisk
 │   ├── grid_density.py      # LogGridDensity
 │   ├── numpyro_ext.py       # vendored numpyro-ext (MarginalizedLinear, ...)
-│   ├── marginalized.py      # truncated / mixture linear priors (harv-owned)
+│   ├── marginalized.py      # diagonal-noise fast path; truncated / mixture
+│   │                        #   linear priors (harv-owned)
 │   └── linear_op.py         # vendored linear operators
 ├── plot.py                  # get_time_grid and plotting utilities
 └── simulate/                # Synthetic data generators
@@ -3294,7 +3295,9 @@ from `numpyro-ext` (see "Why `MarginalizedLinear` from numpyro-ext?"). Upstream 
 no longer maintained, so harv owns these copies and edits them as needed (e.g. the
 support-aware `UnitDisk`); there is nothing to re-sync. They remain exempt from
 linting and type checking, as inherited code. `harv.stats.marginalized` is
-harv-owned and checked normally: it widens `MarginalizedLinear` by *composition*.
+harv-owned and checked normally: it holds the diagonal-noise fast path
+`DiagonalMarginalizedLinear`, and widens both Gaussian integrals to truncated and
+mixture priors by *composition*.
 
 ### `LogGridDensity`
 
@@ -3425,11 +3428,51 @@ outside the open disk. Integer inputs are promoted to float. `e` is clamped to
 Kipping density diverges there). `HalfNormalDisk` is the default joint prior on
 `("sqrte_cosw", "sqrte_sinw")` in `SqrtEccRV.default_prior`.
 
+### Diagonal-noise marginalization (`DiagonalMarginalizedLinear`)
+
+`harv.stats.marginalized.DiagonalMarginalizedLinear` is the same Gaussian integral
+as the vendored `MarginalizedLinear` -- `y = X beta + eps` with
+`beta ~ N(mu, diag(s^2))` and `eps ~ N(m, diag(v))` -- with the same `log_prob(y)`
+and `conditional(y)` (a `MultivariateNormal` with `precision_matrix = Lambda`),
+specialized to diagonal noise. `build_marginalized` picks it whenever the noise is
+a `dist.Normal` (every model without a GP) and the design matrix is a single
+`(n, k)`; a full noise covariance (a GP) keeps the vendored class. It is the
+rejection sampler's marginalization hot path.
+
+Every length-`n` quantity is a sufficient statistic computed as its own reduction:
+each entry of `G = X^T W X` (`W = diag(1/v)`) is one column-pair sum, and so are
+`b0 = X^T W (y - m)` and `(y - m)^T W (y - m)`. With `Lambda = G + diag(1/s^2)` and
+`rb = b0 - G mu`,
+
+```
+ln p(y) = -1/2 [ (y-m)^T W (y-m) - 2 mu.b0 + mu^T G mu - rb^T Lambda^-1 rb
+                 + ln|Lambda| + sum ln s^2 + sum ln v + n ln 2 pi ]
+conditional mean = Lambda^-1 (mu / s^2 + b0)
+```
+
+There is no residual pass over `n` and no `(n, k, k)` array anywhere in the graph,
+so under the sampler's `vmap` XLA fuses every `n`-length sum into the producer of
+`X`. (An earlier version built `G` by broadcasting to `(n, k, k)` and summing; XLA
+materialized that as `(batch, n, k, k)` and it was reverted.)
+
+It agrees with the vendored class to round-off. The expanded quadratic form loses
+a little more than the vendored residual form only when `X mu` is far from zero in
+noise units: with `|X mu|` ~1e3 sigma it still agrees with the dense Gaussian to
+~4e-8 nats, far below anything a sampler resolves.
+
+`prior_loc` / `prior_scale` may be `(k,)` or `(C, k)`: a leading mixture axis
+shares `G` and `b0` across components, and `log_prob` then returns `(C,)`. Like the
+vendored class it exposes `conditional_precision_matrix` and its lower Cholesky
+factor `conditional_inv_tril`, which is all `GeneralizedMarginalizedLinear` reads
+from its inner integral. Batch the design matrix with `jax.vmap`; a batched one
+raises `ValueError`.
+
 ### Support-constrained and mixture linear priors (`harv.stats.marginalized`)
 
-`MarginalizedLinear` integrates the linear parameters out under a *Gaussian*
-prior. `harv.stats.marginalized` widens that to two further families without
-touching the vendored code:
+The Gaussian integral -- `DiagonalMarginalizedLinear` for diagonal noise, the
+vendored `MarginalizedLinear` for a full noise covariance -- integrates the linear
+parameters out under a *Gaussian* prior. `harv.stats.marginalized` widens that to
+two further families without touching either class:
 
 - a **support-constrained** (truncated) Gaussian -- `parallax > 0`, or the signed
   SB2 semi-amplitudes `K_1 > 0`, `K_2 < 0`;
@@ -3449,8 +3492,8 @@ Z_post  = integral over S of N(beta | beta_hat, Sigma)   # the conditional poste
 ```
 
 with `beta_hat` the conditional mean and `Sigma = Lambda^-1`,
-`Lambda = diag(1/s^2) + X^T C^-1 X` (already computed by `MarginalizedLinear` as
-`conditional_precision_matrix`).
+`Lambda = diag(1/s^2) + X^T C^-1 X` (already computed by either Gaussian integral
+as `conditional_precision_matrix`, with Cholesky factor `conditional_inv_tril`).
 
 `Z_prior` **factorizes exactly, for any number of constrained parameters**,
 because the prior covariance is diagonal. `Z_post` does not: `X^T C^-1 X`
@@ -3561,8 +3604,9 @@ costs one rectangle probability, while `conditional(y).sample` runs only for
 
 #### Mixtures
 
-Mixture components live on the **batch axis** of the inner distribution, which
-`MarginalizedLinear` already supports, so a mixture needs no new linear algebra:
+Mixture components live on the **batch axis** of the inner integral's prior,
+which both `DiagonalMarginalizedLinear` and `MarginalizedLinear` support, so a
+mixture needs no new linear algebra:
 `inner.log_prob(y)` returns one value per component and the answer is a weighted
 `logsumexp`. When several parameters carry mixtures the joint prior is the
 Cartesian product of their components with product weights, so the component
@@ -3585,9 +3629,14 @@ wrong, and it has a dedicated brute-force test.
 
 #### Scope
 
-- The untruncated single-Gaussian case returns a bare `MarginalizedLinear`, so
-  the common path is **bit-identical** to the pre-existing code and costs
-  nothing.
+- The untruncated single-Gaussian case pays nothing for this feature:
+  `build_marginalized` returns the Gaussian integral bare. With diagonal noise (a
+  `dist.Normal`, i.e. any model without a GP) that is `DiagonalMarginalizedLinear`;
+  with a full noise covariance (a GP) it is the vendored `MarginalizedLinear`. A
+  truncated or mixture prior gets `GeneralizedMarginalizedLinear` with the same
+  choice as its `inner`. The diagonal class agrees with the vendored one to
+  round-off and is built from per-column-pair reductions, so it never forms an
+  `(n, k, k)` intermediate (see §Diagonal-noise marginalization).
 - Truncated priors work in `JointModel`; bounds ride the same per-slot layout as
   the means and scales. **Mixture linear priors inside a `JointModel` raise
   `NotImplementedError`** -- their components would multiply across the joint
@@ -4258,7 +4307,9 @@ Truncated and mixture priors are added *around* it, in the harv-owned
 `harv.stats.marginalized` (see §Support-constrained and mixture linear priors).
 The wrapper duck-types the only two methods harv calls — `log_prob(y)` and
 `conditional(y)` — so every call site is unchanged and the new code is linted and
-type-checked normally.
+type-checked normally. The diagonal-noise fast path (`DiagonalMarginalizedLinear`)
+is likewise harv-owned code beside the vendored class, not an edit to it: the
+vendored class still serves full (GP) noise covariances.
 
 ### Why `eqx.field(static=True)` for metadata fields?
 
