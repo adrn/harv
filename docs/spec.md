@@ -2718,7 +2718,8 @@ log-likelihood, re-evaluated via `model.log_prob` over the posterior draws) and
 
 - `progress_bar` (default `True`) goes to `numpyro.infer.MCMC`.
 - `kernel_kwargs` goes to the kernel constructor:
-  `kernel(numpyro_model, **kernel_kwargs)` (e.g. `{"target_accept_prob": 0.9}`).
+  `kernel(numpyro_model, **kernel_kwargs)` (e.g. `{"target_accept_prob": 0.9}`, or a
+  dense mass matrix from §`NumpyroSampler.inverse_mass_matrix`).
 - `mcmc_kwargs` goes to `numpyro.infer.MCMC` (e.g. `thinning`, `progress_rate`). A
   key that duplicates a `run` argument (`num_chains`, `progress_bar`, ...) raises
   `TypeError`. `postprocess_fn` is passed on as-is, but harv's conversion assumes
@@ -2791,6 +2792,55 @@ point to the mode peak.
 
 Only the marginalized path is supported (matches `run(marginalized=True)`).
 `extra_model` is not supported.
+
+### `NumpyroSampler.inverse_mass_matrix(sample, data) -> dict[tuple[str, ...], Array]`
+
+Returns a dense inverse mass matrix for NUTS from the posterior's curvature at one
+sample. It is meant for the case `optimize` was built for: rejection sampling returns
+one sample, or a few inside one mode, and the mode is narrow or strongly correlated, so
+warmup started from numpyro's identity mass matrix spends its steps learning the
+mode's scales. Nothing uses it by default; `run` takes it through `kernel_kwargs`:
+
+```python
+best = mcmc_sampler.optimize(rej_samples, data, key=key).map_sample()
+inv_mass = mcmc_sampler.inverse_mass_matrix(best, data)
+mcmc_samples = mcmc_sampler.run(
+    data,
+    init_samples=best,
+    key=key,
+    kernel_kwargs={"dense_mass": True, "inverse_mass_matrix": inv_mass},
+)
+```
+
+The matrix is the inverse Hessian of numpyro's `potential_energy` at the sample's
+unconstrained values: the negative log joint in unconstrained coordinates, log-Jacobian
+included, which is the density NUTS samples. It is laid out as numpyro lays out a dense
+mass matrix: sites sorted by name, each raveled in turn, so a joint site such as
+`"sqrte_cosw,sqrte_sinw"` fills two rows, and a site whose unconstrained shape differs
+from its constrained one fills as many rows as it has unconstrained coordinates. The
+returned dict has a single key, the tuple of all sorted site names, which is how
+numpyro keys a dense block. It needs `dense_mass=True`; with the default diagonal mass
+matrix numpyro keeps only its diagonal.
+
+The Hessian is symmetrized and eigendecomposed. If it is not finite, or its smallest
+eigenvalue is not above `d · eps · max|λ|` (`d` the dimension, `eps` the float
+epsilon), a `ValueError` says the sample is not at a mode and names the remedy, calling
+`optimize` first. Eigenvalues are never clipped. `optimize` maximizes the posterior
+without the log-Jacobian, so its point is near, not at, the potential's minimum; the
+curvature there is what the matrix uses.
+
+*sample* must hold exactly one sample with a value for every sampled site, or a
+`ValueError` is raised. A missing site is not drawn, as `optimize` would draw it,
+because the curvature at a random value says nothing about the mode. Only the
+marginalized model is supported, as for `optimize`.
+
+With numpyro's default `adapt_mass_matrix=True` the matrix is only warmup's starting
+value. It sets the initial step size and the metric of the initial fast window (the
+first 75 steps for a warmup of 150 or more); at the end of the first slow window numpyro
+replaces it with the regularized covariance of that window's draws, exactly as it would
+replace an identity start. Pass `"adapt_mass_matrix": False` to keep it for the whole
+run. A warmup shorter than 20 steps is a single window, and the mass matrix is never
+adapted.
 
 ______________________________________________________________________
 
