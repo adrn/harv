@@ -378,25 +378,26 @@ class TestSqrtEccDefaultPriorIsEvaluable:
         assert not jnp.isfinite(without.metadata["max_ln_likelihood"])
 
 
+@pytest.fixture(scope="class")
+def setup():
+    data, _ = simulate_rv_sb1_data(seed=42, n_obs=16)
+    param = hm.SqrtEccRV()
+    prior = param.default_prior(
+        period_min=Q(10.0, "day"),
+        period_max=Q(3000.0, "day"),
+        sigma_K0=Q(30.0, "km/s"),
+        sigma_v0=Q(50.0, "km/s"),
+    )
+    model = RVModel(parameterization=param)
+    init = RejectionSampler(prior, model).run(
+        data, key=jr.key(0), n_prior_samples=4000, top_k=2
+    )
+    return data, prior, model, init
+
+
 @pytest.mark.filterwarnings("ignore:Under-resolved rejection run:UserWarning")
 class TestSqrtEccNumpyro:
     """The joint ``(sqrte_cosw, sqrte_sinw)`` prior under numpyro: one site."""
-
-    @pytest.fixture(scope="class")
-    def setup(self):
-        data, _ = simulate_rv_sb1_data(seed=42, n_obs=16)
-        param = hm.SqrtEccRV()
-        prior = param.default_prior(
-            period_min=Q(10.0, "day"),
-            period_max=Q(3000.0, "day"),
-            sigma_K0=Q(30.0, "km/s"),
-            sigma_v0=Q(50.0, "km/s"),
-        )
-        model = RVModel(parameterization=param)
-        init = RejectionSampler(prior, model).run(
-            data, key=jr.key(0), n_prior_samples=4000, top_k=2
-        )
-        return data, prior, model, init
 
     @staticmethod
     def _check(samples: Any) -> None:

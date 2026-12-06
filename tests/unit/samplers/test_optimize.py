@@ -613,6 +613,146 @@ class TestNumpyroSamplerOptimizeJoint:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(scope="class")
+def ti_data_and_truth():
+    """Synthetic Gaia astrometry data from a known orbit, TI design."""
+    n = 30
+    # Baseline ~600 days, period ~400 days -> ~1.5 orbits (well-conditioned
+    # enough that BFGS converges reliably; the test still exercises the
+    # conditional-mean code path).
+    times = Q(jnp.linspace(0.0, 600.0, n), "day")
+    scan_angle = Q(jnp.linspace(0.0, 6.0 * jnp.pi, n) % (2 * jnp.pi), "rad")
+    parallax_factor = jnp.sin(jnp.linspace(0.0, 4.0 * jnp.pi, n))
+
+    true_period = Q(400.0, "day")
+    true_ecc = 0.3
+    true_phase = 0.4
+    true_arg_peri = Q(0.8, "rad")
+    true_cos_i = Q(0.6, "")
+    true_Omega = Q(1.5, "rad")
+    true_a = Q(2.0, "mas")
+    true_pmra = Q(8.0, "mas/yr")
+    true_pmdec = Q(-4.0, "mas/yr")
+    true_parallax = Q(3.0, "mas")
+
+    time_peri = true_phase * true_period
+    dra, ddec = astrometric_orbit_at_times(
+        times,
+        true_period,
+        true_ecc,
+        time_peri,
+        true_arg_peri,
+        true_cos_i,
+        true_Omega,
+        true_a,
+    )
+    sin_psi = jnp.sin(scan_angle.value)
+    cos_psi = jnp.cos(scan_angle.value)
+    dt_yr = (times.value - 0.0) / 365.25
+    al_truth = (
+        dra.value * sin_psi
+        + ddec.value * cos_psi
+        + true_pmra.value * dt_yr * sin_psi
+        + true_pmdec.value * dt_yr * cos_psi
+        + true_parallax.value * parallax_factor
+    )
+    rng = np.random.default_rng(123)
+    noise = rng.normal(0.0, 0.05, size=n)
+    al = Q(jnp.asarray(al_truth + noise), "mas")
+    al_err = Q(jnp.ones(n) * 0.05, "mas")
+    data = GaiaAstrometryData(
+        time=times,
+        al_position=al,
+        al_position_err=al_err,
+        scan_angle=scan_angle,
+        parallax_factor=parallax_factor,
+    )
+    # Pre-compute true TI constants for the warm-start fixture.
+    ti_A, ti_B, ti_F, ti_G = thiele_innes_from_campbell(
+        true_a, true_arg_peri, true_Omega, true_cos_i
+    )
+    return data, {
+        "period": true_period,
+        "eccentricity": true_ecc,
+        "phase_peri": true_phase,
+        "arg_peri": true_arg_peri,
+        "cos_i": true_cos_i,
+        "lon_asc_node": true_Omega,
+        "semi_major_axis": true_a,
+        "pmra": true_pmra,
+        "pmdec": true_pmdec,
+        "parallax": true_parallax,
+        "ti_A": ti_A,
+        "ti_B": ti_B,
+        "ti_F": ti_F,
+        "ti_G": ti_G,
+    }
+
+
+@pytest.fixture(scope="class")
+def ti_sampler(ti_data_and_truth):
+    """NumpyroSampler with TI parameterization."""
+    prior = HarvPrior(
+        nonlinear_priors={
+            "period": QD(ndist.Normal(400.0, 50.0), "day"),
+            "eccentricity": ndist.TruncatedNormal(0.3, 0.2, low=0.0, high=1.0),
+            "phase_peri": ndist.Uniform(0.0, 1.0),
+        },
+        linear_priors={
+            "ra0": QD(ndist.Normal(0.0, 100.0), "mas"),
+            "dec0": QD(ndist.Normal(0.0, 100.0), "mas"),
+            "pmra": QD(ndist.Normal(0.0, 50.0), "mas/yr"),
+            "pmdec": QD(ndist.Normal(0.0, 50.0), "mas/yr"),
+            "parallax": QD(ndist.Normal(3.0, 1.0), "mas"),
+            "ti_A": QD(ndist.Normal(0.0, 10.0), "mas"),
+            "ti_B": QD(ndist.Normal(0.0, 10.0), "mas"),
+            "ti_F": QD(ndist.Normal(0.0, 10.0), "mas"),
+            "ti_G": QD(ndist.Normal(0.0, 10.0), "mas"),
+        },
+    )
+    model = GaiaAstrometryModel(
+        parameterization=ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
+    )
+    return NumpyroSampler(prior, model)
+
+
+@pytest.fixture(scope="class")
+def ti_off_mode_samples(ti_data_and_truth) -> Samples:
+    """Warm-start sample near truth in TI coordinates."""
+    _, truth = ti_data_and_truth
+    nonlinear = {
+        "period": Q(jnp.array([float(truth["period"].value) * 1.02]), "day"),
+        "eccentricity": Q(jnp.array([float(truth["eccentricity"]) + 0.05]), ""),
+        "phase_peri": Q(jnp.array([float(truth["phase_peri"]) + 0.03]), ""),
+    }
+    linear = {
+        "ra0": Q(jnp.array([0.0]), "mas"),
+        "dec0": Q(jnp.array([0.0]), "mas"),
+        "pmra": Q(jnp.array([float(truth["pmra"].value) + 0.5]), "mas/yr"),
+        "pmdec": Q(jnp.array([float(truth["pmdec"].value) - 0.5]), "mas/yr"),
+        "parallax": Q(jnp.array([float(truth["parallax"].value) + 0.2]), "mas"),
+        "ti_A": Q(jnp.array([float(truth["ti_A"].value) * 1.1]), "mas"),
+        "ti_B": Q(jnp.array([float(truth["ti_B"].value) * 1.1]), "mas"),
+        "ti_F": Q(jnp.array([float(truth["ti_F"].value) * 1.1]), "mas"),
+        "ti_G": Q(jnp.array([float(truth["ti_G"].value) * 1.1]), "mas"),
+    }
+    return Samples(
+        nonlinear=nonlinear,
+        linear=linear,
+        model_type="GaiaAstrometryModel",
+        metadata={"time_ref": 0.0},
+    )
+
+
+@pytest.fixture(scope="class")
+def ti_case(ti_sampler, ti_data_and_truth, ti_off_mode_samples):
+    """Cached TI optimize result reused across assertions."""
+    data, truth = ti_data_and_truth
+    refined = ti_sampler.optimize(ti_off_mode_samples, data, key=jax.random.key(0))
+    campbell = refined.thiele_innes_to_campbell()
+    return ti_sampler, data, truth, refined, campbell
+
+
 class TestNumpyroSamplerOptimizeThieleInnes:
     """Regression tests for the TI parameterization + sub-orbit coverage case.
 
@@ -623,142 +763,6 @@ class TestNumpyroSamplerOptimizeThieleInnes:
     that noise. `optimize` must return the conditional posterior mean (= MAP)
     for linear parameters, not a random draw.
     """
-
-    @pytest.fixture(scope="class")
-    def ti_data_and_truth(self):
-        """Synthetic Gaia astrometry data from a known orbit, TI design."""
-        n = 30
-        # Baseline ~600 days, period ~400 days -> ~1.5 orbits (well-conditioned
-        # enough that BFGS converges reliably; the test still exercises the
-        # conditional-mean code path).
-        times = Q(jnp.linspace(0.0, 600.0, n), "day")
-        scan_angle = Q(jnp.linspace(0.0, 6.0 * jnp.pi, n) % (2 * jnp.pi), "rad")
-        parallax_factor = jnp.sin(jnp.linspace(0.0, 4.0 * jnp.pi, n))
-
-        true_period = Q(400.0, "day")
-        true_ecc = 0.3
-        true_phase = 0.4
-        true_arg_peri = Q(0.8, "rad")
-        true_cos_i = Q(0.6, "")
-        true_Omega = Q(1.5, "rad")
-        true_a = Q(2.0, "mas")
-        true_pmra = Q(8.0, "mas/yr")
-        true_pmdec = Q(-4.0, "mas/yr")
-        true_parallax = Q(3.0, "mas")
-
-        time_peri = true_phase * true_period
-        dra, ddec = astrometric_orbit_at_times(
-            times,
-            true_period,
-            true_ecc,
-            time_peri,
-            true_arg_peri,
-            true_cos_i,
-            true_Omega,
-            true_a,
-        )
-        sin_psi = jnp.sin(scan_angle.value)
-        cos_psi = jnp.cos(scan_angle.value)
-        dt_yr = (times.value - 0.0) / 365.25
-        al_truth = (
-            dra.value * sin_psi
-            + ddec.value * cos_psi
-            + true_pmra.value * dt_yr * sin_psi
-            + true_pmdec.value * dt_yr * cos_psi
-            + true_parallax.value * parallax_factor
-        )
-        rng = np.random.default_rng(123)
-        noise = rng.normal(0.0, 0.05, size=n)
-        al = Q(jnp.asarray(al_truth + noise), "mas")
-        al_err = Q(jnp.ones(n) * 0.05, "mas")
-        data = GaiaAstrometryData(
-            time=times,
-            al_position=al,
-            al_position_err=al_err,
-            scan_angle=scan_angle,
-            parallax_factor=parallax_factor,
-        )
-        # Pre-compute true TI constants for the warm-start fixture.
-        ti_A, ti_B, ti_F, ti_G = thiele_innes_from_campbell(
-            true_a, true_arg_peri, true_Omega, true_cos_i
-        )
-        return data, {
-            "period": true_period,
-            "eccentricity": true_ecc,
-            "phase_peri": true_phase,
-            "arg_peri": true_arg_peri,
-            "cos_i": true_cos_i,
-            "lon_asc_node": true_Omega,
-            "semi_major_axis": true_a,
-            "pmra": true_pmra,
-            "pmdec": true_pmdec,
-            "parallax": true_parallax,
-            "ti_A": ti_A,
-            "ti_B": ti_B,
-            "ti_F": ti_F,
-            "ti_G": ti_G,
-        }
-
-    @pytest.fixture(scope="class")
-    def ti_sampler(self, ti_data_and_truth):
-        """NumpyroSampler with TI parameterization."""
-        prior = HarvPrior(
-            nonlinear_priors={
-                "period": QD(ndist.Normal(400.0, 50.0), "day"),
-                "eccentricity": ndist.TruncatedNormal(0.3, 0.2, low=0.0, high=1.0),
-                "phase_peri": ndist.Uniform(0.0, 1.0),
-            },
-            linear_priors={
-                "ra0": QD(ndist.Normal(0.0, 100.0), "mas"),
-                "dec0": QD(ndist.Normal(0.0, 100.0), "mas"),
-                "pmra": QD(ndist.Normal(0.0, 50.0), "mas/yr"),
-                "pmdec": QD(ndist.Normal(0.0, 50.0), "mas/yr"),
-                "parallax": QD(ndist.Normal(3.0, 1.0), "mas"),
-                "ti_A": QD(ndist.Normal(0.0, 10.0), "mas"),
-                "ti_B": QD(ndist.Normal(0.0, 10.0), "mas"),
-                "ti_F": QD(ndist.Normal(0.0, 10.0), "mas"),
-                "ti_G": QD(ndist.Normal(0.0, 10.0), "mas"),
-            },
-        )
-        model = GaiaAstrometryModel(
-            parameterization=ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
-        )
-        return NumpyroSampler(prior, model)
-
-    @pytest.fixture(scope="class")
-    def ti_off_mode_samples(self, ti_data_and_truth) -> Samples:
-        """Warm-start sample near truth in TI coordinates."""
-        _, truth = ti_data_and_truth
-        nonlinear = {
-            "period": Q(jnp.array([float(truth["period"].value) * 1.02]), "day"),
-            "eccentricity": Q(jnp.array([float(truth["eccentricity"]) + 0.05]), ""),
-            "phase_peri": Q(jnp.array([float(truth["phase_peri"]) + 0.03]), ""),
-        }
-        linear = {
-            "ra0": Q(jnp.array([0.0]), "mas"),
-            "dec0": Q(jnp.array([0.0]), "mas"),
-            "pmra": Q(jnp.array([float(truth["pmra"].value) + 0.5]), "mas/yr"),
-            "pmdec": Q(jnp.array([float(truth["pmdec"].value) - 0.5]), "mas/yr"),
-            "parallax": Q(jnp.array([float(truth["parallax"].value) + 0.2]), "mas"),
-            "ti_A": Q(jnp.array([float(truth["ti_A"].value) * 1.1]), "mas"),
-            "ti_B": Q(jnp.array([float(truth["ti_B"].value) * 1.1]), "mas"),
-            "ti_F": Q(jnp.array([float(truth["ti_F"].value) * 1.1]), "mas"),
-            "ti_G": Q(jnp.array([float(truth["ti_G"].value) * 1.1]), "mas"),
-        }
-        return Samples(
-            nonlinear=nonlinear,
-            linear=linear,
-            model_type="GaiaAstrometryModel",
-            metadata={"time_ref": 0.0},
-        )
-
-    @pytest.fixture(scope="class")
-    def ti_case(self, ti_sampler, ti_data_and_truth, ti_off_mode_samples):
-        """Cached TI optimize result reused across assertions."""
-        data, truth = ti_data_and_truth
-        refined = ti_sampler.optimize(ti_off_mode_samples, data, key=jax.random.key(0))
-        campbell = refined.thiele_innes_to_campbell()
-        return ti_sampler, data, truth, refined, campbell
 
     def test_optimize_ti_returns_valid_campbell(self, ti_case):
         """After optimize, TI -> Campbell conversion gives valid elements.
@@ -816,6 +820,158 @@ class TestNumpyroSamplerOptimizeThieleInnes:
             ), f"{name} does not match optimize() output"
 
 
+@pytest.fixture(scope="class")
+def bh3_like_data_and_truth():
+    """Synthetic Gaia AL data with sub-orbit baseline (~30% of one period)."""
+
+    n = 60
+    true_period = Q(4000.0, "day")
+    baseline = Q(1200.0, "day")  # ~30% of one orbit
+    times = Q(jnp.linspace(0.0, float(baseline.value), n), "day")
+    # Use explicit time_ref=0 so phase_peri matches the data-generation convention.
+    # (Default time_ref is mean(times), which would shift the orbital phase.)
+    time_ref = Q(0.0, "day")
+    rng = np.random.default_rng(42)
+    scan_angle = Q(jnp.asarray(rng.uniform(0.0, 2 * jnp.pi, n)), "rad")
+    parallax_factor = jnp.asarray(rng.uniform(-1.0, 1.0, n))
+
+    true_ecc = 0.7
+    true_phase = 0.1
+    true_arg_peri = Q(1.5, "rad")
+    true_cos_i = Q(0.93, "")  # ~22 deg, similar to BH3
+    true_Omega = Q(2.2, "rad")
+    true_a = Q(3.0, "mas")
+    true_pmra = Q(-5.0, "mas/yr")
+    true_pmdec = Q(3.0, "mas/yr")
+    true_parallax = Q(1.67, "mas")
+    true_ra0 = Q(0.0, "mas")
+    true_dec0 = Q(0.0, "mas")
+
+    # Note: the model internally interprets phase_peri as relative to
+    # data.time_ref, so the absolute time_peri used here must be
+    # time_ref + phase*period.
+    time_peri = time_ref + true_phase * true_period
+    dra, ddec = _astrom(
+        times,
+        true_period,
+        true_ecc,
+        time_peri,
+        true_arg_peri,
+        true_cos_i,
+        true_Omega,
+        true_a,
+    )
+    sin_psi = jnp.sin(scan_angle.value)
+    cos_psi = jnp.cos(scan_angle.value)
+    dt_yr = (times.value - float(time_ref.value)) / 365.25
+    al_truth = (
+        true_ra0.value * sin_psi
+        + true_dec0.value * cos_psi
+        + dra.value * sin_psi
+        + ddec.value * cos_psi
+        + true_pmra.value * dt_yr * sin_psi
+        + true_pmdec.value * dt_yr * cos_psi
+        + true_parallax.value * parallax_factor
+    )
+    sigma_al = 0.1  # mas
+    noise = rng.normal(0.0, sigma_al, size=n)
+    al = Q(jnp.asarray(al_truth + noise), "mas")
+    al_err = Q(jnp.ones(n) * sigma_al, "mas")
+    data = GaiaAstrometryData(
+        time=times,
+        al_position=al,
+        al_position_err=al_err,
+        scan_angle=scan_angle,
+        parallax_factor=parallax_factor,
+        time_ref=time_ref,
+    )
+
+    ti_A, ti_B, ti_F, ti_G = thiele_innes_from_campbell(
+        true_a, true_arg_peri, true_Omega, true_cos_i
+    )
+    return data, {
+        "period": true_period,
+        "eccentricity": true_ecc,
+        "phase_peri": true_phase,
+        "arg_peri": true_arg_peri,
+        "cos_i": true_cos_i,
+        "lon_asc_node": true_Omega,
+        "semi_major_axis": true_a,
+        "ra0": true_ra0,
+        "dec0": true_dec0,
+        "pmra": true_pmra,
+        "pmdec": true_pmdec,
+        "parallax": true_parallax,
+        "ti_A": ti_A,
+        "ti_B": ti_B,
+        "ti_F": ti_F,
+        "ti_G": ti_G,
+        "sigma_al": sigma_al,
+    }
+
+
+@pytest.fixture(scope="class")
+def bh3_ti_sampler(bh3_like_data_and_truth):
+    """TI sampler with BH3-like setup."""
+    prior = HarvPrior(
+        nonlinear_priors={
+            "period": QD(ndist.LogUniform(1000.0, 10_000.0), "day"),
+            "eccentricity": ndist.TruncatedNormal(0.5, 0.4, low=0.0, high=1.0),
+            "phase_peri": ndist.Uniform(0.0, 1.0),
+        },
+        linear_priors={
+            "ra0": QD(ndist.Normal(0.0, 100.0), "mas"),
+            "dec0": QD(ndist.Normal(0.0, 100.0), "mas"),
+            "pmra": QD(ndist.Normal(0.0, 50.0), "mas/yr"),
+            "pmdec": QD(ndist.Normal(0.0, 50.0), "mas/yr"),
+            "parallax": QD(ndist.Normal(1.67, 0.07), "mas"),
+            "ti_A": QD(ndist.Normal(0.0, 100.0), "mas"),
+            "ti_B": QD(ndist.Normal(0.0, 100.0), "mas"),
+            "ti_F": QD(ndist.Normal(0.0, 100.0), "mas"),
+            "ti_G": QD(ndist.Normal(0.0, 100.0), "mas"),
+        },
+    )
+    model = GaiaAstrometryModel(
+        parameterization=ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
+    )
+    return NumpyroSampler(prior, model)
+
+
+@pytest.fixture(scope="class")
+def bh3_warm_start(bh3_like_data_and_truth) -> Samples:
+    """Warm-start near truth in TI coordinates (off by a few %)."""
+    _, t = bh3_like_data_and_truth
+    return Samples(
+        nonlinear={
+            "period": Q(jnp.array([float(t["period"].value) * 1.02]), "day"),
+            "eccentricity": Q(jnp.array([float(t["eccentricity"]) - 0.05]), ""),
+            "phase_peri": Q(jnp.array([float(t["phase_peri"]) + 0.02]), ""),
+        },
+        linear={
+            "ra0": Q(jnp.array([0.0]), "mas"),
+            "dec0": Q(jnp.array([0.0]), "mas"),
+            "pmra": Q(jnp.array([float(t["pmra"].value) + 0.3]), "mas/yr"),
+            "pmdec": Q(jnp.array([float(t["pmdec"].value) - 0.3]), "mas/yr"),
+            "parallax": Q(jnp.array([float(t["parallax"].value)]), "mas"),
+            "ti_A": Q(jnp.array([float(t["ti_A"].value) * 1.05]), "mas"),
+            "ti_B": Q(jnp.array([float(t["ti_B"].value) * 1.05]), "mas"),
+            "ti_F": Q(jnp.array([float(t["ti_F"].value) * 1.05]), "mas"),
+            "ti_G": Q(jnp.array([float(t["ti_G"].value) * 1.05]), "mas"),
+        },
+        model_type="GaiaAstrometryModel",
+        metadata={"time_ref": 0.0},
+    )
+
+
+@pytest.fixture(scope="class")
+def bh3_case(bh3_ti_sampler, bh3_like_data_and_truth, bh3_warm_start):
+    """Cached BH3-like optimize result reused by both regression paths."""
+    data, truth = bh3_like_data_and_truth
+    refined = bh3_ti_sampler.optimize(bh3_warm_start, data, key=jax.random.key(0))
+    campbell = refined.thiele_innes_to_campbell()
+    return data, truth, refined, campbell
+
+
 class TestNumpyroSamplerOptimizeThieleInnesSubOrbit:
     """Regression for the Gaia BH3 case: TI fit with sub-orbit baseline.
 
@@ -831,154 +987,6 @@ class TestNumpyroSamplerOptimizeThieleInnesSubOrbit:
     or `astrometric_orbit_at_times`. If neither passes, the bug is in the
     marginalization / prior alignment.
     """
-
-    @pytest.fixture(scope="class")
-    def bh3_like_data_and_truth(self):
-        """Synthetic Gaia AL data with sub-orbit baseline (~30% of one period)."""
-
-        n = 60
-        true_period = Q(4000.0, "day")
-        baseline = Q(1200.0, "day")  # ~30% of one orbit
-        times = Q(jnp.linspace(0.0, float(baseline.value), n), "day")
-        # Use explicit time_ref=0 so phase_peri matches the data-generation convention.
-        # (Default time_ref is mean(times), which would shift the orbital phase.)
-        time_ref = Q(0.0, "day")
-        rng = np.random.default_rng(42)
-        scan_angle = Q(jnp.asarray(rng.uniform(0.0, 2 * jnp.pi, n)), "rad")
-        parallax_factor = jnp.asarray(rng.uniform(-1.0, 1.0, n))
-
-        true_ecc = 0.7
-        true_phase = 0.1
-        true_arg_peri = Q(1.5, "rad")
-        true_cos_i = Q(0.93, "")  # ~22 deg, similar to BH3
-        true_Omega = Q(2.2, "rad")
-        true_a = Q(3.0, "mas")
-        true_pmra = Q(-5.0, "mas/yr")
-        true_pmdec = Q(3.0, "mas/yr")
-        true_parallax = Q(1.67, "mas")
-        true_ra0 = Q(0.0, "mas")
-        true_dec0 = Q(0.0, "mas")
-
-        # Note: the model internally interprets phase_peri as relative to
-        # data.time_ref, so the absolute time_peri used here must be
-        # time_ref + phase*period.
-        time_peri = time_ref + true_phase * true_period
-        dra, ddec = _astrom(
-            times,
-            true_period,
-            true_ecc,
-            time_peri,
-            true_arg_peri,
-            true_cos_i,
-            true_Omega,
-            true_a,
-        )
-        sin_psi = jnp.sin(scan_angle.value)
-        cos_psi = jnp.cos(scan_angle.value)
-        dt_yr = (times.value - float(time_ref.value)) / 365.25
-        al_truth = (
-            true_ra0.value * sin_psi
-            + true_dec0.value * cos_psi
-            + dra.value * sin_psi
-            + ddec.value * cos_psi
-            + true_pmra.value * dt_yr * sin_psi
-            + true_pmdec.value * dt_yr * cos_psi
-            + true_parallax.value * parallax_factor
-        )
-        sigma_al = 0.1  # mas
-        noise = rng.normal(0.0, sigma_al, size=n)
-        al = Q(jnp.asarray(al_truth + noise), "mas")
-        al_err = Q(jnp.ones(n) * sigma_al, "mas")
-        data = GaiaAstrometryData(
-            time=times,
-            al_position=al,
-            al_position_err=al_err,
-            scan_angle=scan_angle,
-            parallax_factor=parallax_factor,
-            time_ref=time_ref,
-        )
-
-        ti_A, ti_B, ti_F, ti_G = thiele_innes_from_campbell(
-            true_a, true_arg_peri, true_Omega, true_cos_i
-        )
-        return data, {
-            "period": true_period,
-            "eccentricity": true_ecc,
-            "phase_peri": true_phase,
-            "arg_peri": true_arg_peri,
-            "cos_i": true_cos_i,
-            "lon_asc_node": true_Omega,
-            "semi_major_axis": true_a,
-            "ra0": true_ra0,
-            "dec0": true_dec0,
-            "pmra": true_pmra,
-            "pmdec": true_pmdec,
-            "parallax": true_parallax,
-            "ti_A": ti_A,
-            "ti_B": ti_B,
-            "ti_F": ti_F,
-            "ti_G": ti_G,
-            "sigma_al": sigma_al,
-        }
-
-    @pytest.fixture(scope="class")
-    def bh3_ti_sampler(self, bh3_like_data_and_truth):
-        """TI sampler with BH3-like setup."""
-        prior = HarvPrior(
-            nonlinear_priors={
-                "period": QD(ndist.LogUniform(1000.0, 10_000.0), "day"),
-                "eccentricity": ndist.TruncatedNormal(0.5, 0.4, low=0.0, high=1.0),
-                "phase_peri": ndist.Uniform(0.0, 1.0),
-            },
-            linear_priors={
-                "ra0": QD(ndist.Normal(0.0, 100.0), "mas"),
-                "dec0": QD(ndist.Normal(0.0, 100.0), "mas"),
-                "pmra": QD(ndist.Normal(0.0, 50.0), "mas/yr"),
-                "pmdec": QD(ndist.Normal(0.0, 50.0), "mas/yr"),
-                "parallax": QD(ndist.Normal(1.67, 0.07), "mas"),
-                "ti_A": QD(ndist.Normal(0.0, 100.0), "mas"),
-                "ti_B": QD(ndist.Normal(0.0, 100.0), "mas"),
-                "ti_F": QD(ndist.Normal(0.0, 100.0), "mas"),
-                "ti_G": QD(ndist.Normal(0.0, 100.0), "mas"),
-            },
-        )
-        model = GaiaAstrometryModel(
-            parameterization=ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
-        )
-        return NumpyroSampler(prior, model)
-
-    @pytest.fixture(scope="class")
-    def bh3_warm_start(self, bh3_like_data_and_truth) -> Samples:
-        """Warm-start near truth in TI coordinates (off by a few %)."""
-        _, t = bh3_like_data_and_truth
-        return Samples(
-            nonlinear={
-                "period": Q(jnp.array([float(t["period"].value) * 1.02]), "day"),
-                "eccentricity": Q(jnp.array([float(t["eccentricity"]) - 0.05]), ""),
-                "phase_peri": Q(jnp.array([float(t["phase_peri"]) + 0.02]), ""),
-            },
-            linear={
-                "ra0": Q(jnp.array([0.0]), "mas"),
-                "dec0": Q(jnp.array([0.0]), "mas"),
-                "pmra": Q(jnp.array([float(t["pmra"].value) + 0.3]), "mas/yr"),
-                "pmdec": Q(jnp.array([float(t["pmdec"].value) - 0.3]), "mas/yr"),
-                "parallax": Q(jnp.array([float(t["parallax"].value)]), "mas"),
-                "ti_A": Q(jnp.array([float(t["ti_A"].value) * 1.05]), "mas"),
-                "ti_B": Q(jnp.array([float(t["ti_B"].value) * 1.05]), "mas"),
-                "ti_F": Q(jnp.array([float(t["ti_F"].value) * 1.05]), "mas"),
-                "ti_G": Q(jnp.array([float(t["ti_G"].value) * 1.05]), "mas"),
-            },
-            model_type="GaiaAstrometryModel",
-            metadata={"time_ref": 0.0},
-        )
-
-    @pytest.fixture(scope="class")
-    def bh3_case(self, bh3_ti_sampler, bh3_like_data_and_truth, bh3_warm_start):
-        """Cached BH3-like optimize result reused by both regression paths."""
-        data, truth = bh3_like_data_and_truth
-        refined = bh3_ti_sampler.optimize(bh3_warm_start, data, key=jax.random.key(0))
-        campbell = refined.thiele_innes_to_campbell()
-        return data, truth, refined, campbell
 
     def test_design_matrix_prediction_matches_data(self, bh3_case):
         """The orbit predicted by design-matrix @ refined TI values fits data."""

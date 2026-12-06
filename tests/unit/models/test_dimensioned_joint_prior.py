@@ -92,19 +92,20 @@ def test_jit_and_vmap():
     assert out["period"].shape == out["eccentricity"].shape == (4, 10)
 
 
-class TestSamplers:
-    @pytest.fixture(scope="class")
-    def setup(self):
-        data, _ = simulate_rv_sb1_data(
-            seed=3, n_obs=12, period=Q(12.0, "day"), eccentricity=0.1
-        )
-        prior = _prior()
-        model = RVModel()
-        init = RejectionSampler(prior, model).run(
-            data, key=jr.key(0), n_prior_samples=20_000, top_k=4
-        )
-        return data, prior, model, init
+@pytest.fixture(scope="class")
+def setup():
+    data, _ = simulate_rv_sb1_data(
+        seed=3, n_obs=12, period=Q(12.0, "day"), eccentricity=0.1
+    )
+    prior = _prior()
+    model = RVModel()
+    init = RejectionSampler(prior, model).run(
+        data, key=jr.key(0), n_prior_samples=20_000, top_k=4
+    )
+    return data, prior, model, init
 
+
+class TestSamplers:
     def test_rejection(self, setup):
         _, _, _, init = setup
         assert np.isfinite(init.metadata["max_ln_likelihood"])

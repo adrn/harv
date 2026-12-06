@@ -46,7 +46,7 @@ def _rv_semiamp() -> float:
     speed = ustrip("km/s", 2 * np.pi * Q(1.0, "AU") / TRUTH["period"])
     sin_i = np.sqrt(1 - TRUTH["cos_i"] ** 2)
     e = TRUTH["eccentricity"]
-    return speed * sin_i * SEMI_MAJOR_AXIS / (np.sqrt(1 - e**2) * PARALLAX)
+    return float(speed * sin_i * SEMI_MAJOR_AXIS / (np.sqrt(1 - e**2) * PARALLAX))
 
 
 @pytest.fixture(scope="module")

@@ -60,6 +60,28 @@ def _period_quantile(samples, q: float) -> float:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(scope="class")
+def rv_samples_high_snr():
+    data, true = simulate_rv_sb1_data(
+        seed=42,
+        n_obs=15,
+        period=Q(100.0, "day"),
+        eccentricity=0.3,
+        rv_semiamp=Q(10.0, "km/s"),
+        v_sys=Q(0.0, "km/s"),
+        rv_err=Q(5.0, "km/s"),
+    )
+    prior = hm.StandardRV().default_prior(
+        period_min=Q(50.0, "day"),
+        period_max=Q(200.0, "day"),
+        sigma_K0=Q(30.0, "km/s"),
+        sigma_v0=Q(30.0, "km/s"),
+    )
+    sampler = RejectionSampler(prior, RVModel())
+    samples = sampler.run(data, n_prior_samples=500_000, key=jax.random.key(42))
+    return samples, true
+
+
 class TestHighSNRRVRecovery:
     """Moderate-SNR single-instrument RV with a broad period prior.
 
@@ -69,27 +91,6 @@ class TestHighSNRRVRecovery:
     Expected: ~50-100 accepted samples from 500 k draws; the posterior 90%
     credible interval for period should contain the true value.
     """
-
-    @pytest.fixture(scope="class")
-    def rv_samples_high_snr(self):
-        data, true = simulate_rv_sb1_data(
-            seed=42,
-            n_obs=15,
-            period=Q(100.0, "day"),
-            eccentricity=0.3,
-            rv_semiamp=Q(10.0, "km/s"),
-            v_sys=Q(0.0, "km/s"),
-            rv_err=Q(5.0, "km/s"),
-        )
-        prior = hm.StandardRV().default_prior(
-            period_min=Q(50.0, "day"),
-            period_max=Q(200.0, "day"),
-            sigma_K0=Q(30.0, "km/s"),
-            sigma_v0=Q(30.0, "km/s"),
-        )
-        sampler = RejectionSampler(prior, RVModel())
-        samples = sampler.run(data, n_prior_samples=500_000, key=jax.random.key(42))
-        return samples, true
 
     def test_enough_accepted_samples(self, rv_samples_high_snr):
         samples, _ = rv_samples_high_snr
@@ -149,44 +150,45 @@ class TestHighSNRRVRecovery:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(scope="class")
+def multi_survey_samples():
+    instruments = {"keck": None, "harps": Q(2.0, "km/s")}
+    source_data, true = simulate_rv_multi_survey_data(
+        instruments=instruments,
+        seed=10,
+        n_obs_per_instrument=10,
+        period=Q(100.0, "day"),
+        eccentricity=0.3,
+        rv_semiamp=Q(10.0, "km/s"),
+        v_sys=Q(0.0, "km/s"),
+        rv_err=Q(5.0, "km/s"),
+    )
+    prior = hm.StandardRV().default_prior(
+        period_min=Q(50.0, "day"),
+        period_max=Q(200.0, "day"),
+        sigma_K0=Q(30.0, "km/s"),
+        sigma_v0=Q(30.0, "km/s"),
+        harps=QD(dist.Normal(0.0, 5.0), "km/s"),
+    )
+    stacked, indicator, instrument_names = source_data.indicator_data_by_type(
+        RVData,
+        reference="keck",
+    )
+    extensions = (MultiSurveyOffset(indicator, instrument_names, "km/s"),)
+    # Merge extension linear params (harps offset) into the model's linear_priors.
+    # For from_model, we handle routing manually since _build_model is not called.
+    model = RVModel(extensions=extensions)
+    sampler = RejectionSampler(prior, model)
+    samples = sampler.run(stacked, n_prior_samples=500_000, key=jax.random.key(10))
+    return samples, true
+
+
 class TestMultiSurveyRVRecovery:
     """Two-instrument RV with a known 2 km/s zero-point offset.
 
     Period prior: tight [50, 200] days.  The injected offset for the second
     instrument should lie within the posterior 90% CI.
     """
-
-    @pytest.fixture(scope="class")
-    def multi_survey_samples(self):
-        instruments = {"keck": None, "harps": Q(2.0, "km/s")}
-        source_data, true = simulate_rv_multi_survey_data(
-            instruments=instruments,
-            seed=10,
-            n_obs_per_instrument=10,
-            period=Q(100.0, "day"),
-            eccentricity=0.3,
-            rv_semiamp=Q(10.0, "km/s"),
-            v_sys=Q(0.0, "km/s"),
-            rv_err=Q(5.0, "km/s"),
-        )
-        prior = hm.StandardRV().default_prior(
-            period_min=Q(50.0, "day"),
-            period_max=Q(200.0, "day"),
-            sigma_K0=Q(30.0, "km/s"),
-            sigma_v0=Q(30.0, "km/s"),
-            harps=QD(dist.Normal(0.0, 5.0), "km/s"),
-        )
-        stacked, indicator, instrument_names = source_data.indicator_data_by_type(
-            RVData,
-            reference="keck",
-        )
-        extensions = (MultiSurveyOffset(indicator, instrument_names, "km/s"),)
-        # Merge extension linear params (harps offset) into the model's linear_priors.
-        # For from_model, we handle routing manually since _build_model is not called.
-        model = RVModel(extensions=extensions)
-        sampler = RejectionSampler(prior, model)
-        samples = sampler.run(stacked, n_prior_samples=500_000, key=jax.random.key(10))
-        return samples, true
 
     def test_enough_accepted_samples(self, multi_survey_samples):
         samples, _ = multi_survey_samples
@@ -225,6 +227,28 @@ class TestMultiSurveyRVRecovery:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(scope="class")
+def low_snr_samples():
+    data, true = simulate_rv_sb1_data(
+        seed=7,
+        n_obs=15,
+        period=Q(100.0, "day"),
+        eccentricity=0.2,
+        rv_semiamp=Q(2.0, "km/s"),
+        v_sys=Q(0.0, "km/s"),
+        rv_err=Q(5.0, "km/s"),
+    )
+    prior = hm.StandardRV().default_prior(
+        period_min=Q(20.0, "day"),
+        period_max=Q(500.0, "day"),
+        sigma_K0=Q(30.0, "km/s"),
+        sigma_v0=Q(30.0, "km/s"),
+    )
+    sampler = RejectionSampler(prior, RVModel())
+    samples = sampler.run(data, n_prior_samples=200_000, key=jax.random.key(7))
+    return samples, true
+
+
 class TestLowSNRBroadPosterior:
     """Low-SNR RV with very few epochs: posterior is broad and likely multi-modal.
 
@@ -238,27 +262,6 @@ class TestLowSNRBroadPosterior:
       [min, max] of accepted samples.  This is satisfied if the true period is
       within the prior and samples span the prior reasonably.
     """
-
-    @pytest.fixture(scope="class")
-    def low_snr_samples(self):
-        data, true = simulate_rv_sb1_data(
-            seed=7,
-            n_obs=15,
-            period=Q(100.0, "day"),
-            eccentricity=0.2,
-            rv_semiamp=Q(2.0, "km/s"),
-            v_sys=Q(0.0, "km/s"),
-            rv_err=Q(5.0, "km/s"),
-        )
-        prior = hm.StandardRV().default_prior(
-            period_min=Q(20.0, "day"),
-            period_max=Q(500.0, "day"),
-            sigma_K0=Q(30.0, "km/s"),
-            sigma_v0=Q(30.0, "km/s"),
-        )
-        sampler = RejectionSampler(prior, RVModel())
-        samples = sampler.run(data, n_prior_samples=200_000, key=jax.random.key(7))
-        return samples, true
 
     def test_enough_accepted_samples(self, low_snr_samples):
         """Low-SNR data should still yield accepted samples from the broad prior."""
@@ -308,6 +311,28 @@ class TestLowSNRBroadPosterior:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(scope="class")
+def astro_model_and_truth():
+    data, true = simulate_gaia_epoch_astrometry(
+        seed=42,
+        n_obs=50,
+        period=Q(300.0, "day"),
+        eccentricity=0.3,
+        semi_major_axis=Q(5.0, "mas"),
+        al_error=Q(0.2, "mas"),
+    )
+    lp = {
+        "ra0": dist.Normal(0.0, 1000.0),
+        "dec0": dist.Normal(0.0, 1000.0),
+        "pmra": dist.Normal(0.0, 1000.0),
+        "pmdec": dist.Normal(0.0, 1000.0),
+        "parallax": dist.Normal(0.0, 1000.0),
+        "semi_major_axis": dist.Normal(0.0, 1000.0),
+    }
+    model = GaiaAstrometryModel()
+    return model, data, lp, true
+
+
 class TestAstrometryLikelihoodSanity:
     """Verify that the astrometry likelihood is near its maximum at true params.
 
@@ -317,27 +342,6 @@ class TestAstrometryLikelihoodSanity:
     substantially higher than the median likelihood under the prior -- i.e., the
     likelihood function is correctly implemented and truly peaks near the truth.
     """
-
-    @pytest.fixture(scope="class")
-    def astro_model_and_truth(self):
-        data, true = simulate_gaia_epoch_astrometry(
-            seed=42,
-            n_obs=50,
-            period=Q(300.0, "day"),
-            eccentricity=0.3,
-            semi_major_axis=Q(5.0, "mas"),
-            al_error=Q(0.2, "mas"),
-        )
-        lp = {
-            "ra0": dist.Normal(0.0, 1000.0),
-            "dec0": dist.Normal(0.0, 1000.0),
-            "pmra": dist.Normal(0.0, 1000.0),
-            "pmdec": dist.Normal(0.0, 1000.0),
-            "parallax": dist.Normal(0.0, 1000.0),
-            "semi_major_axis": dist.Normal(0.0, 1000.0),
-        }
-        model = GaiaAstrometryModel()
-        return model, data, lp, true
 
     def test_true_params_log_prob_finite(self, astro_model_and_truth):
         model, data, lp, true = astro_model_and_truth

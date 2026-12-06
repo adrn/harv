@@ -387,8 +387,8 @@ def test_signed_priors_recover_the_injected_semiamplitudes(data):
     )
     k_1 = float(np.median(np.asarray(samples["primary.rv_semiamp"].value)))
     k_2 = float(np.median(np.asarray(samples["secondary.rv_semiamp"].value)))
-    assert k_1 == pytest.approx(TRUE["K_primary"].value, rel=0.15)
-    assert k_2 == pytest.approx(-TRUE["K_secondary"].value, rel=0.15)
+    assert k_1 == pytest.approx(float(TRUE["K_primary"].value), rel=0.15)
+    assert k_2 == pytest.approx(-float(TRUE["K_secondary"].value), rel=0.15)
 
 
 def test_signed_priors_work_on_the_non_marginalized_mcmc_path(data):
@@ -418,5 +418,9 @@ def test_signed_priors_work_on_the_non_marginalized_mcmc_path(data):
     k_2 = np.asarray(posterior["secondary.rv_semiamp"].value)
     assert np.all(k_1 > 0.0)
     assert np.all(k_2 < 0.0)
-    assert float(np.median(k_1)) == pytest.approx(TRUE["K_primary"].value, rel=0.15)
-    assert float(np.median(k_2)) == pytest.approx(-TRUE["K_secondary"].value, rel=0.15)
+    assert float(np.median(k_1)) == pytest.approx(
+        float(TRUE["K_primary"].value), rel=0.15
+    )
+    assert float(np.median(k_2)) == pytest.approx(
+        -float(TRUE["K_secondary"].value), rel=0.15
+    )
