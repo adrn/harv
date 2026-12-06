@@ -70,6 +70,17 @@ reasonable place to start. In our measurements (see {doc}`benchmarks`) it barely
 on GPU, since the device is already saturated at much smaller batches, and is worth a
 factor of roughly 1.5 to 2 on a single CPU core.
 
+`max_samples_in_memory`
+: By default `run` holds the whole prior library at once, about 100 bytes per prior
+draw at peak for a radial velocity model (`benchmarks/results/memory/`), so
+10<sup>9</sup> draws do not fit on a 48 GB GPU. Setting
+`max_samples_in_memory` on the `RejectionSampler` makes `run` draw and evaluate the
+library in chunks of that size, keeping only running sums and the rows it may return
+between chunks. The evidence statistics, `top_k` rows, and accepted samples are exact
+for the library drawn, but a chunked library is a different random draw from an
+unchunked one with the same key. It must be a multiple of `batch_size`. An HDF5 cache
+passed to `run_with_samples` is always streamed this way.
+
 Prior library backend
 : Use an in-memory `Samples` library when it fits in RAM. `make_prior_cache` writes a
 library larger than RAM to an HDF5 file and `run_with_samples` streams it back in

@@ -246,6 +246,26 @@ round) and, for the solver, `extra_info.ns_per_element`. Results go in the
 sees them; it also skips any record that is not a grid cell, so running
 `pytest benchmarks/` whole is safe.
 
+## Rejection memory (`test_rejection_memory.py`)
+
+This one tracks peak memory rather than time: one `RejectionSampler.run` over 10<sup>6</sup>
+and 10<sup>7</sup> prior draws, and over 10<sup>7</sup> with `max_samples_in_memory=10**6`,
+for both `top_k` and rejection. Each run is a fresh subprocess that reports its own
+peak RSS, so the cells do not share a high-water mark. It takes a few minutes on CPU:
+
+```bash
+HARV_NO_TYPECHECK=1 JAX_PLATFORMS=cpu uv run --group bench --group dev pytest \
+    benchmarks/test_rejection_memory.py --bench \
+    --benchmark-json=benchmarks/results/memory/<label>-cpu.json
+```
+
+Read `extra_info.peak_rss_mb`. The chunked 10<sup>7</sup> cell should sit near the
+10<sup>6</sup> cell, not the unchunked 10<sup>7</sup> one. The committed result,
+`benchmarks/results/memory/m4max-cpu.json`, is from an Apple M4 Max with jax 0.11.2.
+Peak RSS does not depend on how busy the machine is, so a shared machine is fine for
+this one. On a GPU, host RSS does not
+measure the library, so read `extra_info.device_peak_bytes` instead.
+
 ## Adding a parameterization or an axis
 
 Both live in `benchmarks/grid.py`:
