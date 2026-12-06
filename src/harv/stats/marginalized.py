@@ -612,7 +612,9 @@ def _sample_truncated_gaussian(
 # sums is far slower than a matmul, so each JVP rule recomputes its primal and
 # tangent with matmuls, and JAX transposes those into matmuls for reverse mode.
 # ``custom_jvp`` rather than ``custom_vjp`` because the NUTS mass matrix takes
-# ``jax.hessian``, forward over reverse.
+# ``jax.hessian``, forward over reverse. The matmul primal means
+# ``value_and_grad(log_prob)`` differs from plain ``log_prob`` by a few ULP, on
+# purpose: the pair-sum primal inside the rule measured 1.94x slower grad at k = 5.
 
 
 @jax.custom_jvp
@@ -749,6 +751,12 @@ class DiagonalMarginalizedLinear(eqx.Module):
         n, k = X.shape
         if jnp.shape(noise_var) != (n,):
             msg = f"noise_var must have shape ({n},); got {jnp.shape(noise_var)}."
+            raise ValueError(msg)
+        if not jnp.shape(prior_loc)[-1:] == jnp.shape(prior_scale)[-1:] == (k,):
+            msg = (
+                f"prior_loc and prior_scale must end in ({k},); got "
+                f"{jnp.shape(prior_loc)} and {jnp.shape(prior_scale)}."
+            )
             raise ValueError(msg)
         gram = _gram(X, 1.0 / noise_var)
         precision = gram + (1.0 / prior_scale**2)[..., None] * jnp.eye(

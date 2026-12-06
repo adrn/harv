@@ -811,7 +811,10 @@ class JointModel(eqx.Module):
         list[tuple[str, str | None]],
         dict[str, dict[str, Any]],
     ]:
-        """Build one ``MarginalizedLinear`` spanning all components.
+        """Build one marginalized likelihood spanning all components.
+
+        The likelihood is whatever ``build_marginalized`` returns for the joint
+        design matrix, prior and noise.
 
         Shared linear columns (from ``shared_linear_params``) appear once in
         the joint design matrix spanning all rows.  Per-component unique
@@ -1036,7 +1039,7 @@ class JointModel(eqx.Module):
         """Compute the joint log-likelihood.
 
         When ``shared_linear_params`` contains names that are being analytically
-        marginalized, a single joint ``MarginalizedLinear`` is built spanning all
+        marginalized, a single joint marginalized likelihood is built spanning all
         components (the *joint path*).  Otherwise the per-component log-likelihoods are
         summed as before.
 
@@ -1079,7 +1082,7 @@ class JointModel(eqx.Module):
         )
 
         if any_shared_marg:
-            # Joint path: a single MarginalizedLinear spanning all components,
+            # Joint path: a single marginalized likelihood spanning all components,
             # with shared linear columns merged.  Required when at least one
             # ``shared_linear_params`` entry is being analytically marginalized
             # so its prior is integrated *once* (not once per component).
@@ -1418,7 +1421,7 @@ class JointModel(eqx.Module):
 
             # 5. Compute the marginalized log-likelihood.
             if any_shared_marg:
-                # Joint path: a single MarginalizedLinear spanning all
+                # Joint path: a single marginalized likelihood spanning all
                 # components — required so each shared linear prior is
                 # integrated once, not once per component.
                 marg_dist, y_joint, global_cols, _ = (

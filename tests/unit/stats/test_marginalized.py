@@ -797,8 +797,9 @@ def _vendored(X, mu, s, m, v):
 
 # ``mu_scale = 100`` is the cancellation case: ``X mu`` sits ~1e3 noise sigma
 # from zero, so ``yy - 2 mu.b0 + mu.G.mu`` cancels ~1e8 down to O(n). The
-# expanded form is off by ~4e-8 nats there (measured), against ~1e-11 for the
-# vendored residual form; the residual form costs peak memory under vmap.
+# expanded form's round-off is ~eps * mu.G.mu, growing as n (|mu| / sigma)^2
+# (a few 1e-8 nats here), against ~1e-11 for the vendored residual form, which
+# costs peak memory under vmap.
 @pytest.mark.parametrize(("mu_scale", "ln_tol"), [(1.0, LN_PROB_TOL), (100.0, 1e-6)])
 @pytest.mark.parametrize("k", [2, 5, 9])
 def test_diagonal_matches_dense_gaussian(k: int, mu_scale: float, ln_tol: float):
@@ -852,8 +853,11 @@ def test_diagonal_mixture_axis_matches_per_component():
 
 
 def test_diagonal_rejects_mismatched_shapes():
-    """A wrong-length ``value`` or ``noise_var`` must not broadcast silently."""
+    """A wrong-length ``value``, ``noise_var`` or prior must not broadcast silently."""
     mu, s = jnp.zeros(3), jnp.ones(3)
+    for bad_s in (jnp.ones(1), jnp.asarray(1.0)):
+        with pytest.raises(ValueError, match="prior_loc and prior_scale"):
+            DiagonalMarginalizedLinear(jnp.ones((4, 3)), mu, bad_s, 0.0, jnp.ones(4))
     with pytest.raises(ValueError, match=r"Use jax\.vmap"):
         DiagonalMarginalizedLinear(jnp.ones((2, 4, 3)), mu, s, 0.0, jnp.ones(4))
     with pytest.raises(ValueError, match="noise_var"):

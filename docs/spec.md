@@ -3458,15 +3458,18 @@ the producer of `X`. (The residual form `y - m - X mu` mixes all `k` columns per
 element, and XLA then stops fusing.) Only the primal is built this way: `G` and
 `(b0, yy)` each carry a `jax.custom_jvp` whose rule is written with matmuls, so
 gradients and `jax.hessian` (the NUTS mass matrix) cost what the vendored class's
-do. It agrees with the vendored class to round-off, and to ~4e-8 nats when `X mu`
-is ~1e3 noise sigma from zero.
+do. With a zero prior mean (the default) it agrees with the vendored class to
+round-off. A nonzero mean adds round-off of about `eps * mu^T G mu`, which grows as
+`n (|mu| / sigma)^2`: a `v_sys` prior mean of 3e4 m/s with 0.5 m/s errors and
+`n = 100` gives ~1e-4 nats, still far below what a sampler resolves.
 
 `prior_loc` / `prior_scale` may be `(k,)` or `(C, k)`: a leading mixture axis
 shares `G` and `b0` across components, and `log_prob` then returns `(C,)`. Like the
 vendored class it exposes `conditional_precision_matrix` and its lower Cholesky
 factor `conditional_inv_tril`, which is all `GeneralizedMarginalizedLinear` reads
 from its inner integral. Batch the design matrix with `jax.vmap`; a batched one
-raises `ValueError`, as does a `noise_var` or `value` whose length is not `n`.
+raises `ValueError`, as does a `noise_var` or `value` whose length is not `n`, or a
+prior whose trailing axis is not `k`.
 
 ### Support-constrained and mixture linear priors (`harv.stats.marginalized`)
 
