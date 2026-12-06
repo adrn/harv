@@ -2679,9 +2679,11 @@ site is a narrow streak along the radius in that plane, diagonal unless the angl
 multiple of `π/2`, and a diagonal mass matrix cannot adapt to it. When the kernel is
 `HMC` or `NUTS` (or a subclass) and `kernel_kwargs` holds no `dense_mass`, `run`
 therefore passes `dense_mass=[(site,), ...]`: one dense block per periodic site, every
-other site diagonal. The sites come from the same seeded trace of the numpyro model
-that selects the init sites (below), so joint and component-qualified names are those
-numpyro uses. A `dense_mass` the caller passes is used unchanged.
+other site diagonal. A `PeriodicUniform(lows, highs).to_event(n)` site, whose support
+wraps the interval in `independent`, is one periodic site and gets one block. The sites
+come from the same seeded trace of the numpyro model that selects the init sites
+(below), so joint and component-qualified names are those numpyro uses. A `dense_mass`
+the caller passes is used unchanged.
 
 Under the sign-free default amplitude priors (§Why the default amplitude priors are
 sign-free), rejection output holds each orbit together with its `K → −K` twin. NUTS

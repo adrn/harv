@@ -86,12 +86,19 @@ def _latent_shapes(sites: dict[str, dict[str, Any]]) -> dict[str, tuple[int, ...
 
 
 def _periodic_sites(sites: dict[str, dict[str, Any]]) -> list[str]:
-    """Names of the latent *sites* whose support is a ``PeriodicUniform`` interval."""
-    return [
-        name
-        for name, site in sites.items()
-        if isinstance(site["fn"].support, _PeriodicConstraint)
-    ]
+    """Names of the latent *sites* whose support is a ``PeriodicUniform`` interval.
+
+    A ``PeriodicUniform(...).to_event(n)`` site counts too: its support wraps the
+    interval in ``independent``.
+    """
+    names = []
+    for name, site in sites.items():
+        support = site["fn"].support
+        while isinstance(support, constraints.independent):
+            support = support.base_constraint
+        if isinstance(support, _PeriodicConstraint):
+            names.append(name)
+    return names
 
 
 def _site_inits(

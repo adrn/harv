@@ -72,6 +72,14 @@ def test_unconstrain_site_adds_a_trailing_axis(x):
     np.testing.assert_allclose(jnp.cos(biject_to(support)(u)), jnp.cos(x), atol=1e-12)
 
 
+def test_unconstrain_site_handles_a_to_event_site():
+    support = PeriodicUniform(jnp.zeros(2), jnp.full(2, TWO_PI)).to_event(1).support
+    x = jnp.array([[0.1, 6.2], [3.0, 0.0]])  # two chains, two angles each
+    u = _unconstrain_site("v", x, support)
+    assert u.shape == (2, 2, 2)
+    np.testing.assert_allclose(jnp.cos(biject_to(support)(u)), jnp.cos(x), atol=1e-12)
+
+
 def test_unconstrain_site_rejects_values_outside_the_interval():
     support = PeriodicUniform(0.0, TWO_PI).support
     with pytest.raises(ValueError, match="outside its prior support"):
@@ -95,8 +103,10 @@ def test_periodic_sites_are_the_latent_periodic_ones():
         numpyro.sample("w", PeriodicUniform(0.0, TWO_PI))
         numpyro.sample("x", dist.Uniform(0.0, TWO_PI))
         numpyro.sample("obs", PeriodicUniform(0.0, 1.0), obs=0.3)
+        # Two angles in one site: the support is independent(periodic, 1).
+        numpyro.sample("v", PeriodicUniform(jnp.zeros(2), jnp.ones(2)).to_event(1))
 
-    assert _periodic_sites(_latent_sites(model)) == ["w"]
+    assert _periodic_sites(_latent_sites(model)) == ["w", "v"]
 
 
 class _KernelBuiltError(Exception):
