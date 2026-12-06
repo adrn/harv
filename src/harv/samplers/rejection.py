@@ -674,7 +674,7 @@ class RejectionSampler(AbstractSampler):
             return_evidence_stats=return_evidence_stats,
         )
 
-    def _finalize_posterior(
+    def _finalize_posterior(  # noqa: C901
         self,
         *,
         data: Any,
