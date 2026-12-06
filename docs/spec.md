@@ -2244,8 +2244,9 @@ harv splits its warnings into two classes:
   **silent by default** and are emitted only when `verbose=True`. Two exist: a
   non-Gaussian linear prior that cannot be analytically marginalized and is
   therefore sampled explicitly (`samplers/_prior_resolution.py`, also reachable
-  via `HarvPrior.sample(..., verbose=True)`), and per-sample BFGS non-convergence
-  in `NumpyroSampler.optimize` (`samplers/numpyro.py`).
+  via `HarvPrior.sample(..., verbose=True)`), and BFGS non-convergence, per sample
+  in `NumpyroSampler.optimize` and on the potential energy in
+  `NumpyroSampler.inverse_mass_matrix` (`samplers/numpyro.py`).
 - **Ignored-argument** warnings report that harv could not honour something the
   user asked for (`plot_rv(show_signal_components=True)` with no RV data,
   `n_samples` not divisible by `num_chains`, ...). These always fire; `verbose`
@@ -2793,46 +2794,68 @@ point to the mode peak.
 Only the marginalized path is supported (matches `run(marginalized=True)`).
 `extra_model` is not supported.
 
-### `NumpyroSampler.inverse_mass_matrix(sample, data) -> dict[tuple[str, ...], Array]`
+### `NumpyroSampler.inverse_mass_matrix(sample, data, *, max_passes=10, tol=1e-4) -> dict[tuple[str, ...], Array]`
 
-Returns a dense inverse mass matrix for NUTS from the posterior's curvature at one
-sample. It is meant for the case `optimize` was built for: rejection sampling returns
+Returns a dense inverse mass matrix for NUTS from the posterior's curvature at its
+mode. It is meant for the case `optimize` was built for: rejection sampling returns
 one sample, or a few inside one mode, and the mode is narrow or strongly correlated, so
 warmup started from numpyro's identity mass matrix spends its steps learning the
 mode's scales. Nothing uses it by default; `run` takes it through `kernel_kwargs`:
 
 ```python
-best = mcmc_sampler.optimize(rej_samples, data, key=key).map_sample()
+key_opt, key_run = jax.random.split(key)
+best = mcmc_sampler.optimize(rej_samples, data, key=key_opt).map_sample()
 inv_mass = mcmc_sampler.inverse_mass_matrix(best, data)
 mcmc_samples = mcmc_sampler.run(
     data,
     init_samples=best,
-    key=key,
+    key=key_run,
     kernel_kwargs={"dense_mass": True, "inverse_mass_matrix": inv_mass},
 )
 ```
 
-The matrix is the inverse Hessian of numpyro's `potential_energy` at the sample's
-unconstrained values: the negative log joint in unconstrained coordinates, log-Jacobian
-included, which is the density NUTS samples. It is laid out as numpyro lays out a dense
-mass matrix: sites sorted by name, each raveled in turn, so a joint site such as
-`"sqrte_cosw,sqrte_sinw"` fills two rows, and a site whose unconstrained shape differs
-from its constrained one fills as many rows as it has unconstrained coordinates. The
-returned dict has a single key, the tuple of all sorted site names, which is how
-numpyro keys a dense block. It needs `dense_mass=True`; with the default diagonal mass
-matrix numpyro keeps only its diagonal.
+Starting from *sample*'s unconstrained values, BFGS minimizes numpyro's
+`potential_energy`: the negative log joint in unconstrained coordinates, log-Jacobian
+included, which is the density NUTS samples. It uses the restart loop of `optimize`,
+with the same `max_passes` and `tol`. The matrix is the inverse Hessian at that
+minimum, i.e. the Laplace approximation to NUTS's target. `optimize` cannot supply this
+point: it maximizes the posterior without the log-Jacobian, and a site whose best value
+lies on the edge of its support (a `HalfNormal` jitter that the errors already explain,
+or `e → 0` for a near-circular orbit) ends deep in the exp or logit tail of its
+unconstrained coordinate. The curvature there is near zero, and its inverse would give
+that coordinate a variance of order `1e4` or more where the posterior's is of order 1.
+`optimize`'s output is therefore a good starting point, not a requirement. A run that
+does not converge within `max_passes` restarts gets a `UserWarning`, only when
+`verbose=True`, as in `optimize`.
 
-The Hessian is symmetrized and eigendecomposed. If it is not finite, or its smallest
-eigenvalue is not above `d · eps · max|λ|` (`d` the dimension, `eps` the float
-epsilon), a `ValueError` says the sample is not at a mode and names the remedy, calling
-`optimize` first. Eigenvalues are never clipped. `optimize` maximizes the posterior
-without the log-Jacobian, so its point is near, not at, the potential's minimum; the
-curvature there is what the matrix uses.
+The matrix is laid out as numpyro lays out a dense mass matrix: sites sorted by name,
+each raveled in turn, so a joint site such as `"sqrte_cosw,sqrte_sinw"` fills two rows,
+and a site whose unconstrained shape differs from its constrained one fills as many
+rows as it has unconstrained coordinates. The returned dict has a single key, the tuple
+of all sorted site names, which is how numpyro keys a dense block. The matrix is
+returned exactly symmetric.
 
-*sample* must hold exactly one sample with a value for every sampled site, or a
-`ValueError` is raised. A missing site is not drawn, as `optimize` would draw it,
-because the curvature at a random value says nothing about the mode. Only the
-marginalized model is supported, as for `optimize`.
+The sites are those of `run(marginalized=True)` without `extra_model`, so the matrix
+fits only that configuration, and only with `dense_mass=True`. With
+`marginalized=False`, with `extra_model`, or with a `dense_mass` that splits the sites
+into other blocks, numpyro fails with an `AssertionError` about conflicting site names.
+With the default diagonal mass matrix numpyro keeps only the matrix's diagonal.
+
+Three checks raise a `ValueError`, and eigenvalues are never clipped:
+
+- *sample* is not exactly one unbatched sample (`n_samples == 1` and
+  `batch_shape == ()`), or it lacks a sampled site. A missing site is not drawn, as
+  `optimize` would draw it, because the curvature at a random value says nothing about
+  the mode.
+- The Hessian is not finite: the model returns NaN or inf at the point (e.g. a NaN in
+  the sample, or an eccentricity at 1). The error says the curvature could not be
+  evaluated; refining the sample does not help.
+- The symmetrized Hessian is not positive definite: its smallest eigenvalue is not
+  above `d · eps · max|λ|` (`d` the dimension, `eps` the float epsilon). BFGS stopped
+  at a saddle or on a direction the posterior is flat along, and the error suggests
+  starting nearer the mode, e.g. from `optimize`.
+
+Only the marginalized model is supported, as for `optimize`.
 
 With numpyro's default `adapt_mass_matrix=True` the matrix is only warmup's starting
 value. It sets the initial step size and the metric of the initial fast window (the

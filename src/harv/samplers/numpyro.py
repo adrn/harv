@@ -558,7 +558,8 @@ class NumpyroSampler(AbstractSampler):
         Optional subset of linear parameters to analytically marginalize.
     verbose
         Emit harv's advisory warnings (a non-Gaussian linear prior that cannot be
-        marginalized; BFGS non-convergence in :meth:`optimize`). Default ``False``.
+        marginalized; BFGS non-convergence in :meth:`optimize` and
+        :meth:`inverse_mass_matrix`). Default ``False``.
 
     Examples
     --------
@@ -925,44 +926,65 @@ class NumpyroSampler(AbstractSampler):
         )
 
     def inverse_mass_matrix(
-        self, sample: "Samples", data: InputData
+        self,
+        sample: "Samples",
+        data: InputData,
+        *,
+        max_passes: int = 10,
+        tol: float = 1e-4,
     ) -> dict[tuple[str, ...], jax.Array]:
-        """A dense inverse mass matrix for NUTS from the curvature at one sample.
+        """A dense inverse mass matrix for NUTS from the curvature at the mode.
 
-        Returns the inverse Hessian of numpyro's ``potential_energy`` (the negative
-        log joint in unconstrained coordinates, log-Jacobian included, i.e. what
-        NUTS samples) at *sample*, keyed and laid out as numpyro expects a dense
-        block: one key, the tuple of all sampled sites sorted by name, and rows in
-        that order with each site raveled. Pass it to :meth:`run` as
-        ``kernel_kwargs={"dense_mass": True, "inverse_mass_matrix": m}``. With
+        Starting from *sample*, BFGS minimizes numpyro's ``potential_energy`` (the
+        negative log joint in unconstrained coordinates, log-Jacobian included,
+        i.e. what NUTS samples), and the matrix is the inverse Hessian there: the
+        Laplace approximation to NUTS's target. It is keyed and laid out as numpyro
+        expects a dense block: one key, the tuple of all sampled sites sorted by
+        name, and rows in that order with each site raveled. Pass it to :meth:`run`
+        as ``kernel_kwargs={"dense_mass": True, "inverse_mass_matrix": m}``. With
         numpyro's default ``adapt_mass_matrix=True`` it is only warmup's starting
         value, replaced at the end of the first slow adaptation window; add
         ``"adapt_mass_matrix": False`` to keep it for the whole run.
 
+        :meth:`optimize` maximizes the posterior without the log-Jacobian, so its
+        point is not this mode, and a site whose best value is on the edge of its
+        support (e.g. a jitter the errors already explain) sits deep in the
+        unconstrained tail there. Its output is a good start, not a requirement.
+
         Parameters
         ----------
         sample
-            Exactly one sample with a value for every sampled site, at a posterior
-            mode, e.g. ``optimize(...).map_sample()``.
+            Exactly one unbatched sample with a value for every sampled site, near
+            the mode, e.g. ``optimize(...).map_sample()``.
         data
             Observed data (same shape/type as :meth:`run`).
+        max_passes
+            Maximum number of BFGS restarts, as in :meth:`optimize`. Default 10.
+        tol
+            Loss-change tolerance for the BFGS restarts, as in :meth:`optimize`.
+            Default ``1e-4``.
 
         Returns
         -------
             ``{tuple(sorted(sites)): inv}``, with ``inv`` of shape ``(d, d)`` for
-            ``d`` unconstrained coordinates.
+            ``d`` unconstrained coordinates, symmetric.
 
         Raises
         ------
         ValueError
-            If *sample* does not hold exactly one sample, lacks a sampled site, or
-            the Hessian is not positive definite there (not at a mode: call
-            :meth:`optimize` first). Eigenvalues are never clipped.
+            If *sample* is not exactly one unbatched sample or lacks a sampled
+            site; if the Hessian is not finite (the model returned NaN or inf
+            there); or if it is not positive definite, i.e. BFGS stopped at a
+            saddle or on a flat direction. Eigenvalues are never clipped.
 
         Notes
         -----
-        Only the marginalized path is supported (matches ``run(marginalized=True)``).
-        See ``docs/spec.md``, §``NumpyroSampler.inverse_mass_matrix``.
+        The matrix fits :meth:`run` with ``marginalized=True`` (the default) and no
+        ``extra_model`` only, and needs ``dense_mass=True``. Other models have other
+        sites, and numpyro then fails with an ``AssertionError`` about conflicting
+        site names. When ``verbose=True``, emits a :class:`UserWarning` if BFGS does
+        not converge within ``max_passes`` restarts. See ``docs/spec.md``,
+        §``NumpyroSampler.inverse_mass_matrix``.
 
         Examples
         --------
@@ -997,7 +1019,8 @@ class NumpyroSampler(AbstractSampler):
         ...     model_type="RVModel",
         ...     metadata={"time_ref": 0.0},
         ... )
-        >>> best = sampler.optimize(warm, data, key=jax.random.key(0)).map_sample()
+        >>> key_opt, key_run = jax.random.split(jax.random.key(0))
+        >>> best = sampler.optimize(warm, data, key=key_opt).map_sample()
         >>> m = sampler.inverse_mass_matrix(best, data)
         >>> list(m)
         [('arg_peri', 'eccentricity', 'period', 'phase_peri')]
@@ -1006,16 +1029,17 @@ class NumpyroSampler(AbstractSampler):
         >>> mcmc = sampler.run(  # doctest: +SKIP
         ...     data,
         ...     init_samples=best,
-        ...     key=jax.random.key(1),
+        ...     key=key_run,
         ...     kernel_kwargs={"dense_mass": True, "inverse_mass_matrix": m},
         ... )
         """
         _validate_data(data, self.model)
 
-        if sample.n_samples != 1:
+        if sample.n_samples != 1 or sample.batch_shape != ():
             msg = (
-                f"inverse_mass_matrix needs exactly one sample, got "
-                f"{sample.n_samples}; pass e.g. optimize(...).map_sample()."
+                "inverse_mass_matrix needs exactly one unbatched sample, got "
+                f"n_samples={sample.n_samples}, batch_shape={sample.batch_shape}; "
+                "pass e.g. optimize(...).map_sample()."
             )
             raise ValueError(msg)
 
@@ -1031,21 +1055,46 @@ class NumpyroSampler(AbstractSampler):
         # numpyro's dense-mass layout for the block tuple(sorted(sites)).
         u0, _, unravel = _ravel_inits(init, shapes, 1)
 
+        @jax.jit
         def potential(u: jax.Array) -> jax.Array:
             return potential_energy(numpyro_model, (), {}, unravel(u))
 
-        hess = jax.jit(jax.hessian(potential))(u0[0])
+        # The Laplace approximation is taken at the mode of what NUTS samples.
+        # optimize's point (no log-Jacobian) can sit deep in an exp/logit tail,
+        # where the curvature along that coordinate is near zero.
+        u_mode, last_change = jax.jit(
+            lambda u: _bfgs_restarts(potential, u, max_passes, tol)
+        )(u0[0])
+        if self.verbose and not last_change < tol:
+            warnings.warn(
+                f"BFGS did not converge on the potential energy after {max_passes} "
+                f"restarts (last loss change={float(last_change):.3e}, "
+                f"tol={tol:.1e}). The matrix may not be at the mode.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+        hess = jax.jit(jax.hessian(potential))(u_mode)
+        if not jnp.isfinite(hess).all():
+            msg = (
+                "The curvature of the potential energy could not be evaluated: its "
+                "Hessian is not finite, because the model returns NaN or inf there "
+                "(e.g. a NaN in the sample, or an eccentricity at 1)."
+            )
+            raise ValueError(msg)
         evals, evecs = jnp.linalg.eigh((hess + hess.T) / 2)
         floor = len(evals) * jnp.finfo(evals.dtype).eps * jnp.abs(evals).max()
-        if not (jnp.isfinite(hess).all() and evals[0] > floor):
+        if not evals[0] > floor:
             msg = (
-                "The Hessian of the potential energy at the sample is not positive "
-                f"definite (smallest eigenvalue {float(evals[0]):.3g}), so the sample "
-                "is not at a posterior mode. Refine it first, e.g. "
+                "The Hessian of the potential energy where BFGS stopped is not "
+                f"positive definite (smallest eigenvalue {float(evals[0]):.3g}): a "
+                "saddle point, or a direction the posterior is flat along. Start "
+                "from a sample nearer the mode, e.g. "
                 "sampler.optimize(samples, data, key=key).map_sample()."
             )
             raise ValueError(msg)
-        return {tuple(sorted(shapes)): (evecs / evals) @ evecs.T}
+        inv = (evecs / evals) @ evecs.T
+        return {tuple(sorted(shapes)): (inv + inv.T) / 2}
 
     def _marginalized_inits(
         self, samples: "Samples", data: InputData
