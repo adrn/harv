@@ -2,6 +2,8 @@
 
 import jax
 import jax.numpy as jnp
+import numpyro
+import numpyro.distributions as dist
 import numpyro.infer
 import pytest
 from numpyro.infer import NUTS
@@ -95,3 +97,35 @@ def test_run_inits_only_the_model_sites(setup, monkeypatch):
         data, init_samples=init, key=jax.random.key(1), progress_bar=False, **TINY
     )
     assert seen["keys"] == ["arg_peri", "eccentricity", "period", "phase_peri"]
+
+
+def test_run_drops_inits_extra_model_fixes(setup, monkeypatch):
+    """A linear parameter extra_model fixes is a deterministic site, not a coordinate.
+
+    With marginalized=False every linear parameter has an init value, but the one
+    extra_model fixes is no sample site, so it must not reach numpyro.
+    """
+    sampler, data, init = setup
+    seen = {}
+    real_run = numpyro.infer.MCMC.run
+
+    def run_spy(self, rng_key, *args, init_params=None, **kw):  # noqa: ANN002, ANN003
+        seen["keys"] = sorted(init_params)
+        return real_run(self, rng_key, *args, init_params=init_params, **kw)
+
+    def extra_model(pars: dict) -> dict:
+        return {"rv_semiamp": numpyro.sample("K_scale", dist.HalfNormal(10.0))}
+
+    monkeypatch.setattr(numpyro.infer.MCMC, "run", run_spy)
+    sampler.run(
+        data,
+        init_samples=init,
+        key=jax.random.key(2),
+        marginalized=False,
+        extra_model=extra_model,
+        extra_init_params={"K_scale": jnp.asarray(5.0)},
+        progress_bar=False,
+        **TINY,
+    )
+    assert "rv_semiamp" not in seen["keys"]
+    assert {"K_scale", "v_sys"} <= set(seen["keys"])

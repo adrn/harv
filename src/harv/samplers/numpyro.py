@@ -46,6 +46,7 @@ from harv.models.component import (
 )
 from harv.models.joint import JointModel
 from harv.models.priors import HarvPrior
+from harv.samplers._prior_resolution import explicit_linear_names
 from harv.samplers.base import AbstractSampler, _validate_data
 from harv.samplers.rejection import (
     _CALLER_FRAME_SKIP,
@@ -55,6 +56,27 @@ from harv.samplers.rejection import (
 from harv.samplers.samples import Samples, _find_namespaced_keys
 
 __all__ = ("NumpyroSampler",)
+
+
+def _latent_site_names(numpyro_model: Callable[[], None]) -> set[str]:
+    """Names of *numpyro_model*'s unobserved sample sites, from one abstract trace.
+
+    Traced under ``jax.eval_shape``, so the model's likelihood is never computed.
+    """
+    names: set[str] = set()
+
+    def collect() -> None:
+        sites = numpyro.handlers.trace(
+            numpyro.handlers.seed(numpyro_model, jr.key(0))
+        ).get_trace()
+        names.update(
+            name
+            for name, site in sites.items()
+            if site["type"] == "sample" and not site["is_observed"]
+        )
+
+    jax.eval_shape(collect)
+    return names
 
 
 def _build_all_priors(
@@ -499,6 +521,12 @@ class NumpyroSampler(AbstractSampler):
             extra_model=extra_model,
             extra_init_params=extra_init_params,
         )
+        # numpyro keeps every init key as a coordinate. A key the model has no
+        # sample site for (a linear parameter extra_model fixes, or one that is
+        # marginalized) would be a flat dimension NUTS never U-turns on, so every
+        # tree would run to max depth.
+        latent = _latent_site_names(numpyro_model)
+        init_params = {k: v for k, v in init_params.items() if k in latent}
         init_params = _unconstrain_init_params(
             init_params,
             prior,
@@ -790,17 +818,12 @@ class NumpyroSampler(AbstractSampler):
         # numpyro model draws it from its own site rather than integrating it
         # out. On the full model that is all of them.
         if isinstance(effective_linear_prior, dict):
-            # None means no prior needs explicit sampling, so every linear
-            # parameter is marginalized. Read as "none marginalized", it handed
-            # numpyro init keys for sites the model lacks, which NUTS carried as
-            # flat dimensions that never U-turn (trees at max depth).
-            marginalized_name_set = (
-                set(effective_linear_prior)
-                if effective_marginalized_names is None
-                else set(effective_marginalized_names)
-            )
             explicit_linear_name_set = (
-                set(effective_linear_prior) - marginalized_name_set
+                set(
+                    explicit_linear_names(
+                        effective_linear_prior, effective_marginalized_names
+                    )
+                )
                 if marginalized
                 # The full model samples *every* linear parameter as its own
                 # site, so every one of them needs an init value.
