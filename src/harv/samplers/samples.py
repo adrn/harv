@@ -469,9 +469,12 @@ class Samples(eqx.Module):
         number of samples. For a batched ``Samples`` -- e.g. shape
         ``(N_stars, K_max)`` after :func:`pad_and_stack_samples` -- this is
         the trailing-axis length (samples per entity); the leading batch
-        dimensions are exposed via :attr:`batch_shape`.
+        dimensions are exposed via :attr:`batch_shape`. Read from the linear
+        columns when there are no nonlinear ones (a null model), and ``0`` when
+        there are neither.
         """
-        return int(next(iter(self.nonlinear.values())).shape[-1])
+        col = self._first_column()
+        return 0 if col is None else int(col.shape[-1])
 
     @property
     def batch_shape(self) -> tuple[int, ...]:
@@ -480,7 +483,12 @@ class Samples(eqx.Module):
         Empty tuple for a flat ``Samples``; ``(N_stars,)`` after
         :func:`pad_and_stack_samples`.
         """
-        return tuple(next(iter(self.nonlinear.values())).shape[:-1])
+        col = self._first_column()
+        return () if col is None else tuple(col.shape[:-1])
+
+    def _first_column(self) -> Q | None:
+        """The first parameter column, nonlinear before linear; ``None`` if none."""
+        return next(iter((*self.nonlinear.values(), *self.linear.values())), None)
 
     @property
     def meta(self) -> _MetadataView:

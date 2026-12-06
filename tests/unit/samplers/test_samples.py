@@ -75,6 +75,15 @@ class TestSamplesCreation:
         assert samples.n_samples == 2
         assert len(samples) == 2
 
+    def test_n_samples_without_nonlinear_columns(self):
+        """A null model has only linear columns; no columns at all means zero rows."""
+        samples = Samples(nonlinear={}, linear={"v_sys": Q(jnp.zeros((4, 3)), "km/s")})
+        assert samples.n_samples == 3
+        assert samples.batch_shape == (4,)
+        empty = Samples(nonlinear={}, linear={})
+        assert empty.n_samples == 0
+        assert empty.batch_shape == ()
+
 
 class TestSamplesAccess:
     """Tests for accessing parameters from Samples."""

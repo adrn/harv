@@ -92,9 +92,10 @@ class TestParams:
         ]
 
     def test_zero_terms_null_model(self):
-        assert [pi.name for pi in hm.FourierRV(n_terms=0).linear_params()] == ["v_sys"]
+        # No harmonics, so no period: the null model has no nonlinear parameter.
+        assert [pi.name for pi in hm.FourierRV(n_terms=0).params()] == ["v_sys"]
         gaia_null = hm.FourierGaiaAstrometry(n_terms=0)
-        assert [pi.name for pi in gaia_null.linear_params()] == [
+        assert [pi.name for pi in gaia_null.params()] == [
             "ra0",
             "dec0",
             "pmra",
@@ -173,6 +174,36 @@ class TestDesignMatrix:
         ).log_prob(y)
         assert jnp.allclose(lp, direct, atol=1e-8)
 
+    @pytest.mark.parametrize("kind", ["rv", "gaia"])
+    def test_null_model_reads_no_period(self, kind):
+        # n_terms=0 has no harmonic column, so the design matrix is the base
+        # columns alone and needs no period, under jit and vmap too.
+        if kind == "rv":
+            data, p, scales = _rv_data(), hm.FourierRV(n_terms=0), RV_SCALES
+            model = hm.RVModel(parameterization=p)
+        else:
+            data, p, scales = _gaia_data(), hm.FourierGaiaAstrometry(0), GAIA_SCALES
+            model = hm.GaiaAstrometryModel(parameterization=p)
+        lp = p.default_prior(**scales).linear_priors
+        X = model._base_design_matrix({}, data)
+        assert X.shape == (data.time.shape[0], len(p.linear_params()))
+        if kind == "rv":
+            assert np.array_equal(X, np.ones((data.time.shape[0], 1)))
+
+        lnl = model.log_prob({}, data, linear_priors=lp)
+        assert bool(jnp.isfinite(lnl))
+        # Extra keys are ignored: the periodogram passes the trial period.
+        with_period = model.log_prob(
+            {"period": Q(41.0, "day"), "eccentricity": 0.0}, data, linear_priors=lp
+        )
+        assert float(with_period) == float(lnl)
+        jitted = jax.jit(lambda d: model.log_prob({}, d, linear_priors=lp))(data)
+        batched = jax.vmap(lambda d: model.log_prob({}, d, linear_priors=lp))(
+            jax.tree.map(lambda x: jnp.stack([x, x]), data)
+        )
+        assert np.allclose(jitted, lnl, rtol=1e-10, atol=0)
+        assert np.allclose(batched, lnl, rtol=1e-10, atol=0)
+
     def test_profile_log_prob_equals_numpy_lstsq(self):
         # _log_prob_profile maximizes over the linear columns instead of
         # marginalizing them; the oracle is a whitened numpy least-squares fit
@@ -227,6 +258,31 @@ class TestDefaultPrior:
         # ...but not for the null model:
         prior = hm.FourierRV(n_terms=0).default_prior(**kwargs)
         assert set(prior.linear_priors) == {"v_sys"}
+
+    def test_null_prior_needs_no_period(self):
+        # n_terms=0 has no period, so the period arguments are optional; given,
+        # they are unused, so the trial prior's arguments build the null prior.
+        bare = hm.FourierRV(n_terms=0).default_prior(sigma_v0=Q(10.0, "km/s"))
+        assert bare.nonlinear_priors == {}
+        assert set(bare.linear_priors) == {"v_sys"}
+        same_args = hm.FourierRV(n_terms=0).default_prior(**RV_SCALES)
+        assert same_args.nonlinear_priors == {}
+        assert same_args.extension_priors == {}
+
+        gaia = {
+            k: v
+            for k, v in GAIA_SCALES.items()
+            if k not in ("period_min", "period_max", "sigma_amp")
+        }
+        gaia_null = hm.FourierGaiaAstrometry(n_terms=0).default_prior(**gaia)
+        assert gaia_null.nonlinear_priors == {}
+        assert set(gaia_null.linear_priors) == {
+            "ra0",
+            "dec0",
+            "pmra",
+            "pmdec",
+            "parallax",
+        }
 
     def test_per_amplitude_override(self):
         prior = hm.FourierRV(n_terms=1).default_prior(

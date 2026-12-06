@@ -5,7 +5,8 @@ the mean longitude ``M = 2*pi*(t - time_ref)/P``, and all coefficients are linea
 (so they can be marginalized). The only nonlinear parameter is ``period``: the
 periastron phase is absorbed into each ``(cos, sin)`` amplitude pair, and eccentricity
 distortion of the orbit shape is absorbed by the higher harmonics. No Kepler solve
-occurs here.
+occurs here. With ``n_terms = 0`` there are no harmonics and so no ``period`` either:
+that is the null (no-signal) model, see :func:`harv.models.null_model`.
 
 This parameterization drives the Kepler periodogram functionality (``harv.periodogram``)
 through the standard model/likelihood machinery (one ``model.log_prob`` per trial period
@@ -146,13 +147,32 @@ def _make_amp_prior(
     )
 
 
+def _period_priors(
+    n_terms: int, period_min: Any, period_max: Any, period: Any
+) -> dict[str, NonlinearPriorDist]:
+    """The ``period`` prior, or no nonlinear prior at all for the null model.
+
+    ``n_terms = 0`` has no harmonics and so no period. Its period arguments are
+    accepted and unused, as the amplitude scales are, so one set of arguments
+    builds both the trial prior and the null prior.
+    """
+    if n_terms == 0:
+        return {}
+    return {
+        "period": _make_period_prior(
+            period_min=period_min, period_max=period_max, period=period
+        )
+    }
+
+
 @final
 class FourierRV(AbstractParameterization):
     """Kepler-free RV parameterization: an ``n_terms`` Fourier series.
 
     Declares the following parameters:
 
-        - Nonlinear: ``period`` (the period of the fundamental).
+        - Nonlinear: ``period`` (the period of the fundamental), when
+          ``n_terms > 0``.
         - Linear: ``cos_amp_k``, ``sin_amp_k`` for ``k = 1..n_terms`` —
           harmonic amplitudes (the periastron phase is absorbed into each
           pair; eccentricity distortion is absorbed by ``k > 1`` terms) —
@@ -161,7 +181,7 @@ class FourierRV(AbstractParameterization):
     The design matrix has shape ``(n_obs, 2*n_terms + 1)`` with columns
     ``[cos(k M), sin(k M)]`` for ``k = 1..n_terms`` plus a constant column,
     where ``M = 2*pi*(t - time_ref)/P`` is the mean longitude. ``n_terms = 0`` is
-    the valid null (no-signal) model: just the constant column.
+    the valid null (no-signal) model: just the constant column, and no ``period``.
 
     Examples
     --------
@@ -169,8 +189,8 @@ class FourierRV(AbstractParameterization):
     >>> p = FourierRV(n_terms=2)
     >>> [pp.name for pp in p.params()]
     ['period', 'cos_amp_1', 'sin_amp_1', 'cos_amp_2', 'sin_amp_2', 'v_sys']
-    >>> len(FourierRV(n_terms=0).linear_params())
-    1
+    >>> [pp.name for pp in FourierRV(n_terms=0).params()]
+    ['v_sys']
     """
 
     n_terms: int = eqx.field(static=True, default=2)
@@ -185,11 +205,8 @@ class FourierRV(AbstractParameterization):
         for k in range(1, self.n_terms + 1):
             amps.append(ParamInfo(f"cos_amp_{k}", "speed", linear=True))
             amps.append(ParamInfo(f"sin_amp_{k}", "speed", linear=True))
-        return (
-            ParamInfo("period", "time"),
-            *amps,
-            ParamInfo("v_sys", "speed", linear=True),
-        )
+        period = (ParamInfo("period", "time"),) if self.n_terms else ()
+        return (*period, *amps, ParamInfo("v_sys", "speed", linear=True))
 
     def strip_nonlinear_for_design(
         self, nonlinear_values: dict[str, Any]
@@ -247,6 +264,7 @@ class FourierRV(AbstractParameterization):
         ----------
         period_min, period_max
             Log-uniform period bounds (or pass an explicit ``period=`` prior).
+            Unused when ``n_terms = 0``, which has no period.
         sigma_K0, period_ref
             **The primary path.** Period-dependent amplitude prior
             ``sigma_K(P) = sigma_K0 (P/period_ref)^(-1/3) (1-e^2)^(-1/2)``
@@ -268,13 +286,9 @@ class FourierRV(AbstractParameterization):
         **kwargs
             Per-parameter prior overrides or extension priors.
         """
-        nonlinear: dict[str, NonlinearPriorDist] = {
-            "period": _make_period_prior(
-                period_min=period_min,
-                period_max=period_max,
-                period=kwargs.pop("period", None),
-            ),
-        }
+        nonlinear = _period_priors(
+            self.n_terms, period_min, period_max, kwargs.pop("period", None)
+        )
         _validate_amp_scale(sigma_amp, sigma_K0, period_ref, "sigma_K0")
         amp_tilted = (
             None
@@ -313,7 +327,8 @@ class FourierGaiaAstrometry(AbstractParameterization):
 
     Declares the following parameters:
 
-        - Nonlinear: ``period`` (the period of the fundamental).
+        - Nonlinear: ``period`` (the period of the fundamental), when
+          ``n_terms > 0``.
         - Linear: ``ra0``, ``dec0`` (position offsets at the reference epoch),
           ``pmra``, ``pmdec`` (proper motion), ``parallax``, and per harmonic
           ``k = 1..n_terms`` the Thiele-Innes-like amplitudes ``ti_A_k``,
@@ -327,7 +342,7 @@ class FourierGaiaAstrometry(AbstractParameterization):
     five astrometric-solution columns match
     :class:`~harv.models.parameterizations.gaia.StandardGaiaAstrometry`.
     ``n_terms = 0`` is the valid null model: the 5-parameter astrometric
-    solution alone.
+    solution alone, and no ``period``.
 
     Examples
     --------
@@ -353,8 +368,9 @@ class FourierGaiaAstrometry(AbstractParameterization):
                 ParamInfo(f"ti_{c}_{k}", "angle", linear=True)
                 for c in ("A", "B", "F", "G")
             )
+        period = (ParamInfo("period", "time"),) if self.n_terms else ()
         return (
-            ParamInfo("period", "time"),
+            *period,
             ParamInfo("ra0", "angle", linear=True),
             ParamInfo("dec0", "angle", linear=True),
             ParamInfo("pmra", "angular_speed", linear=True),
@@ -437,6 +453,7 @@ class FourierGaiaAstrometry(AbstractParameterization):
         ----------
         period_min, period_max
             Log-uniform period bounds (or pass an explicit ``period=`` prior).
+            Unused when ``n_terms = 0``, which has no period.
         sigma_a0, period_ref
             **The primary path.** Period-dependent amplitude prior
             ``sigma_a(P) = sigma_a0 (P/period_ref)^(2/3) * parallax``
@@ -471,13 +488,9 @@ class FourierGaiaAstrometry(AbstractParameterization):
         **kwargs
             Per-parameter prior overrides or extension priors.
         """
-        nonlinear: dict[str, NonlinearPriorDist] = {
-            "period": _make_period_prior(
-                period_min=period_min,
-                period_max=period_max,
-                period=kwargs.pop("period", None),
-            ),
-        }
+        nonlinear = _period_priors(
+            self.n_terms, period_min, period_max, kwargs.pop("period", None)
+        )
 
         def _normal(name: str, sigma: Any, kind: str) -> LinearPriorDist:
             override = kwargs.pop(name, None)
