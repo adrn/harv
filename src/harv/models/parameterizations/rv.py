@@ -15,7 +15,6 @@ __all__ = ("SqrtEccRV", "StandardRV")
 from typing import Any, final
 
 import jax
-import numpyro.distributions as dist
 import quaxed.numpy as jnp
 from unxt import Q
 from unxt.quantity import AllowValue, ustrip
@@ -33,7 +32,7 @@ from harv.models.priors._helpers import (
     _make_rv_semiamp_prior,
     _make_vsys_prior,
 )
-from harv.stats import HalfNormalDisk
+from harv.stats import HalfNormalDisk, PeriodicUniform
 from harv.stats.eccentricity import HALF_NORMAL_ECC
 
 
@@ -153,8 +152,8 @@ class StandardRV(AbstractParameterization):
                 period=kwargs.pop("period", None),
             ),
             "eccentricity": HALF_NORMAL_ECC,
-            "phase_peri": dist.Uniform(0.0, 1.0),
-            "arg_peri": QuantityDistribution(dist.Uniform(0.0, 2.0 * jnp.pi), "rad"),
+            "phase_peri": PeriodicUniform(0.0, 1.0),
+            "arg_peri": QuantityDistribution(PeriodicUniform(0.0, 2.0 * jnp.pi), "rad"),
         }
         linear_priors: dict[str, LinearPriorDist] = {
             "rv_semiamp": _make_rv_semiamp_prior(
@@ -300,7 +299,7 @@ class SqrtEccRV(AbstractParameterization):
           ``joint(("sqrte_cosw", "sqrte_sinw"), HalfNormalDisk())``,
           ``e ~ TruncatedNormal(0, 0.5, low=0, high=1)`` with uniform ``omega``, so
           every draw is a bound orbit (``e < 1``).
-        - ``mean_longitude``: ``Uniform(0, 2*pi)`` in ``rad``.
+        - ``mean_longitude``: ``PeriodicUniform(0, 2*pi)`` in ``rad``.
 
         Linear priors are the same as :meth:`StandardRV.default_prior`.
 
@@ -340,7 +339,7 @@ class SqrtEccRV(AbstractParameterization):
             ),
             **joint(("sqrte_cosw", "sqrte_sinw"), HalfNormalDisk()),
             "mean_longitude": QuantityDistribution(
-                dist.Uniform(0.0, 2.0 * jnp.pi), "rad"
+                PeriodicUniform(0.0, 2.0 * jnp.pi), "rad"
             ),
         }
         linear_priors: dict[str, LinearPriorDist] = {

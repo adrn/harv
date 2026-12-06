@@ -1,20 +1,25 @@
 """Vendored numpyro extensions, formerly from numpyro-ext."""
 
-__all__ = [
+__all__ = (
     "UnitDisk",
-    "Angle",
+    "PeriodicUniform",
     "MarginalizedLinear",
-]
+)
+
+import math
+from typing import final
 
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
+import numpy as np
 import numpyro.distributions as dist
 from jax import lax
 from jax.scipy.linalg import cho_factor, cho_solve
+from jax.typing import ArrayLike
 from numpyro.distributions import constraints, transforms
 from numpyro.distributions.util import promote_shapes, validate_sample
-from numpyro.util import is_prng_key
+from numpyro.util import is_prng_key, not_jax_tracer
 from harv.stats.linear_op import to_linear_op
 
 # ---------------
@@ -37,17 +42,31 @@ class _UnitDiskConstraint(constraints.Constraint):
         return jnp.zeros_like(prototype)
 
 
-class _AngleConstraint(constraints._Interval):
-    def __init__(self, regularized=10.0):
+@final
+class _PeriodicConstraint(constraints._Interval):
+    """The interval ``[low, high]`` of a periodic parameter; see ``PeriodicUniform``."""
+
+    def __init__(
+        self, lower_bound: ArrayLike, upper_bound: ArrayLike, regularized: float
+    ) -> None:
+        super().__init__(lower_bound, upper_bound)
         self.regularized = regularized
-        super().__init__(-jnp.pi, jnp.pi)
 
     def tree_flatten(self):
-        return (self.regularized,), (("regularized",), dict())
+        return (self.lower_bound, self.upper_bound), (
+            ("lower_bound", "upper_bound"),
+            {"regularized": self.regularized},
+        )
+
+    def eq(self, other: object, static: bool = False) -> ArrayLike:
+        if not isinstance(other, _PeriodicConstraint):
+            return False
+        if self.regularized != other.regularized:
+            return False
+        return super().eq(other, static=static)
 
 
 unit_disk = _UnitDiskConstraint()
-angle = _AngleConstraint()
 
 # --------------
 # - Transforms -
@@ -89,32 +108,57 @@ class UnitDiskTransform(transforms.Transform):
         return 0.5 * jnp.log(1 - jnp.clip(x[..., 0], -1.0, 1.0) ** 2)
 
 
-class Arctan2Transform(transforms.Transform):
-    domain = constraints.real_vector
-    codomain = angle
+@final
+class PeriodicTransform(transforms.Transform):
+    """Map a point in the plane to ``[low, high]`` through its polar angle.
 
-    def __init__(self, regularized=None):
+    Not a bijection: the radius ``r = |x|`` is an extra dimension, given the
+    density ``r**(2 * regularized + 1) * exp(-r**2 / 2)`` by the log-Jacobian.
+    See ``docs/spec.md`` ("Statistical utilities" -> "PeriodicUniform").
+    """
+
+    domain = constraints.real_vector
+
+    def __init__(self, low: ArrayLike, high: ArrayLike, regularized: float) -> None:
+        self.low = low
+        self.high = high
         self.regularized = regularized
 
+    @property
+    def codomain(self) -> constraints.Constraint:
+        return _PeriodicConstraint(self.low, self.high, self.regularized)
+
     def tree_flatten(self):
-        return (self.regularized,), (("regularized",), dict())
+        return (self.low, self.high), (
+            ("low", "high"),
+            {"regularized": self.regularized},
+        )
 
-    def __eq__(self, other):
-        return isinstance(other, Arctan2Transform)
+    def eq(self, other: object, static: bool = False) -> ArrayLike:
+        if not isinstance(other, PeriodicTransform):
+            return False
+        return self.codomain.eq(other.codomain, static=static)
 
-    def __call__(self, x):
+    def __call__(self, x: ArrayLike) -> jax.Array:
         assert jnp.ndim(x) >= 1 and jnp.shape(x)[-1] == 2
-        return jnp.arctan2(x[..., 0], x[..., 1])
+        angle = jnp.mod(jnp.arctan2(x[..., 0], x[..., 1]), 2 * jnp.pi)
+        y = self.low + (self.high - self.low) * angle / (2 * jnp.pi)
+        # mod rounds a tiny negative angle up to exactly 2 pi; keep y < high.
+        return jnp.where(y >= self.high, self.low, y)
 
-    def _inverse(self, y):
-        return jnp.stack((jnp.sin(y), jnp.cos(y)), axis=-1)
+    def _inverse(self, y: ArrayLike) -> jax.Array:
+        # Radius sqrt(2 * regularized) is where the unconstrained density peaks.
+        phi = 2 * jnp.pi * (y - self.low) / (self.high - self.low)
+        r = jnp.sqrt(2.0 * self.regularized)
+        return r * jnp.stack((jnp.sin(phi), jnp.cos(phi)), axis=-1)
 
-    def log_abs_det_jacobian(self, x, y, intermediates=None):
+    def log_abs_det_jacobian(
+        self, x: ArrayLike, y: ArrayLike, intermediates: None = None
+    ) -> jax.Array:
         del y, intermediates
-        sm = jnp.sum(jnp.square(x), axis=-1)
-        if self.regularized is None:
-            return -0.5 * sm
-        return self.regularized * jnp.log(sm) - 0.5 * sm
+        r2 = jnp.sum(jnp.square(x), axis=-1)
+        scale = jnp.log((self.high - self.low) / (2 * jnp.pi))
+        return self.regularized * jnp.log(r2) - 0.5 * r2 + scale
 
     def forward_shape(self, shape):
         return shape[:-1]
@@ -135,9 +179,11 @@ def _(constraint):
     )
 
 
-@transforms.biject_to.register(angle)
+@transforms.biject_to.register(_PeriodicConstraint)
 def _(constraint):
-    return Arctan2Transform(regularized=constraint.regularized)
+    return PeriodicTransform(
+        constraint.lower_bound, constraint.upper_bound, constraint.regularized
+    )
 
 
 # -----------------
@@ -178,53 +224,80 @@ class UnitDisk(dist.Distribution):
         return jnp.array([0.25, 0.25])
 
 
-class Angle(dist.Distribution):
-    """An angle constrained to be in the range -pi to pi
+@final
+class PeriodicUniform(dist.Distribution):
+    """Uniform on ``[low, high)`` for a periodic parameter, with the ends joined.
 
-    The actual sampling is performed in the two dimensional vector space
-    proportional to ``(sin(theta), cos(theta))`` so that the sampler doesn't see
-    a discontinuity at pi.
+    ``sample`` and ``log_prob`` are those of ``dist.Uniform(low, high)``. Only the
+    support differs: NUTS samples the value through a point in the plane, so a
+    chain moves through ``low = high`` like through any other value. Larger
+    ``regularized`` (positive and finite) keeps that point further from the origin.
+    ``low`` and ``high`` must be finite, with ``high > low`` elementwise.
+    See ``docs/spec.md`` ("Statistical utilities" -> "PeriodicUniform").
 
-    The ``regularized`` parameter can be used to improve sampling performance
-    when the value of the angle is well constrained. It removes prior mass near
-    the origin in the sampling space, which can lead to bad geometry when the
-    angle is poorly constrained, but better performance when it is. The default
-    value of ``10.0`` is a good starting point.
+    Examples
+    --------
+    >>> import jax
+    >>> import jax.numpy as jnp
+    >>> import numpyro.distributions as dist
+    >>> from numpyro.distributions.transforms import biject_to
+    >>> from harv.stats import PeriodicUniform
+    >>> d = PeriodicUniform(0.0, 2 * jnp.pi)
+    >>> u = dist.Uniform(0.0, 2 * jnp.pi)
+    >>> key = jax.random.key(0)
+    >>> bool(jnp.all(d.sample(key, (5,)) == u.sample(key, (5,))))
+    True
+    >>> t = biject_to(d.support)
+    >>> t.inv(jnp.array([0.1, 6.2])).shape
+    (2, 2)
+    >>> t(t.inv(jnp.array([0.1, 6.2])))
+    Array([0.1, 6.2], dtype=float64)
     """
 
-    def __init__(self, *, regularized=10.0, validate_args=None):
-        self.regularized = regularized
-        super().__init__(batch_shape=(), event_shape=(), validate_args=validate_args)
+    pytree_data_fields = ("low", "high")
+    pytree_aux_fields = ("regularized",)
 
-    @constraints.dependent_property
-    def support(self):
-        return _AngleConstraint(self.regularized)
+    def __init__(
+        self,
+        low: ArrayLike,
+        high: ArrayLike,
+        *,
+        regularized: float = 10.0,
+        validate_args: bool | None = None,
+    ) -> None:
+        if not (math.isfinite(regularized) and regularized > 0):
+            msg = f"regularized must be positive and finite, got {regularized!r}."
+            raise ValueError(msg)
+        # Checked whatever validate_args says (numpyro's validation is off by
+        # default); skipped for traced bounds, e.g. when numpyro rebuilds the
+        # distribution under jit. numpy, not jnp: inside a jit trace jnp would
+        # stage even constant bounds.
+        if not_jax_tracer(low) and not_jax_tracer(high):
+            lo, hi = np.asarray(low), np.asarray(high)
+            if not np.all(np.isfinite(lo) & np.isfinite(hi) & (hi > lo)):
+                msg = (
+                    "PeriodicUniform needs finite bounds with high > low, got "
+                    f"low={low!r}, high={high!r}."
+                )
+                raise ValueError(msg)
+        self.low, self.high = promote_shapes(low, high)
+        self.regularized = float(regularized)
+        batch_shape = lax.broadcast_shapes(jnp.shape(low), jnp.shape(high))
+        super().__init__(batch_shape=batch_shape, validate_args=validate_args)
 
-    def sample(self, key, sample_shape=()):
+    @constraints.dependent_property(is_discrete=False, event_dim=0)
+    def support(self) -> constraints.Constraint:
+        return _PeriodicConstraint(self.low, self.high, self.regularized)
+
+    def sample(self, key: jax.Array, sample_shape: tuple[int, ...] = ()) -> jax.Array:
         assert is_prng_key(key)
-        return jax.random.uniform(
-            key, shape=sample_shape, minval=-jnp.pi, maxval=jnp.pi
-        )
+        shape = sample_shape + self.batch_shape
+        return jax.random.uniform(key, shape=shape, minval=self.low, maxval=self.high)
 
     @validate_sample
-    def log_prob(self, value):
-        del value
-        return -jnp.log(jnp.pi)
-
-    @property
-    def mean(self):
-        return 0.0
-
-    @property
-    def variance(self):
-        return jnp.pi**2 / 12.0
-
-    def cdf(self, value):
-        cdf = (value + 0.5 * jnp.pi) / jnp.pi
-        return jnp.clip(cdf, a_min=0.0, a_max=1.0)
-
-    def icdf(self, value):
-        return (value - 0.5) * jnp.pi
+    def log_prob(self, value: ArrayLike) -> jax.Array:
+        shape = lax.broadcast_shapes(jnp.shape(value), self.batch_shape)
+        return -jnp.broadcast_to(jnp.log(self.high - self.low), shape)
 
 
 class NoncentralChi2(dist.Distribution):

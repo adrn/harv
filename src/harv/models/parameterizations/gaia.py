@@ -40,6 +40,7 @@ from harv.models.priors._helpers import (
     _make_pos_prior,
     _make_semi_major_axis_prior,
 )
+from harv.stats import PeriodicUniform
 from harv.stats.eccentricity import HALF_NORMAL_ECC
 
 if TYPE_CHECKING:
@@ -234,8 +235,8 @@ class StandardGaiaAstrometry(AbstractParameterization):
 
         - ``period``: log-uniform on ``[period_min, period_max]``.
         - ``eccentricity``: ``TruncatedNormal(0, 0.5, low=0, high=1)``.
-        - ``phase_peri``: ``Uniform(0, 1)``.
-        - ``arg_peri``, ``lon_asc_node``: ``Uniform(0, 2*pi)``.
+        - ``phase_peri``: ``PeriodicUniform(0, 1)``.
+        - ``arg_peri``, ``lon_asc_node``: ``PeriodicUniform(0, 2*pi)`` in ``rad``.
         - ``cos_i``: ``Uniform(-1, 1)`` -- isotropic orbit orientations.
 
         Linear priors:
@@ -311,11 +312,11 @@ class StandardGaiaAstrometry(AbstractParameterization):
                 period=kwargs.pop("period", None),
             ),
             "eccentricity": HALF_NORMAL_ECC,
-            "phase_peri": dist.Uniform(0.0, 1.0),
+            "phase_peri": PeriodicUniform(0.0, 1.0),
             "cos_i": dist.Uniform(-1.0, 1.0),
-            "arg_peri": QuantityDistribution(dist.Uniform(0.0, 2.0 * jnp.pi), "rad"),
+            "arg_peri": QuantityDistribution(PeriodicUniform(0.0, 2.0 * jnp.pi), "rad"),
             "lon_asc_node": QuantityDistribution(
-                dist.Uniform(0.0, 2.0 * jnp.pi), "rad"
+                PeriodicUniform(0.0, 2.0 * jnp.pi), "rad"
             ),
         }
         linear_priors: dict[str, LinearPriorDist] = {
@@ -669,7 +670,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
 
         - ``period``: log-uniform on ``[period_min, period_max]``.
         - ``eccentricity``: ``TruncatedNormal(0, 0.5, low=0, high=1)``.
-        - ``phase_peri``: ``Uniform(0, 1)``.
+        - ``phase_peri``: ``PeriodicUniform(0, 1)``.
 
         Linear priors:
 
@@ -698,7 +699,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
                 period=kwargs.pop("period", None),
             ),
             "eccentricity": HALF_NORMAL_ECC,
-            "phase_peri": dist.Uniform(0.0, 1.0),
+            "phase_peri": PeriodicUniform(0.0, 1.0),
         }
         linear_priors: dict[str, LinearPriorDist] = {
             "ra0": _make_pos_prior(

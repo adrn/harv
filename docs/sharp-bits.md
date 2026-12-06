@@ -121,3 +121,30 @@ amplitudes (astrometry-only fits still keep the separate mirror with both `arg_p
 default angle priors; with a prior on another interval, wrap them into it yourself. We keep the
 default amplitude priors sign-free rather than truncating them at zero because the
 truncated prior halves the rejection sampler's acceptance rate (see `docs/spec.md`).
+
+## Angles near zero need circular summaries
+
+The default priors on `arg_peri`, `lon_asc_node` and `mean_longitude` are uniform on
+$[0, 2\pi)$, and the one on `phase_peri` is uniform on $[0, 1)$, with the two ends of
+each interval treated as the same point. When the posterior sits near zero, the samples
+come back in two groups, one just above $0$ and one just below $2\pi$ (or $1$). Rejection
+samples have always done this, and NUTS chains move freely between the groups. A summary
+of the raw values, e.g., `Samples.summary`, `median`, `percentile`, or r_hat and ESS from
+arviz, then describes a spread of nearly $2\pi$ rather than the narrow posterior.
+
+Before summarizing such a parameter, shift it so that the posterior sits away from the
+edges. When the mode is near zero, wrapping to $(-\pi, \pi]$ is enough; otherwise center
+on the circular mean first:
+
+```python
+import numpy as np
+from unxt import ustrip
+
+w = np.asarray(ustrip("rad", samples["arg_peri"]))
+w_wrapped = np.angle(np.exp(1j * w))  # mode near 0
+
+center = np.angle(np.mean(np.exp(1j * w)))
+w_centered = center + np.angle(np.exp(1j * (w - center)))  # anywhere
+```
+
+For `phase_peri`, apply the same to $2\pi$ times the phase.

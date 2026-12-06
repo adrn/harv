@@ -1,6 +1,5 @@
 """Default priors without a parameterization analog."""
 
-import numpyro.distributions as dist
 import quaxed.numpy as jnp
 from unxt import Q
 
@@ -19,6 +18,7 @@ from harv.models.priors._helpers import (
     _make_vsys_prior,
 )
 from harv.models.priors.prior import HarvPrior
+from harv.stats import PeriodicUniform
 from harv.stats.eccentricity import HALF_NORMAL_ECC
 
 __all__ = ("default_sb2_prior",)
@@ -137,8 +137,8 @@ def default_sb2_prior(
             period=kwargs.pop("period", None),
         ),
         "eccentricity": HALF_NORMAL_ECC,
-        "phase_peri": dist.Uniform(0.0, 1.0),
-        "arg_peri": QuantityDistribution(dist.Uniform(0.0, 2.0 * jnp.pi), "rad"),
+        "phase_peri": PeriodicUniform(0.0, 1.0),
+        "arg_peri": QuantityDistribution(PeriodicUniform(0.0, 2.0 * jnp.pi), "rad"),
     }
 
     # The sign convention is per component and only meaningful pairwise: the

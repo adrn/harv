@@ -309,7 +309,8 @@ class TestOptimizeBatched:
 
     def test_batched_matches_one_at_a_time(self, rv_case, rv_one_at_a_time):
         # Equal ln_posterior is the contract; the parameters may wander a little
-        # along a flat direction (e.g. arg_peri near e = 0).
+        # along a flat direction (e.g. arg_peri near e = 0), and one that runs to
+        # a boundary (e -> 0, ~1e-13) is only equal absolutely.
         *_, refined = rv_case
         singles, _ = rv_one_at_a_time
         for i, single in enumerate(singles):
@@ -321,6 +322,7 @@ class TestOptimizeBatched:
                     refined.nonlinear[name].value[i],
                     single.nonlinear[name].value[0],
                     rtol=1e-3,
+                    atol=1e-9,
                     err_msg=name,
                 )
 
@@ -511,7 +513,7 @@ def test_latent_shapes():
         numpyro.sample("w", ndist.Dirichlet(jnp.ones(3)))
         numpyro.factor("ln_lik", 0.0)
 
-    assert hn._latent_shapes(model, jax.random.key(0)) == {"a": (), "w": (2,)}
+    assert hn._latent_shapes(hn._latent_sites(model)) == {"a": (), "w": (2,)}
 
 
 # ---------------------------------------------------------------------------

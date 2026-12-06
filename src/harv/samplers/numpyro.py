@@ -6,7 +6,7 @@ builds the numpyro model closure directly.
 """
 
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any, cast, final
 
 import jax
@@ -55,32 +55,58 @@ from harv.samplers.rejection import (
     _wrap_unit_values,
 )
 from harv.samplers.samples import Samples, _find_namespaced_keys
+from harv.stats.numpyro_ext import _PeriodicConstraint
 
 __all__ = ("NumpyroSampler",)
 
 
-def _latent_site_names(numpyro_model: Callable[[], None]) -> set[str]:
-    """Names of *numpyro_model*'s unobserved sample sites, from one seeded trace.
+def _latent_sites(numpyro_model: Callable[[], None]) -> dict[str, dict[str, Any]]:
+    """*numpyro_model*'s unobserved sample sites, from one concrete seeded trace.
 
-    A concrete trace, not ``jax.eval_shape``: a user's ``extra_model`` may read
-    concrete values, as it may under numpyro's own initialization.
+    These are the coordinates numpyro samples or optimizes over (the ``ln_lik``
+    factor is an observed site). Their names, shapes and supports do not depend
+    on the seed. A concrete trace, not ``jax.eval_shape``: a user's
+    ``extra_model`` may read concrete values, as it may under numpyro's own
+    initialization.
     """
-    sites = numpyro.handlers.trace(
-        numpyro.handlers.seed(numpyro_model, jr.key(0))
-    ).get_trace()
+    sites = trace(seed(numpyro_model, jr.key(0))).get_trace()
     return {
-        name
+        name: site
         for name, site in sites.items()
         if site["type"] == "sample" and not site["is_observed"]
     }
 
 
+def _latent_shapes(sites: dict[str, dict[str, Any]]) -> dict[str, tuple[int, ...]]:
+    """Unconstrained shape of each of the latent *sites* (see ``_latent_sites``)."""
+    return {
+        name: biject_to(site["fn"].support).inverse_shape(site["fn"].shape())
+        for name, site in sites.items()
+    }
+
+
+def _periodic_sites(sites: dict[str, dict[str, Any]]) -> list[str]:
+    """Names of the latent *sites* whose support is a ``PeriodicUniform`` interval.
+
+    A ``PeriodicUniform(...).to_event(n)`` site counts too: its support wraps the
+    interval in ``independent``.
+    """
+    names = []
+    for name, site in sites.items():
+        support = site["fn"].support
+        while isinstance(support, constraints.independent):
+            support = support.base_constraint
+        if isinstance(support, _PeriodicConstraint):
+            names.append(name)
+    return names
+
+
 def _site_inits(
-    numpyro_model: Callable[[], None],
+    latent: Collection[str],
     init_params: dict[str, Any],
     extra_init_params: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """Keep only the init values of *numpyro_model*'s latent sample sites.
+    """Keep only the init values of the *latent* sample sites (``_latent_sites``).
 
     numpyro keeps every init key as a coordinate. A key the model has no sample
     site for (a linear parameter that is marginalized, or that ``extra_model``
@@ -88,8 +114,7 @@ def _site_inits(
     run to max depth. The keys harv built are dropped; a key the user passed in
     *extra_init_params* raises instead of being discarded.
     """
-    latent = _latent_site_names(numpyro_model)
-    unknown = sorted(set(extra_init_params or {}) - latent)
+    unknown = sorted(set(extra_init_params or {}) - set(latent))
     if unknown:
         msg = (
             f"extra_init_params has values for {unknown}, which are not sample "
@@ -238,22 +263,6 @@ def _unconstrain_site(name: str, x: jax.Array, support: Any) -> jax.Array:
     return jnp.where(keep, clamped, u)
 
 
-def _latent_shapes(
-    model: Callable[[], None], key: jax.Array
-) -> dict[str, tuple[int, ...]]:
-    """Unconstrained shape of each latent site of *model*, from one seeded trace.
-
-    A latent site is an unobserved sample site (the ``ln_lik`` factor is an
-    observed one), i.e. a coordinate numpyro samples or optimizes over.
-    """
-    sites = trace(seed(model, key)).get_trace()
-    return {
-        name: biject_to(site["fn"].support).inverse_shape(site["fn"].shape())
-        for name, site in sites.items()
-        if site["type"] == "sample" and not site["is_observed"]
-    }
-
-
 def _ravel_inits(
     init: dict[str, Any],
     shapes: dict[str, tuple[int, ...]],
@@ -371,6 +380,29 @@ def _bfgs_restarts(
     carry = (0, u0, inf, u0, loss(u0), inf)
     _, _, _, best_u, _, last_change = jax.lax.while_loop(keep_going, one_pass, carry)
     return best_u, last_change
+
+
+def _kernel_kwargs(
+    kernel: type,
+    periodic: list[str],
+    kernel_kwargs: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The user's kernel kwargs, plus a dense mass block per *periodic* site.
+
+    A well-constrained periodic site is a narrow streak along the radius of its
+    2-D unconstrained space, diagonal off the axes, which a diagonal mass matrix
+    cannot adapt to. HMC/NUTS get one dense block per such site (all other sites
+    stay diagonal), unless the user set ``dense_mass``.
+    """
+    kwargs = dict(kernel_kwargs or {})
+    if (
+        isinstance(kernel, type)
+        and issubclass(kernel, _numpyro_infer.HMC)
+        and "dense_mass" not in kwargs
+        and periodic
+    ):
+        kwargs["dense_mass"] = [(name,) for name in periodic]
+    return kwargs
 
 
 def _build_extra_numpyro_model(
@@ -715,7 +747,8 @@ class NumpyroSampler(AbstractSampler):
             extra_model=extra_model,
             extra_init_params=extra_init_params,
         )
-        init_params = _site_inits(numpyro_model, init_params, extra_init_params)
+        latent = _latent_sites(numpyro_model)
+        init_params = _site_inits(latent, init_params, extra_init_params)
         init_params = _unconstrain_init_params(
             init_params,
             prior,
@@ -726,7 +759,10 @@ class NumpyroSampler(AbstractSampler):
         # Create and run MCMC
         rng_key = key
 
-        kernel_instance = kernel(numpyro_model, **(kernel_kwargs or {}))
+        kernel_instance = kernel(
+            numpyro_model,
+            **_kernel_kwargs(kernel, _periodic_sites(latent), kernel_kwargs),
+        )
         mcmc = _numpyro_infer.MCMC(
             kernel_instance,
             num_chains=num_chains,
@@ -854,7 +890,7 @@ class NumpyroSampler(AbstractSampler):
 
         # One stacked set of unconstrained starting points, one row per sample.
         n = samples.n_samples
-        key_sites, key_init, key_post = jr.split(key, 3)
+        key_init, key_post = jr.split(key)
         init = self._build_init_params(
             model_obj,
             samples,
@@ -870,7 +906,7 @@ class NumpyroSampler(AbstractSampler):
             effective_linear_prior=effective_linear_prior,
             nonlinear_extension_priors=nonlinear_extension_priors,
         )
-        shapes = _latent_shapes(numpyro_model, key_sites)
+        shapes = _latent_shapes(_latent_sites(numpyro_model))
         u0, missing, unravel = _ravel_inits(init, shapes, n)
 
         # jit: BFGS differentiates the loss at several call sites, and a jitted
