@@ -24,6 +24,7 @@ from harv.samplers.rejection import (
     _LibraryStream,
     _accept_mask,
     _prior_monte_carlo_evidence_stats,
+    _subsample_indices,
     _top_k_indices,
 )
 
@@ -133,6 +134,42 @@ class TestLibraryStream:
         np.testing.assert_allclose(
             stream.evidence_stats()["ln_Z_int"], whole["ln_Z_int"], rtol=1e-12
         )
+
+    def test_unchanged_max_leaves_kept_chunks_alone(self):
+        """A chunk below the running max is appended; earlier ones are not copied."""
+        rows, ll = _library()  # the max is in the last row
+        u = jr.uniform(jr.key(7), ll.shape)
+        first = _stream(rows, ll, [N], top_k=None, uniforms=u)
+        head = {k: v[:100] for k, v in rows.items()}
+        second = first.add(head, ll[:100] - 10.0, u[:100])
+        assert len(second.candidates) == 2
+        (old_rows, old_ll, old_u), (new_rows, new_ll, new_u) = (
+            first.candidates[0],
+            second.candidates[0],
+        )
+        assert new_ll is old_ll
+        assert new_u is old_u
+        assert all(new_rows[k] is old_rows[k] for k in rows)
+        # A higher max re-tests the kept chunks, and prunes them.
+        third = second.add(
+            {k: v[:1] for k, v in rows.items()}, ll[-1:] + 5.0, jnp.zeros(1)
+        )
+        assert third.candidates[0][1].size < old_ll.size
+
+    @pytest.mark.parametrize("sizes", SPLITS)
+    def test_selected_subset_matches_joining_first(self, sizes: list[int]):
+        """The per-chunk gather picks what indexing the joined candidates would."""
+        rows, ll = _library()
+        key, sub_key = jr.key(3), jr.key(8)
+        mask = RejectionSampler._rejection_step(key, ll)
+        stream = _stream(
+            rows, ll, sizes, top_k=None, uniforms=jr.uniform(key, ll.shape)
+        )
+        idx = _subsample_indices(sub_key, int(mask.sum()), 5)
+        got_rows, got_ll = stream.selected(5, sub_key)
+        for name, v in rows.items():
+            np.testing.assert_array_equal(got_rows[name], v[mask][idx])
+        np.testing.assert_array_equal(got_ll, ll[mask][idx])
 
     def test_accept_mask_under_jit_and_vmap(self):
         u = jr.uniform(jr.key(5), (4, 6))

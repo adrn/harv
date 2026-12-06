@@ -387,9 +387,12 @@ class _LibraryStream(NamedTuple):
     chunks. Each eager op compiles once per input shape, which decides where the
     kept rows live. The top-k rows stay on device, at fixed shapes once
     ``top_k`` rows are in. The rejection candidates change count every chunk,
-    so they live on the host as NumPy arrays; device work on them runs at
-    power-of-two lengths (:func:`_pad_pow2`), O(log n) compiles per run rather
-    than several per chunk.
+    so they live on the host as NumPy arrays, one set per chunk in
+    ``candidates``. Adding a chunk appends to that tuple, so earlier chunks are
+    never copied; they are re-tested only when the max rises, and
+    :meth:`selected` joins them once. Device work on them runs at power-of-two
+    lengths (:func:`_pad_pow2`), O(log n) compiles per run rather than several
+    per chunk.
 
     Examples
     --------
@@ -404,9 +407,11 @@ class _LibraryStream(NamedTuple):
 
     top_k: int | None
     ignore_non_finite: bool
+    # top-k: the kept rows, on device.
     rows: dict[str, Any] | None = None
     ln_likelihoods: Any = None
-    uniforms: np.ndarray | None = None
+    # Rejection: (rows, ln L, uniforms) host arrays per chunk, in arrival order.
+    candidates: tuple[tuple[dict[str, np.ndarray], np.ndarray, np.ndarray], ...] = ()
     ln_s1: Any = -np.inf
     ln_s2: Any = -np.inf
     max_ln_likelihood: Any = -np.inf
@@ -469,27 +474,38 @@ class _LibraryStream(NamedTuple):
         pad = _pad_pow2(idx, 0)
         cols = [np.asarray(v[pad])[: idx.size] for v in (*rows.values(), ll, uniforms)]
         *new_rows, new_ll, new_u = cols
-        new = dict(zip(rows, new_rows, strict=True))
-        if self.rows is not None and self.uniforms is not None:
-            old, old_ll, old_u = self.rows, self.ln_likelihoods, self.uniforms
-            # Re-test the kept rows only when the max moved (a NaN max compares
-            # unequal, so it re-tests too, and accepts nothing). Padding with
-            # u = 1 and ln L = -inf adds rows that never pass.
-            if float(max_ll) != float(self.max_ln_likelihood):
-                keep = np.asarray(
-                    _accept_mask(
-                        _pad_pow2(old_u, 1.0), _pad_pow2(old_ll, -np.inf), max_ll
-                    )
-                )[: old_ll.size]
-                old = {k: v[keep] for k, v in old.items()}
-                old_ll, old_u = old_ll[keep], old_u[keep]
-            new = {k: np.concatenate([old[k], v]) for k, v in new.items()}
-            new_ll = np.concatenate([old_ll, new_ll])
-            new_u = np.concatenate([old_u, new_u])
-        # ponytail: under a flat likelihood nearly every row passes the rejection
+        kept = self.candidates
+        # Re-test the kept chunks only when the max moved (a NaN max compares
+        # unequal, so it re-tests too, and accepts nothing).
+        if kept and float(max_ll) != float(self.max_ln_likelihood):
+            kept = self._retest(kept, max_ll)
+        # Empty chunks stay: they keep the column names for a run that accepts
+        # nothing. ponytail: under a flat likelihood nearly every row passes the
         # test, so the candidates can grow to about the whole library. Reservoir
         # sampling would bound them if that becomes a problem.
-        return self._replace(rows=new, ln_likelihoods=new_ll, uniforms=new_u)
+        chunk = (dict(zip(rows, new_rows, strict=True)), new_ll, new_u)
+        return self._replace(candidates=(*kept, chunk))
+
+    @staticmethod
+    def _retest(
+        chunks: tuple[tuple[dict[str, np.ndarray], np.ndarray, np.ndarray], ...],
+        max_ll: jax.Array,
+    ) -> tuple[tuple[dict[str, np.ndarray], np.ndarray, np.ndarray], ...]:
+        # One device call over every kept ln L and u (copying two columns, and
+        # only when the max rises), then each chunk keeps its slice of the mask.
+        # Padding with u = 1 and ln L = -inf adds rows that never pass.
+        ll = np.concatenate([c[1] for c in chunks])
+        u = np.concatenate([c[2] for c in chunks])
+        keep = np.asarray(
+            _accept_mask(_pad_pow2(u, 1.0), _pad_pow2(ll, -np.inf), max_ll)
+        )[: ll.size]
+        splits = np.cumsum([c[1].size for c in chunks])[:-1]
+        return tuple(
+            chunk  # every row still passes: the chunk is not copied
+            if k.all()
+            else ({n: v[k] for n, v in chunk[0].items()}, chunk[1][k], chunk[2][k])
+            for chunk, k in zip(chunks, np.split(keep, splits), strict=True)
+        )
 
     def selected(
         self, max_posterior_samples: int | None = None, key: jax.Array | None = None
@@ -501,15 +517,63 @@ class _LibraryStream(NamedTuple):
         ``_select_posterior_samples`` would pick), so a broad posterior's
         candidates never all land there.
         """
-        rows, ll = cast("dict[str, Any]", self.rows), self.ln_likelihoods
+        if self.top_k is not None:  # max_posterior_samples cannot be set
+            rows = cast("dict[str, Any]", self.rows)
+            return {k: jnp.asarray(v) for k, v in rows.items()}, jnp.asarray(
+                self.ln_likelihoods
+            )
+        chunks = self.candidates
+        sizes = np.array([ll.size for _, ll, _ in chunks])
         idx = None
         if max_posterior_samples is not None:
-            n = int(ll.shape[0])
-            idx = _subsample_indices(cast("jax.Array", key), n, max_posterior_samples)
-        if idx is not None:
+            idx = _subsample_indices(
+                cast("jax.Array", key), int(sizes.sum()), max_posterior_samples
+            )
+        if idx is None:
+            parts: list[Any] = [slice(None)] * len(chunks)
+            order = None
+        else:
+            # Each pick's chunk and offset in it. side="right" skips empty
+            # chunks, whose start equals the next chunk's.
             idx = np.asarray(idx)
-            rows, ll = {k: v[idx] for k, v in rows.items()}, ll[idx]
-        return {k: jnp.asarray(v) for k, v in rows.items()}, jnp.asarray(ll)
+            starts = np.concatenate([[0], np.cumsum(sizes)[:-1]])
+            which = np.searchsorted(starts, idx, side="right") - 1
+            grouped = np.argsort(which, kind="stable")  # picks, chunk by chunk
+            bounds = np.searchsorted(which[grouped], np.arange(1, len(chunks)))
+            parts = [
+                p - s
+                for p, s in zip(np.split(idx[grouped], bounds), starts, strict=True)
+            ]
+            order = np.argsort(grouped)  # back to the order of the picks
+
+        def join(column: Any) -> jax.Array:
+            out = np.concatenate(
+                [column(c)[p] for c, p in zip(chunks, parts, strict=True)]
+            )
+            return jnp.asarray(out if order is None else out[order])
+
+        names = chunks[0][0]
+        return {k: join(lambda c, k=k: c[0][k]) for k in names}, join(lambda c: c[1])
+
+    def ready(self) -> "_LibraryStream":
+        """Wait for the device work behind this stream, then return it.
+
+        Dispatch is asynchronous and nothing on the top-k path syncs, so a loop
+        that does not wait queues the next chunks before this one is reduced,
+        and several chunks are live at once. Only the device state is waited on:
+        the rejection candidates are already host arrays, and walking them all
+        on every chunk would cost O(chunks).
+        """
+        jax.block_until_ready(
+            (
+                self.rows,
+                self.ln_likelihoods,
+                self.ln_s1,
+                self.ln_s2,
+                self.max_ln_likelihood,
+            )
+        )
+        return self
 
     def evidence_stats(self) -> dict[str, Any]:
         """Evidence statistics of every row added so far."""
@@ -974,10 +1038,7 @@ class RejectionSampler(AbstractSampler):
                     uniforms = jr.uniform(jr.fold_in(rej_key, i), (n_i,))
                 stream = stream.add(rows, ll, uniforms)
                 del rows, ll, uniforms
-                # Dispatch is asynchronous, and nothing on the top-k path syncs:
-                # without this, Python queues the next chunks before this one is
-                # reduced, and several chunks are live at once.
-                jax.block_until_ready(stream)
+                stream = stream.ready()  # one chunk live at a time
             prior_samples, ln_likelihoods = stream.selected(max_posterior_samples, key)
             evidence_stats = stream.evidence_stats()
             rej_key = None  # the stream has already accepted the rows
@@ -1574,6 +1635,8 @@ class RejectionSampler(AbstractSampler):
                 stream = stream.add(
                     {k: v[:actual] for k, v in batch.items()}, ln_lik, uniforms
                 )
+                del batch, ln_lik, uniforms
+                stream = stream.ready()  # reads must not run ahead of the device
 
         return stream
 

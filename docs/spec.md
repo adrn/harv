@@ -2422,7 +2422,9 @@ without the field set.
 
 Peak memory is then about one chunk plus the kept rows. The `top_k` rows stay
 on the device; the rejection candidates, whose count changes every chunk, are
-kept in host memory. Under a nearly flat likelihood most rows pass the
+kept in host memory, one set of arrays per chunk, so adding a chunk never
+copies the earlier ones, which are re-tested only when the maximum rises.
+Under a nearly flat likelihood most rows pass the
 rejection test, so the rejection candidates can still grow toward the whole
 library; `top_k` keeps exactly `top_k` rows.
 `run_with_samples` ignores the field: an in-memory library is already in
@@ -4201,11 +4203,13 @@ Two known costs in `RejectionSampler._evaluate_from_hdf5`, the batch loop behind
 (end of the first item); the `benchmarks/` harness is where to measure them
 properly, on GPU for the first.
 
-1. **The rejection path serializes reads and compute.** It needs the number of
-   candidates that survive each batch, which waits for the device. Without
-   that, JAX dispatch is asynchronous, so the h5py read of the next batch
-   overlaps the current likelihood evaluation; with it, the two alternate.
-   Option: prune the rejection candidates only every N batches. Measured on CPU
+1. **Each batch waits for the device, which serializes reads and compute.** The
+   rejection path needs the number of candidates that survive each batch, and
+   the top-k path waits so that reads cannot run ahead of the device and keep
+   several batches alive. Without the wait, the h5py read of the next batch
+   would overlap the current likelihood evaluation; with it, the two alternate.
+   Options: wait on the previous batch instead (one batch of read-ahead); prune
+   the rejection candidates only every N batches. Measured on CPU
    (jax 0.11.2, an Apple M4 Max shared with other jobs, a 200,000-row RV cache,
    a broad posterior that accepts 19% of draws, `batch_size=1000`, fastest of
    five warm calls): 1.3-1.6 s for the earlier keep-every-row path, 1.8-1.9 s
