@@ -125,6 +125,27 @@ def test_regularized_must_be_positive(regularized):
         PeriodicUniform(0.0, 1.0, regularized=regularized)
 
 
+@pytest.mark.parametrize(
+    ("low", "high"),
+    [
+        (1.0, 1.0),
+        (2.0, 1.0),
+        (0.0, np.inf),
+        (np.nan, 1.0),
+        (jnp.zeros(2), jnp.array([1.0, 0.0])),
+    ],
+    ids=["equal", "reversed", "inf", "nan", "batched-one-bad"],
+)
+def test_interval_must_be_finite_and_increasing(low, high):
+    with pytest.raises(ValueError, match="high > low"):
+        PeriodicUniform(low, high)
+
+
+def test_traced_bounds_skip_the_interval_check():
+    draw = jax.jit(lambda lo, hi: PeriodicUniform(lo, hi).sample(jax.random.key(0)))
+    assert 0.0 <= draw(0.0, 1.0) < 1.0
+
+
 def test_nuts_on_prior_is_uniform():
     def model():
         numpyro.sample("w", PeriodicUniform(0.0, TWO_PI))

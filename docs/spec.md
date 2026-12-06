@@ -3195,6 +3195,10 @@ implies a uniform `e`.
 on `[low, high)` for a periodic parameter, whose two ends are the same point. It is the
 default prior on every angle (`arg_peri`, `lon_asc_node`, `mean_longitude`, as
 `QD(PeriodicUniform(0, 2π), "rad")`) and on `phase_peri` (`PeriodicUniform(0, 1)`).
+`low` and `high` must be finite with `high > low` elementwise, and `regularized`
+positive and finite; the constructor raises `ValueError` otherwise, whatever
+`validate_args` says. Bounds are checked only when concrete, so the distribution can
+still be built under `jit`.
 
 Its `sample` makes the same `jax.random.uniform` call as `dist.Uniform(low, high)`, so
 a rejection run gives bit-identical output under either prior. Its `log_prob` is
@@ -3215,8 +3219,7 @@ The map is not a bijection: the radius is an extra dimension that the model neve
 The `log|J|` term gives it a proper density, `∝ r^(2·regularized + 1) exp(−r²/2)`
 after integrating over the angle, so NUTS samples it alongside `y`, and `y` stays
 uniform. The `r^(2·regularized)` factor keeps chains away from the origin, where a
-small step in `x` turns the angle a long way. `regularized` must be positive and
-finite (`ValueError`). The inverse puts a warm start at `r² = 2·regularized`, where the
+small step in `x` turns the angle a long way. The inverse puts a warm start at `r² = 2·regularized`, where the
 unconstrained density peaks along each ray, so a chain (or `optimize`'s `AutoDelta`)
 begins at the radial mode. Such a site holds two numbers per chain in unconstrained
 space. `forward_shape` / `inverse_shape` declare the extra axis to numpyro, and the

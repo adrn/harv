@@ -12,13 +12,14 @@ from typing import final
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
+import numpy as np
 import numpyro.distributions as dist
 from jax import lax
 from jax.scipy.linalg import cho_factor, cho_solve
 from jax.typing import ArrayLike
 from numpyro.distributions import constraints, transforms
 from numpyro.distributions.util import promote_shapes, validate_sample
-from numpyro.util import is_prng_key
+from numpyro.util import is_prng_key, not_jax_tracer
 from harv.stats.linear_op import to_linear_op
 
 # ---------------
@@ -231,6 +232,7 @@ class PeriodicUniform(dist.Distribution):
     support differs: NUTS samples the value through a point in the plane, so a
     chain moves through ``low = high`` like through any other value. Larger
     ``regularized`` (positive and finite) keeps that point further from the origin.
+    ``low`` and ``high`` must be finite, with ``high > low`` elementwise.
     See ``docs/spec.md`` ("Statistical utilities" -> "PeriodicUniform").
 
     Examples
@@ -266,6 +268,18 @@ class PeriodicUniform(dist.Distribution):
         if not (math.isfinite(regularized) and regularized > 0):
             msg = f"regularized must be positive and finite, got {regularized!r}."
             raise ValueError(msg)
+        # Checked whatever validate_args says (numpyro's validation is off by
+        # default); skipped for traced bounds, e.g. when numpyro rebuilds the
+        # distribution under jit. numpy, not jnp: inside a jit trace jnp would
+        # stage even constant bounds.
+        if not_jax_tracer(low) and not_jax_tracer(high):
+            lo, hi = np.asarray(low), np.asarray(high)
+            if not np.all(np.isfinite(lo) & np.isfinite(hi) & (hi > lo)):
+                msg = (
+                    "PeriodicUniform needs finite bounds with high > low, got "
+                    f"low={low!r}, high={high!r}."
+                )
+                raise ValueError(msg)
         self.low, self.high = promote_shapes(low, high)
         self.regularized = float(regularized)
         batch_shape = lax.broadcast_shapes(jnp.shape(low), jnp.shape(high))
