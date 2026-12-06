@@ -74,3 +74,24 @@ def test_duplicate_kwarg_raises(setup):
             mcmc_kwargs={"progress_bar": False},
             **TINY,
         )
+
+
+def test_run_inits_only_the_model_sites(setup, monkeypatch):
+    """With every linear parameter marginalized, numpyro gets no linear inits.
+
+    numpyro keeps any init key as a coordinate, so a marginalized name became a
+    flat dimension that never U-turns and every NUTS tree ran to max depth.
+    """
+    sampler, data, init = setup
+    seen = {}
+    real_run = numpyro.infer.MCMC.run
+
+    def run_spy(self, rng_key, *args, init_params=None, **kw):  # noqa: ANN002, ANN003
+        seen["keys"] = sorted(init_params)
+        return real_run(self, rng_key, *args, init_params=init_params, **kw)
+
+    monkeypatch.setattr(numpyro.infer.MCMC, "run", run_spy)
+    sampler.run(
+        data, init_samples=init, key=jax.random.key(1), progress_bar=False, **TINY
+    )
+    assert seen["keys"] == ["arg_peri", "eccentricity", "period", "phase_peri"]

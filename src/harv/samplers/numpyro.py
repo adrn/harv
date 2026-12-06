@@ -790,12 +790,17 @@ class NumpyroSampler(AbstractSampler):
         # numpyro model draws it from its own site rather than integrating it
         # out. On the full model that is all of them.
         if isinstance(effective_linear_prior, dict):
+            # None means no prior needs explicit sampling, so every linear
+            # parameter is marginalized. Read as "none marginalized", it handed
+            # numpyro init keys for sites the model lacks, which NUTS carried as
+            # flat dimensions that never U-turn (trees at max depth).
+            marginalized_name_set = (
+                set(effective_linear_prior)
+                if effective_marginalized_names is None
+                else set(effective_marginalized_names)
+            )
             explicit_linear_name_set = (
-                {
-                    name
-                    for name in effective_linear_prior
-                    if name not in set(effective_marginalized_names or ())
-                }
+                set(effective_linear_prior) - marginalized_name_set
                 if marginalized
                 # The full model samples *every* linear parameter as its own
                 # site, so every one of them needs an init value.
