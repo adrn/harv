@@ -3222,10 +3222,11 @@ warm-start unconstraining (§Joint nonlinear priors) carries it.
 
 When the data pin the parameter to a width `σ`, the site is a narrow streak along the
 radius, about `√(2·regularized)·σ` wide and `0.7` long, pointing in the direction of
-the angle, so a diagonal mass matrix fits it badly. `NumpyroSampler.run` gives each periodic site its own dense mass
-block (§MCMC sampling). On a high-S/N `StandardRV` fit (`ω = π/4`, `e = 0.3`,
-`σ_ω ≈ 0.002`), NUTS then took fewer leapfrog steps per draw than under `Uniform`
-priors (485 vs 550), and with a diagonal mass matrix it took 910.
+the angle, so a diagonal mass matrix fits it badly. `NumpyroSampler.run` gives each
+periodic site its own dense mass block (§MCMC sampling). On high-S/N `StandardRV` fits
+(`ω = π/4`, `e = 0.3`, `σ_ω` from 0.009 to 0.0005), NUTS with the blocks took 20 to 39
+leapfrog steps per draw against 15 to 18 under `Uniform` priors, at 0.7 to 1.3 times
+their ESS per gradient; with a diagonal mass matrix it took 160 to 715.
 
 A chain therefore moves through `0 = 2π` as it does through any other angle, and a
 posterior pinned at `ω ≈ 0` is sampled as one mode, where a hard-edged `Uniform`
