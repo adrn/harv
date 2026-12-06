@@ -3435,8 +3435,8 @@ as the vendored `MarginalizedLinear` -- `y = X beta + eps` with
 `beta ~ N(mu, diag(s^2))` and `eps ~ N(m, diag(v))` -- with the same `log_prob(y)`
 and `conditional(y)` (a `MultivariateNormal` with `precision_matrix = Lambda`),
 specialized to diagonal noise. `build_marginalized` picks it whenever the noise is
-a `dist.Normal` (every model without a GP) and the design matrix is a single
-`(n, k)`; a full noise covariance (a GP) keeps the vendored class. It is the
+an unbatched `dist.Normal` (every model without a GP) and the design matrix is a
+single `(n, k)`; a full noise covariance (a GP) keeps the vendored class. It is the
 rejection sampler's marginalization hot path.
 
 Every length-`n` quantity is a sufficient statistic computed as its own reduction:
@@ -3450,22 +3450,18 @@ ln p(y) = -1/2 [ (y-m)^T W (y-m) - 2 mu.b0 + mu^T G mu - rb^T Lambda^-1 rb
 conditional mean = Lambda^-1 (mu / s^2 + b0)
 ```
 
-There is no residual pass over `n` and no `(n, k, k)` array anywhere in the graph,
-so under the sampler's `vmap` XLA fuses every `n`-length sum into the producer of
-`X`. (An earlier version built `G` by broadcasting to `(n, k, k)` and summing; XLA
-materialized that as `(batch, n, k, k)` and it was reverted.)
-
-It agrees with the vendored class to round-off. The expanded quadratic form loses
-a little more than the vendored residual form only when `X mu` is far from zero in
-noise units: with `|X mu|` ~1e3 sigma it still agrees with the dense Gaussian to
-~4e-8 nats, far below anything a sampler resolves.
+Each reduction reads only `y - m` and single columns of `X`, and no `(n, k, k)`
+array appears in the graph, so under the sampler's `vmap` XLA fuses every sum into
+the producer of `X`. (The residual form `y - m - X mu` mixes all `k` columns per
+element, and XLA then stops fusing.) It agrees with the vendored class to
+round-off, and to ~4e-8 nats when `X mu` is ~1e3 noise sigma from zero.
 
 `prior_loc` / `prior_scale` may be `(k,)` or `(C, k)`: a leading mixture axis
 shares `G` and `b0` across components, and `log_prob` then returns `(C,)`. Like the
 vendored class it exposes `conditional_precision_matrix` and its lower Cholesky
 factor `conditional_inv_tril`, which is all `GeneralizedMarginalizedLinear` reads
 from its inner integral. Batch the design matrix with `jax.vmap`; a batched one
-raises `ValueError`.
+raises `ValueError`, as does a `noise_var` or `value` whose length is not `n`.
 
 ### Support-constrained and mixture linear priors (`harv.stats.marginalized`)
 
@@ -3629,14 +3625,10 @@ wrong, and it has a dedicated brute-force test.
 
 #### Scope
 
-- The untruncated single-Gaussian case pays nothing for this feature:
-  `build_marginalized` returns the Gaussian integral bare. With diagonal noise (a
-  `dist.Normal`, i.e. any model without a GP) that is `DiagonalMarginalizedLinear`;
-  with a full noise covariance (a GP) it is the vendored `MarginalizedLinear`. A
-  truncated or mixture prior gets `GeneralizedMarginalizedLinear` with the same
-  choice as its `inner`. The diagonal class agrees with the vendored one to
-  round-off and is built from per-column-pair reductions, so it never forms an
-  `(n, k, k)` intermediate (see §Diagonal-noise marginalization).
+- The untruncated case returns the Gaussian integral bare:
+  `DiagonalMarginalizedLinear` for diagonal noise, the vendored `MarginalizedLinear`
+  for a full (GP) covariance; a truncated or mixture prior wraps the same choice
+  (see §Diagonal-noise marginalization).
 - Truncated priors work in `JointModel`; bounds ride the same per-slot layout as
   the means and scales. **Mixture linear priors inside a `JointModel` raise
   `NotImplementedError`** -- their components would multiply across the joint
@@ -4307,9 +4299,7 @@ Truncated and mixture priors are added *around* it, in the harv-owned
 `harv.stats.marginalized` (see §Support-constrained and mixture linear priors).
 The wrapper duck-types the only two methods harv calls — `log_prob(y)` and
 `conditional(y)` — so every call site is unchanged and the new code is linted and
-type-checked normally. The diagonal-noise fast path (`DiagonalMarginalizedLinear`)
-is likewise harv-owned code beside the vendored class, not an edit to it: the
-vendored class still serves full (GP) noise covariances.
+type-checked normally.
 
 ### Why `eqx.field(static=True)` for metadata fields?
 

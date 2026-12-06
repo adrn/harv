@@ -41,11 +41,9 @@ from harv.models._helpers import (
 from harv.models.extensions.base import AbstractExtension, ParamInfo
 from harv.models.parameterizations.base import AbstractParameterization
 from harv.models.ties import TiedPrior
-from harv.stats import MarginalizedLinear
 from harv.stats.linear_op import to_linear_op
 from harv.stats.marginalized import (
-    DiagonalMarginalizedLinear,
-    GeneralizedMarginalizedLinear,
+    MarginalizedDist,
     ResolvedLinearPrior,
     build_marginalized,
 )
@@ -54,9 +52,7 @@ from harv.stats.marginalized import (
 class _MargComponents(NamedTuple):
     """Internal return type of ``_build_marginalized_linear``."""
 
-    dist: (
-        DiagonalMarginalizedLinear | MarginalizedLinear | GeneralizedMarginalizedLinear
-    )
+    dist: MarginalizedDist
     obs: jax.Array
     marg_names: tuple[str, ...]
     explicit_names: tuple[str, ...]

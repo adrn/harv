@@ -49,10 +49,8 @@ from harv.models.parameterizations import (
 )
 from harv.models.rv import RVModel
 from harv.models.ties import TiedPrior, rv_semiamp_per_semi_major_axis, tied
-from harv.stats import MarginalizedLinear
 from harv.stats.marginalized import (
-    DiagonalMarginalizedLinear,
-    GeneralizedMarginalizedLinear,
+    MarginalizedDist,
     ResolvedLinearPrior,
     build_marginalized,
 )
@@ -421,11 +419,7 @@ class JointModel(eqx.Module):
 
     def _joint_log_prob(
         self,
-        marg_dist: (
-            DiagonalMarginalizedLinear
-            | MarginalizedLinear
-            | GeneralizedMarginalizedLinear
-        ),
+        marg_dist: MarginalizedDist,
         y_joint: jax.Array,
         global_cols: list[tuple[str, str | None]],
     ) -> jax.Array:
@@ -812,7 +806,7 @@ class JointModel(eqx.Module):
         data: AbstractDatasetContainer,
         linear_priors: dict[str, Any] | None,
     ) -> tuple[
-        DiagonalMarginalizedLinear | MarginalizedLinear | GeneralizedMarginalizedLinear,
+        MarginalizedDist,
         jax.Array,
         list[tuple[str, str | None]],
         dict[str, dict[str, Any]],
