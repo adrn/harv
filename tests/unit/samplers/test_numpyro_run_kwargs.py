@@ -14,7 +14,7 @@ from unxt import Q
 
 import harv
 import harv.models as hm
-from harv.samplers.numpyro import _latent_site_names
+from harv.samplers.numpyro import _latent_sites
 
 TINY = {"num_chains": 1, "num_warmup": 5, "num_samples": 10}
 
@@ -90,8 +90,8 @@ def _toy_model() -> None:
     numpyro.sample("y", dist.Normal(a, 1.0), obs=0.5)
 
 
-def test_latent_site_names_keeps_only_unobserved_sample_sites():
-    assert _latent_site_names(_toy_model) == {"a", "b"}
+def test_latent_sites_keeps_only_unobserved_sample_sites():
+    assert set(_latent_sites(_toy_model)) == {"a", "b"}
 
 
 @pytest.fixture

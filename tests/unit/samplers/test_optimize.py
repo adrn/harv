@@ -511,7 +511,7 @@ def test_latent_shapes():
         numpyro.sample("w", ndist.Dirichlet(jnp.ones(3)))
         numpyro.factor("ln_lik", 0.0)
 
-    assert hn._latent_shapes(model, jax.random.key(0)) == {"a": (), "w": (2,)}
+    assert hn._latent_shapes(hn._latent_sites(model)) == {"a": (), "w": (2,)}
 
 
 # ---------------------------------------------------------------------------

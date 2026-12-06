@@ -21,7 +21,7 @@ from harv import QD
 from harv.data import RVData
 from harv.kepler.orbits import rv_at_times
 from harv.models.priors import HarvPrior
-from harv.samplers.numpyro import _periodic_sites, _unconstrain_site
+from harv.samplers.numpyro import _latent_sites, _periodic_sites, _unconstrain_site
 from harv.samplers.samples import Samples
 from harv.stats import PeriodicUniform
 
@@ -84,7 +84,7 @@ def test_periodic_sites_are_the_latent_periodic_ones():
         numpyro.sample("x", dist.Uniform(0.0, TWO_PI))
         numpyro.sample("obs", PeriodicUniform(0.0, 1.0), obs=0.3)
 
-    assert _periodic_sites(model) == ["w"]
+    assert _periodic_sites(_latent_sites(model)) == ["w"]
 
 
 class _KernelBuiltError(Exception):
