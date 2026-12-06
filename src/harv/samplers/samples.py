@@ -1488,8 +1488,7 @@ class Samples(eqx.Module):
         period = self.nonlinear["period"]
         time_unit = str(period.unit)
         period_val = np.asarray(ustrip(time_unit, period))
-        time, _ = _times(data, time_unit)
-        span = float(np.ptp(time))
+        span = float(ustrip(time_unit, data.time_span))
         p_min = float(np.min(period_val))
         delta = 4.0 * p_min**2 / (2.0 * np.pi * span)
         return bool(np.ptp(period_val) < delta)
@@ -1612,9 +1611,8 @@ class Samples(eqx.Module):
         self._require_shared_period("periods_spanned")
         period = self.nonlinear["period"]
         time_unit = str(period.unit)
-        time, _ = _times(data, time_unit)
         period_val = np.asarray(ustrip(time_unit, period))
-        return float(np.ptp(time)) / period_val
+        return float(ustrip(time_unit, data.time_span)) / period_val
 
     def phase_coverage_per_period(
         self, data: AbstractData | AbstractDatasetContainer

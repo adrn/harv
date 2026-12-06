@@ -53,7 +53,7 @@ from harv.models.extensions.base import AbstractExtension
 from harv.models.parameterizations.fourier import FourierGaiaAstrometry, FourierRV
 from harv.models.priors import HarvPrior
 from harv.models.rv import RVModel
-from harv.periodogram.grid import _data_time_span, frequency_grid
+from harv.periodogram.grid import frequency_grid
 from harv.samplers._prior_resolution import (
     effective_linear_prior_from_prior,
     validate_extension_priors,
@@ -712,7 +712,7 @@ def periodogram(
         frequency=grid,
         delta_ln_likelihood=total_delta,
         ln_likelihood_base=total_lnl0,
-        time_span=Q(_data_time_span(data, time_unit), time_unit),
+        time_span=data.time_span.uconvert(time_unit),
         time_ref=time_ref,
         per_dataset=per_dataset if is_container else None,
         n_terms=eff_terms,

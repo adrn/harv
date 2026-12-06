@@ -294,6 +294,11 @@ array (barycentric TCB) and an optional keyword-only `time_ref` reference epoch
 observed quantities and their uncertainties. Declares abstract class variables
 `_obs_name` and `_err_name` that point to the observation and error field names.
 
+`AbstractData` exposes `n_obs` (the number of observations; the length of
+`time`) and `time_span` (the time baseline, `max(time) - min(time)`, as a time
+`Quantity` in the unit of `time`). `time_span` is jit/vmap-safe, including under
+`jax.vmap` over stacked datasets.
+
 ### `GaiaAstrometryData`
 
 `GaiaAstrometryData` (via `AbstractAstrometryData`) stores the Gaia epoch astrometry
@@ -360,9 +365,6 @@ arguments are forwarded to `ax.errorbar()` and override the defaults.
   `(time - time_ref) / phase_fold mod 1` (orbital phase in \[0, 1)) instead of absolute
   time. Mutually exclusive with `relative_to_time_ref`.
 
-`AbstractData` exposes `n_obs` (the number of observations; the length of
-`time`).
-
 ### Indexing data objects
 
 All concrete `AbstractData` subclasses (`RVData`, `GaiaAstrometryData`) support
@@ -398,7 +400,10 @@ inherits the shared implementation on `AbstractDatasetContainer`. `SourceData.pl
 raises `TypeError` if the contained datasets are not all the same concrete type, since
 overlaying heterogeneous datasets (e.g. RV in km/s and astrometry in mas) on one axes
 is meaningless. Use `get_datasets_by_type(...)` to filter first if needed. All
-datasets share one `time_ref`, see §Shared reference epoch.
+datasets share one `time_ref`, see §Shared reference epoch. `time_span` is the
+baseline across all datasets (the latest observation in any dataset minus the
+earliest), in the first dataset's time unit, and is jit/vmap-safe like
+`AbstractData.time_span`.
 
 **Important:** `SourceData` is for heterogeneous or multi-instrument data for a
 *single stellar photocenter*. It is *not* the right container for SB2 systems (see
@@ -430,6 +435,7 @@ already enforces one), plus:
 
 - `time_ref` — delegates to the first component's `time_ref` (all components share
   it, see §Shared reference epoch)
+- `time_span` — the baseline across all components, as for `SourceData`
 - `_get_obs()` — concatenates observations across all components (key order)
 - `_get_obs_err()` — concatenates uncertainties across all components (key order)
 

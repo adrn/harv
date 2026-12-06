@@ -15,6 +15,7 @@ from typing import Any, ClassVar
 
 import equinox as eqx
 import numpy as np
+import quaxed.numpy as jnp
 from unxt import AbstractQuantity, Q
 from unxt.quantity import ustrip
 
@@ -52,6 +53,26 @@ class AbstractData(eqx.Module):
     def n_obs(self) -> int:
         """Number of times / epochs / observations."""
         return len(self.time)
+
+    @property
+    def time_span(self) -> ScalarQTime:
+        """Time baseline, ``max(time) - min(time)``, in the unit of ``time``.
+
+        Safe under ``jax.jit`` and ``jax.vmap`` (see spec §Data layer).
+
+        Examples
+        --------
+        >>> from unxt import Q
+        >>> from harv import RVData
+        >>> data = RVData(
+        ...     time=Q([20.0, 0.0, 50.0], "day"),
+        ...     rv=Q([1.0, -2.0, 0.5], "km/s"),
+        ...     rv_err=Q([0.5, 0.5, 0.5], "km/s"),
+        ... )
+        >>> data.time_span
+        Quantity(Array(50., dtype=float64), unit='d')
+        """
+        return jnp.max(self.time) - jnp.min(self.time)
 
     def __getitem__(self, key: Any) -> "AbstractData":
         """Return a new dataset with observations sliced along the time axis.

@@ -13,6 +13,8 @@ from typing import Any, TypeVar, cast
 
 import equinox as eqx
 import jax
+import quaxed.numpy as jnp
+from unxt import Q, ustrip
 
 from harv.custom_types import ScalarQTime
 from harv.data.datasets import (
@@ -48,6 +50,28 @@ class AbstractDatasetContainer(eqx.Module):
         ``__init__`` (see spec §Shared reference epoch).
         """
         return next(iter(self._datasets.values())).time_ref
+
+    @property
+    def time_span(self) -> ScalarQTime:
+        """Time baseline across all datasets, in the first dataset's time unit.
+
+        The latest observation in any dataset minus the earliest. Safe under
+        ``jax.jit`` and ``jax.vmap`` (see spec §``SourceData``).
+
+        Examples
+        --------
+        >>> from unxt import Q
+        >>> from harv import RVData
+        >>> from harv.data.containers import SourceData
+        >>> def rv(time):
+        ...     return RVData(time=Q(time, "day"), rv=Q([1.0, 2.0], "km/s"),
+        ...                   rv_err=Q([0.1, 0.1], "km/s"))
+        >>> SourceData(keck=rv([0.0, 10.0]), hires=rv([5.0, 100.0])).time_span
+        Quantity(Array(100., dtype=float64), unit='d')
+        """
+        unit = next(iter(self._datasets.values())).time.unit
+        time = jnp.concatenate([jnp.ravel(ustrip(unit, d.time)) for d in self.values()])
+        return Q(jnp.max(time) - jnp.min(time), unit)
 
     def __getitem__(self, name: str) -> DatasetType:
         return self._datasets[name]
