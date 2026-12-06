@@ -497,7 +497,12 @@ class TestRunWithSamplesFromHdf5:
         )
         whole = sampler.run_with_samples(_rv_data(), Samples.from_hdf5(path), **kwargs)
         np.testing.assert_array_equal(streamed["period"].value, whole["period"].value)
-        np.testing.assert_array_equal(streamed.ln_likelihood, whole.ln_likelihood)
+        # The same rows, but evaluated by different compiled programs (one batch at
+        # a time from disk vs. the batched loop in memory), so the log-likelihoods
+        # agree to rounding, not bit for bit: on Linux CPUs one can differ by an ulp.
+        np.testing.assert_allclose(
+            streamed.ln_likelihood, whole.ln_likelihood, rtol=1e-12, atol=0
+        )
         for name in ("ln_Z_int", "ln_Z_int_ess", "weight_captured"):
             np.testing.assert_allclose(
                 streamed.metadata[name], whole.metadata[name], rtol=1e-10
