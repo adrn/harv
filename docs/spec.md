@@ -2854,6 +2854,10 @@ Three checks raise a `ValueError`, and eigenvalues are never clipped:
   above `d · eps · max|λ|` (`d` the dimension, `eps` the float epsilon). BFGS stopped
   at a saddle or on a direction the posterior is flat along, and the error suggests
   starting nearer the mode, e.g. from `optimize`.
+  A near-circular orbit under `StandardRV` is the common flat case: at `e ≈ 0` the data
+  constrain only the combination of `arg_peri` and `phase_peri`, and their
+  `PeriodicUniform` priors (whose transform is rotation-invariant) add no curvature
+  along it. Fit such orbits with `SqrtEccRV`, whose `mean_longitude` the data pin.
 
 Only the marginalized model is supported, as for `optimize`.
 

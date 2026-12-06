@@ -178,5 +178,7 @@ Warmup still adapts it from its draws, so it only has to be a good start; add
 `"adapt_mass_matrix": False` to keep it for the whole run. `inverse_mass_matrix` raises
 an error if the curvature cannot be evaluated (the model returns NaN or inf there) or is
 not positive definite (the optimizer stopped at a saddle or along a flat direction), and
-with `verbose=True` it warns if the optimizer did not converge. It is not the default
+with `verbose=True` it warns if the optimizer did not converge. A near-circular orbit
+fit with `StandardRV` has such a flat direction (only `arg_peri` plus the phase is
+constrained), so use `SqrtEccRV` for those. It is not the default
 because a posterior with several modes has no single curvature to start from.

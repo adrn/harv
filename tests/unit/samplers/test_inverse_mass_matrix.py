@@ -63,6 +63,10 @@ def case():
         period_max=Q(100.0, "day"),
         sigma_K0=Q(30.0, "km/s"),
         sigma_v0=Q(30.0, "km/s"),
+        # A plain Uniform, not the default PeriodicUniform: the covariance test
+        # maps NUTS draws back to unconstrained space, and a periodic site's
+        # draws keep only the angle, not the radius of its 2-D point.
+        mean_longitude=QD(dist.Uniform(0.0, 2 * math.pi), "rad"),
     )
     sampler = NumpyroSampler(prior, RVModel(parameterization=hm.SqrtEccRV()))
     # The true orbit, nudged off it.
@@ -110,7 +114,7 @@ def fixed_metric_run(case):
 def test_shape_symmetric_positive_definite(case):
     sampler, data, _, best, m = case
     _, model, _ = sampler._marginalized_inits(best, data)
-    shapes = hn._latent_shapes(model, jax.random.key(0))
+    shapes = hn._latent_shapes(hn._latent_sites(model))
     d = sum(math.prod(s) for s in shapes.values())
 
     assert list(m) == [SITES]
@@ -168,7 +172,7 @@ def test_saddle_raises(case, monkeypatch):
     """A Hessian with a negative eigenvalue raises; nothing is clipped."""
     sampler, data, _, best, _ = case
     _, model, init = sampler._marginalized_inits(best, data)
-    u0, _, _ = hn._ravel_inits(init, hn._latent_shapes(model, jax.random.key(0)), 1)
+    u0, _, _ = hn._ravel_inits(init, hn._latent_shapes(hn._latent_sites(model)), 1)
     signs = jnp.array([1.0, -1.0, 1.0, 1.0])
 
     def saddle(model, args, kwargs, params):
@@ -280,7 +284,10 @@ def test_edge_of_support_variance_is_order_one(jitter_case):
     assert float(best.nonlinear["jitter"].value[0]) < 1e-3  # the edge case
     m = sampler.inverse_mass_matrix(best, data)
     (sites,) = m
-    j = sites.index("jitter")
+    # arg_peri and phase_peri are PeriodicUniform, two coordinates each.
+    _, model, _ = sampler._marginalized_inits(best, data)
+    shapes = hn._latent_shapes(hn._latent_sites(model))
+    j = sum(math.prod(shapes[s]) for s in sites[: sites.index("jitter")])
     var = float(m[sites][j, j])
     assert 0.1 < var < 10.0
 
@@ -296,3 +303,27 @@ def test_edge_of_support_variance_is_order_one(jitter_case):
     nuts_var = float(np.var(np.log(np.asarray(post.nonlinear["jitter"].value))))
     # The log-jitter posterior is skewed, so the Laplace width is only close.
     assert 0.25 < var / nuts_var < 4.0
+
+
+def test_numpyro_accepts_periodic_sites(jitter_case):
+    """The default angle priors are 2-D sites; numpyro takes their layout."""
+    sampler, data, best = jitter_case
+    m = sampler.inverse_mass_matrix(best, data)
+    (sites,) = m
+    assert m[sites].shape == (7, 7)  # 2 + 1 + 1 + 1 + 2: two periodic sites
+    post = sampler.run(
+        data,
+        init_samples=best,
+        key=jax.random.key(2),
+        num_chains=1,
+        num_warmup=20,
+        num_samples=20,
+        progress_bar=False,
+        kernel_kwargs={
+            "dense_mass": True,
+            "inverse_mass_matrix": m,
+            "adapt_mass_matrix": False,
+        },
+    )
+    for name, q in post.nonlinear.items():
+        assert np.isfinite(np.asarray(q.value)).all(), name

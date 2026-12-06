@@ -991,26 +991,26 @@ class NumpyroSampler(AbstractSampler):
         >>> import jax
         >>> import jax.numpy as jnp
         >>> from unxt import Q
-        >>> from harv import NumpyroSampler, RVData, RVModel, Samples, StandardRV
+        >>> from harv import NumpyroSampler, RVData, RVModel, Samples, SqrtEccRV
         >>> t = jnp.linspace(0.0, 100.0, 24)
         >>> data = RVData(
         ...     time=Q(t, "day"),
         ...     rv=Q(5.0 * jnp.sin(2 * jnp.pi * t / 30.0), "km/s"),
         ...     rv_err=Q(jnp.full(24, 0.5), "km/s"),
         ... )
-        >>> prior = StandardRV().default_prior(
+        >>> prior = SqrtEccRV().default_prior(  # a near-circular orbit: SqrtEccRV
         ...     period_min=Q(10.0, "day"),
         ...     period_max=Q(100.0, "day"),
         ...     sigma_K0=Q(20.0, "km/s"),
         ...     sigma_v0=Q(20.0, "km/s"),
         ... )
-        >>> sampler = NumpyroSampler(prior, RVModel())
+        >>> sampler = NumpyroSampler(prior, RVModel(parameterization=SqrtEccRV()))
         >>> warm = Samples(  # e.g. one rejection sample
         ...     nonlinear={
         ...         "period": Q(jnp.array([30.2]), "day"),
-        ...         "eccentricity": Q(jnp.array([0.1]), ""),
-        ...         "phase_peri": Q(jnp.array([0.3]), ""),
-        ...         "arg_peri": Q(jnp.array([1.0]), "rad"),
+        ...         "sqrte_cosw": Q(jnp.array([0.1]), ""),
+        ...         "sqrte_sinw": Q(jnp.array([0.1]), ""),
+        ...         "mean_longitude": Q(jnp.array([1.0]), "rad"),
         ...     },
         ...     linear={
         ...         "rv_semiamp": Q(jnp.array([5.0]), "km/s"),
@@ -1023,9 +1023,9 @@ class NumpyroSampler(AbstractSampler):
         >>> best = sampler.optimize(warm, data, key=key_opt).map_sample()
         >>> m = sampler.inverse_mass_matrix(best, data)
         >>> list(m)
-        [('arg_peri', 'eccentricity', 'period', 'phase_peri')]
-        >>> m["arg_peri", "eccentricity", "period", "phase_peri"].shape
-        (4, 4)
+        [('mean_longitude', 'period', 'sqrte_cosw,sqrte_sinw')]
+        >>> m["mean_longitude", "period", "sqrte_cosw,sqrte_sinw"].shape
+        (5, 5)
         >>> mcmc = sampler.run(  # doctest: +SKIP
         ...     data,
         ...     init_samples=best,
