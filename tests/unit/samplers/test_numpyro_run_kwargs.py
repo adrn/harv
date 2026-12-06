@@ -94,6 +94,14 @@ def test_latent_sites_keeps_only_unobserved_sample_sites():
     assert set(_latent_sites(_toy_model)) == {"a", "b"}
 
 
+def test_latent_sites_of_a_model_with_none_is_empty():
+    def null_model() -> None:
+        numpyro.factor("ln_lik", -1.0)
+        numpyro.sample("y", dist.Normal(0.0, 1.0), obs=0.5)
+
+    assert _latent_sites(null_model) == {}
+
+
 @pytest.fixture
 def init_keys(monkeypatch):
     """Record the init_params keys NumpyroSampler.run hands to MCMC.run."""
