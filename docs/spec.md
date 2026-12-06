@@ -2275,6 +2275,7 @@ sampling efficient.
 | `verbose`            | `bool` (static)                        | Emit advisory warnings (default: `False`)                    |
 | `batch_size`         | `int` (static)                         | Samples vmapped at once (default: 100,000)                   |
 | `min_evidence_ess`   | `float` (static)                       | Evidence-ESS bar for the under-resolution warning (default: 3.0; see "Interpreting acceptance") |
+| `max_samples_in_memory` | `int \| None` (static)             | Most prior draws `run` holds at once; above it `run` works in chunks (default: `None`, no limit; see §`run`) |
 
 `get_extensions()` walks the attached model: returns `model.extensions` for a
 single component model, or `dict[component_name, tuple[Extension, ...]]` for a
@@ -2285,7 +2286,8 @@ single component model, or `dict[component_name, tuple[Extension, ...]]` for a
 
 1. **Prior sampling.** Draw `n_prior_samples` from the nonlinear priors in
    `HarvPrior`. Also samples any non-Gaussian explicit linear params and
-   jitter parameters from their priors.
+   jitter parameters from their priors. With `max_samples_in_memory` set and
+   exceeded, steps 1-3 run chunk by chunk (see §`run`).
 
 1. **Likelihood evaluation** (batched). For each batch of `batch_size` samples,
    wrap unit-bearing parameters as `Quantity` objects and evaluate
@@ -2380,6 +2382,54 @@ component name (e.g. `SourceData(rv=rv_data, astro=astro_data)`). Passing a bare
   posterior at all: `ESS ≲ 10` means it did not, and the result is a
   localization rather than a posterior. The under-resolution warning is
   emitted regardless of this flag; see "Interpreting acceptance" below.
+
+**Libraries larger than memory (`max_samples_in_memory`).** By default `run`
+holds the whole library at once: every drawn parameter, its log-likelihood and
+its rejection uniform. That is about 100 bytes per draw at peak for the
+four-parameter `StandardRV` prior (`benchmarks/test_rejection_memory.py`, results
+in `benchmarks/results/memory/m4max-cpu.json`), so 10⁹ draws do not fit on a
+48 GB GPU. With `max_samples_in_memory = C` and `n_prior_samples > C`, `run`
+draws and evaluates the library in `ceil(n_prior_samples / C)` chunks of `C`
+draws and keeps only a running summary between chunks:
+
+- the sums `logsumexp(ln L)` and `logsumexp(2 ln L)`, `max ln L` and the
+  count, from which the evidence statistics follow exactly;
+- with `top_k`, the best `top_k` rows so far, merged chunk by chunk with
+  earlier rows first on ties, so the selection is the one a single top-K over
+  the concatenated chunks makes;
+- for rejection, the rows that pass the accept test `u < exp(ln L - max ln L)`
+  against the running maximum, with their uniforms. The maximum only rises, so
+  a row that fails once fails at the end, and the row holding the maximum
+  always passes (`u < 1`). After the last chunk the kept rows are exactly the
+  rows the same test accepts against the overall maximum, in library order, and
+  a non-finite maximum accepts nothing. `max_posterior_samples` then subsamples
+  this set with the same `jax.random.choice` call as the unchunked path, but
+  on the host, so only the rows it keeps are copied to the device.
+
+The results are exact for the library drawn, but the library is a different
+draw. Chunk `i` takes its prior draws from `jax.random.fold_in(sample_key, i)`
+and its uniforms from `jax.random.fold_in(rej_key, i)`, where
+`sample_key, rej_key = jax.random.split(key)`, so a chunked run and an
+unchunked run with the same key return different (equally valid) samples.
+`ignore_non_finite` is applied to each chunk before it is reduced. Full chunks
+share one compiled shape. The last chunk is drawn at its own size, padded to a
+multiple of `batch_size` and trimmed like an unchunked run, so it costs one more
+compilation and fewer than `batch_size` extra draws. Each chunk is reduced
+before the next is drawn (the loop waits for the device), so no more than one
+chunk is live at a time. With `n_prior_samples <= C`, or the default `None`,
+`run` takes the unchunked path, and its output is bit-identical to a sampler
+without the field set.
+
+Peak memory is then about one chunk plus the kept rows. The `top_k` rows stay
+on the device; the rejection candidates, whose count changes every chunk, are
+kept in host memory. Under a nearly flat likelihood most rows pass the
+rejection test, so the rejection candidates can still grow toward the whole
+library; `top_k` keeps exactly `top_k` rows.
+`run_with_samples` ignores the field: an in-memory library is already in
+memory, and an HDF5 library is always streamed `batch_size` rows at a time
+through the same reduction (§`run_with_samples`). Errors: `ValueError` at
+construction if `max_samples_in_memory` is not a positive integer multiple of
+`batch_size`, and from `run` if `top_k` exceeds it.
 
 
 ### Interpreting acceptance
@@ -2487,6 +2537,10 @@ can starve a full node of memory bandwidth. The default of 100,000 remains a
 reasonable starting point on CPU; tune it under the contention you will actually
 run. See `docs/at-scale.md`.
 
+`batch_size` bounds the likelihood's working set, not the library: `run` still
+holds every draw and its log-likelihood until selection. `max_samples_in_memory`
+bounds that (§`run`), and must be a multiple of `batch_size`.
+
 **Multiple devices.** `RejectionSampler` uses every local device
 (`jax.local_devices()`) with no option to set. Each likelihood batch is split across
 them with `jax.shard_map`, and `run`'s prior draws are split across them too.
@@ -2580,7 +2634,21 @@ sampler.run_with_samples(
 - `str | os.PathLike` — path to an HDF5 cache (see `make_prior_cache`). The
   file is streamed `batch_size` rows at a time via contiguous h5py slices, so
   the file may be much larger than RAM. Same key handling as the in-memory
-  branch: missing keys raise, extra keys are ignored.
+  branch: missing keys raise, extra keys are ignored. Each batch goes through
+  the running reduction `run` uses for chunks under `max_samples_in_memory`
+  (§`run`): the evidence sums, and either the running best `top_k` rows
+  (earlier-read rows first on ties, so the selection is identical to one top-K
+  over the rows in the order they were read) or the rejection candidates. So
+  memory does not grow with the library size, except that the rejection
+  candidates can approach the whole library under a nearly flat likelihood.
+  The rejection uniforms for the batch at file position `b` come from
+  `jax.random.fold_in(rej_key, b)`, with `rej_key = jax.random.fold_in(key, 1)`
+  here (the in-memory branch draws its uniforms from the same `rej_key`). So
+  which rows are accepted does not depend on `randomize_prior_order`, but their
+  order does, and so does everything assigned by position in that order: the
+  conditional linear draws (one key per row) and the rows `max_posterior_samples`
+  keeps. The accepted rows are not the ones the in-memory branch accepts for the
+  same library and key, which draws one uniform array for the whole library.
 
 Both branches return parameters in declaration order: the prior's nonlinear
 parameters, then the extensions', then any explicitly sampled linear ones. The
@@ -2589,7 +2657,9 @@ whatever `PYTHONHASHSEED` is (results written by separate processes, as in
 harv-hq's shards, must agree on it).
 
 `randomize_prior_order` (HDF5 path only): when `True` (default), batch *order*
-is permuted via `jax.random.permutation(key, n_batches)`. Each
+is permuted via `jax.random.permutation(jax.random.fold_in(key, 4), n_batches)`
+(`fold_in(key, 2)` and `fold_in(key, 3)` seed the linear draws and the
+`max_posterior_samples` subsample). Each
 batch is still a single contiguous h5py slice — no random seeks, no read
 amplification. Set to `False` for strictly sequential reads (reproducibility /
 debugging).
@@ -2597,8 +2667,9 @@ debugging).
 The other keyword arguments behave exactly as on `run`. This is the intended
 entry point for `top_k`: one shared prior library, one call per system, exactly
 `top_k` rows out of every call. Top-K selection depends only on the
-log-likelihoods, so it selects the same library draws either way and is
-unaffected by `randomize_prior_order`.
+log-likelihoods, so it selects the same library draws whatever
+`randomize_prior_order` is, up to ties: rows with equal log-likelihoods (e.g.
+`-inf`) are kept in read order.
 
 ### Building a prior cache (`make_prior_cache`)
 
@@ -4122,6 +4193,36 @@ a single shared `make_prior_cache` library. A planned utility would take a
 shared prior cache and, per source, resample/reweight the period column to a
 tailored interim prior — combining the cache's one-time prior-draw cost with
 per-source period priors.
+
+### Streaming prior-cache loop performance
+
+Two known costs in `RejectionSampler._evaluate_from_hdf5`, the batch loop behind
+`run_with_samples` on an HDF5 cache. Their sum has been measured once, on CPU
+(end of the first item); the `benchmarks/` harness is where to measure them
+properly, on GPU for the first.
+
+1. **The rejection path serializes reads and compute.** It needs the number of
+   candidates that survive each batch, which waits for the device. Without
+   that, JAX dispatch is asynchronous, so the h5py read of the next batch
+   overlaps the current likelihood evaluation; with it, the two alternate.
+   Option: prune the rejection candidates only every N batches. Measured on CPU
+   (jax 0.11.2, an Apple M4 Max shared with other jobs, a 200,000-row RV cache,
+   a broad posterior that accepts 19% of draws, `batch_size=1000`, fastest of
+   five warm calls): 1.3-1.6 s for the earlier keep-every-row path, 1.8-1.9 s
+   streamed. Jitting `_accept_mask` made no difference beyond that scatter.
+   Under heavier contention the same pair took 6 s and 11 s, since per-batch
+   dispatch suffers most from a busy machine. With `batch_size=10_000` the two
+   took the same time.
+1. **Per-batch merge overhead.** Each batch issues about three small eager ops
+   per parameter (a gather of the batch's surviving rows, then a concatenate and
+   a gather to merge them with the kept rows), and `_top_k_indices` recompiles
+   for every new `(input length, k)` while the kept buffer is filling and
+   wherever a partial batch lands under random order. This matters for a small
+   `batch_size` over a large library (thousands of batches). Option: one
+   `eqx.filter_jit` merge over the whole dict with a fixed buffer of
+   `2 * top_k` rows. Routing in-memory `Samples` libraries through the same loop
+   would also remove the separate full-array top-k/evidence path and the
+   `evidence_stats` override on `_finalize_posterior`.
 
 ### Periodogram for 2-d astrometry
 

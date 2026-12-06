@@ -2,9 +2,10 @@
 
 Runs in subprocesses: the number of host CPU devices is fixed when JAX first
 initializes, so a multi-device run cannot be staged inside the test process. Each
-probe runs every rejection path (``run``, in-memory and HDF5 ``run_with_samples``)
-at one device count; the test compares a sharded probe against the one-device
-probe (spec §``batch_size`` and GPU support).
+probe runs every rejection path (``run``, chunked ``run`` under
+``max_samples_in_memory``, in-memory and HDF5 ``run_with_samples``) at one device
+count; the test compares a sharded probe against the one-device probe (spec
+§``batch_size`` and GPU support).
 """
 
 import json
@@ -57,13 +58,36 @@ PROBE = textwrap.dedent("""
         rws_hdf5 = sampler.run_with_samples(
             data, sys.argv[2], key=jax.random.key(2), top_k=20
         )
+        rws_hdf5_rejected = sampler.run_with_samples(
+            data, sys.argv[2], key=jax.random.key(2)
+        )
+        # Chunks of 500, 500 and a trimmed 400.
+        chunked = harv.RejectionSampler(
+            prior, harv.RVModel(), batch_size=500, max_samples_in_memory=500
+        )
+        run_chunked = chunked.run(
+            data, key=jax.random.key(0), n_prior_samples=1400, top_k=20
+        )
+        chunked_rejected = chunked.run(
+            data, key=jax.random.key(0), n_prior_samples=1400
+        )
         mesh = rejection._device_mesh(500)
         mesh7_is_none = rejection._device_mesh(7) is None
 
-    results = {"run_top_k": run_top_k, "rws_memory": rws_memory, "rws_hdf5": rws_hdf5}
+    results = {
+        "run_top_k": run_top_k,
+        "rws_memory": rws_memory,
+        "rws_hdf5": rws_hdf5,
+        "run_chunked": run_chunked,
+    }
+    rejections = {
+        "run": rejected,
+        "rws_hdf5": rws_hdf5_rejected,
+        "run_chunked": chunked_rejected,
+    }
     arrays = [
         a
-        for s in (*results.values(), rejected)
+        for s in (*results.values(), *rejections.values())
         for a in (
             *(q.value for q in s.nonlinear.values()),
             *(q.value for q in s.linear.values()),
@@ -93,7 +117,7 @@ PROBE = textwrap.dedent("""
             }
             for name, s in results.items()
         },
-        "n_accepted": rejected.n_samples,
+        "n_accepted": {name: s.n_samples for name, s in rejections.items()},
         "devices_per_array": sorted({len(a.sharding.device_set) for a in arrays}),
         "uncommitted": uncommitted,
         "warnings": [
@@ -127,13 +151,14 @@ def test_sharded_run_matches_one_device(n, n_shards, tmp_path_factory):
     base, out = _probe(1, tmp_path_factory), _probe(n, tmp_path_factory)
     assert out["n_devices"] == n
     assert out["n_shards"] == n_shards
-    for path in ("run_top_k", "rws_memory", "rws_hdf5"):
+    for path in ("run_top_k", "rws_memory", "rws_hdf5", "run_chunked"):
         assert out[path]["keys"] == base[path]["keys"]  # declaration order kept
         assert out[path]["period"] == base[path]["period"]  # identical draws
         np.testing.assert_allclose(
             out[path]["ln_likelihood"], base[path]["ln_likelihood"], rtol=1e-10
         )
     assert out["n_accepted"] == base["n_accepted"]
+    assert min(base["n_accepted"].values()) > 0
     assert out["devices_per_array"] == [1]
     assert out["uncommitted"]
     # batch_size=500 splits over 2 of 3 devices; 7 has no divisor <= n but 1.

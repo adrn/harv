@@ -379,7 +379,13 @@ class TestRunWithSamplesInMemory:
 
 class TestRunWithSamplesFromHdf5:
     def test_disk_matches_in_memory_sequential(self, tmp_path: Path):
-        """With randomize_prior_order=False, disk path and in-memory must agree."""
+        """Disk and in-memory paths read the same rows with the same likelihoods.
+
+        Their accepted rows differ: the disk path draws its rejection uniforms
+        per batch, the in-memory path one array for the whole library (spec
+        §``run_with_samples``). So compare what both compute from the whole
+        library, and check the disk path accepts library rows only.
+        """
         prior = _rv_prior_with_jitter()
         model = RVModel(extensions=(Jitter(obs_unit="km/s"),))
         sampler = RejectionSampler(prior, model, batch_size=200)
@@ -396,16 +402,20 @@ class TestRunWithSamplesFromHdf5:
         loaded = Samples.from_hdf5(path)
 
         data = _rv_data()
+        kwargs = {"key": jax.random.key(42), "return_evidence_stats": True}
         disk = sampler.run_with_samples(
-            data, path, key=jax.random.key(42), randomize_prior_order=False
+            data, path, randomize_prior_order=False, **kwargs
         )
-        mem = sampler.run_with_samples(data, loaded, key=jax.random.key(42))
+        mem = sampler.run_with_samples(data, loaded, **kwargs)
 
-        # Same set of accepted samples (same seed, same sample order, same logL).
-        assert disk.n_samples == mem.n_samples
-        np.testing.assert_allclose(
-            np.sort(np.asarray(disk["period"].value)),
-            np.sort(np.asarray(mem["period"].value)),
+        for name in ("ln_Z_int", "ln_Z_int_ess", "max_ln_likelihood"):
+            np.testing.assert_allclose(
+                disk.metadata[name], mem.metadata[name], rtol=1e-10
+            )
+        assert disk.metadata["n_prior_samples"] == mem.metadata["n_prior_samples"]
+        assert disk.n_samples > 0
+        assert set(np.asarray(disk["period"].value)) <= set(
+            np.asarray(loaded["period"].value)
         )
 
     def test_parameter_order_is_the_declaration_order(self, tmp_path: Path):
@@ -427,8 +437,12 @@ class TestRunWithSamplesFromHdf5:
             )
             assert list(samples.nonlinear) == expected
 
-    def test_randomize_does_not_change_n_samples_dramatically(self, tmp_path: Path):
-        """randomize_prior_order=True still produces a valid posterior."""
+    def test_randomize_accepts_the_same_rows(self, tmp_path: Path):
+        """Read order changes only the order of the accepted rows.
+
+        A batch's rejection uniforms are keyed by its position in the file, not
+        by when it is read (spec §``run_with_samples``).
+        """
         prior = _rv_prior()
         sampler = RejectionSampler(prior, RVModel(), batch_size=200)
 
@@ -447,12 +461,48 @@ class TestRunWithSamplesFromHdf5:
         disk_seq = sampler.run_with_samples(
             data, path, key=jax.random.key(42), randomize_prior_order=False
         )
-        # Acceptance counts may differ (per-position uniforms hit different
-        # rows), but should be within a reasonable factor of each other.
-        assert disk_rand.n_samples > 0
-        assert disk_seq.n_samples > 0
-        ratio = disk_rand.n_samples / max(disk_seq.n_samples, 1)
-        assert 0.5 < ratio < 2.0
+        assert disk_seq.n_samples > 1
+        np.testing.assert_array_equal(
+            np.sort(np.asarray(disk_rand["period"].value)),
+            np.sort(np.asarray(disk_seq["period"].value)),
+        )
+
+    def test_max_posterior_samples_keeps_the_same_rows(self, tmp_path: Path):
+        """Trimming the candidates on the host picks the device-side subset."""
+        prior = _rv_prior()
+        sampler = RejectionSampler(prior, RVModel(), batch_size=200)
+        path = tmp_path / "cache.h5"
+        make_prior_cache(prior, RVModel(), 2000, path, key=jr.key(0), batch_size=200)
+        key = jax.random.key(42)
+        full = sampler.run_with_samples(_rv_data(), path, key=key)
+        capped = sampler.run_with_samples(
+            _rv_data(), path, key=key, max_posterior_samples=3
+        )
+        assert full.n_samples > 3
+        idx = jr.choice(jr.fold_in(key, 3), full.n_samples, (3,), replace=False)
+        np.testing.assert_array_equal(capped["period"].value, full["period"].value[idx])
+
+    # 600 > batch_size: the first batches are kept whole before any pruning.
+    @pytest.mark.parametrize("top_k", [64, 600])
+    def test_streamed_top_k_matches_the_whole_library(self, tmp_path: Path, top_k: int):
+        """Merging per batch picks the same rows, in the same order, as one top-k
+        over the in-memory library, with the same evidence statistics."""
+        prior = _rv_prior()
+        sampler = RejectionSampler(prior, RVModel(), batch_size=200)
+        path = tmp_path / "cache.h5"
+        make_prior_cache(prior, RVModel(), 2000, path, key=jr.key(0), batch_size=200)
+        kwargs = {"key": jax.random.key(1), "top_k": top_k}
+        streamed = sampler.run_with_samples(
+            _rv_data(), path, randomize_prior_order=False, **kwargs
+        )
+        whole = sampler.run_with_samples(_rv_data(), Samples.from_hdf5(path), **kwargs)
+        np.testing.assert_array_equal(streamed["period"].value, whole["period"].value)
+        np.testing.assert_array_equal(streamed.ln_likelihood, whole.ln_likelihood)
+        for name in ("ln_Z_int", "ln_Z_int_ess", "weight_captured"):
+            np.testing.assert_allclose(
+                streamed.metadata[name], whole.metadata[name], rtol=1e-10
+            )
+        assert streamed.metadata["n_prior_samples"] == 2000
 
     def test_path_can_be_str_or_pathlike(self, tmp_path: Path):
         """run_with_samples accepts both ``str`` and ``Path``."""
