@@ -46,7 +46,6 @@ from harv.models.component import (
 )
 from harv.models.joint import JointModel
 from harv.models.priors import HarvPrior
-from harv.samplers._prior_resolution import explicit_linear_names
 from harv.samplers.base import AbstractSampler, _validate_data
 from harv.samplers.rejection import (
     _CALLER_FRAME_SKIP,
@@ -59,24 +58,43 @@ __all__ = ("NumpyroSampler",)
 
 
 def _latent_site_names(numpyro_model: Callable[[], None]) -> set[str]:
-    """Names of *numpyro_model*'s unobserved sample sites, from one abstract trace.
+    """Names of *numpyro_model*'s unobserved sample sites, from one seeded trace.
 
-    Traced under ``jax.eval_shape``, so the model's likelihood is never computed.
+    A concrete trace, not ``jax.eval_shape``: a user's ``extra_model`` may read
+    concrete values, as it may under numpyro's own initialization.
     """
-    names: set[str] = set()
+    sites = numpyro.handlers.trace(
+        numpyro.handlers.seed(numpyro_model, jr.key(0))
+    ).get_trace()
+    return {
+        name
+        for name, site in sites.items()
+        if site["type"] == "sample" and not site["is_observed"]
+    }
 
-    def collect() -> None:
-        sites = numpyro.handlers.trace(
-            numpyro.handlers.seed(numpyro_model, jr.key(0))
-        ).get_trace()
-        names.update(
-            name
-            for name, site in sites.items()
-            if site["type"] == "sample" and not site["is_observed"]
+
+def _site_inits(
+    numpyro_model: Callable[[], None],
+    init_params: dict[str, Any],
+    extra_init_params: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Keep only the init values of *numpyro_model*'s latent sample sites.
+
+    numpyro keeps every init key as a coordinate. A key the model has no sample
+    site for (a linear parameter that is marginalized, or that ``extra_model``
+    fixes) would be a flat dimension NUTS never U-turns on, so every tree would
+    run to max depth. The keys harv built are dropped; a key the user passed in
+    *extra_init_params* raises instead of being discarded.
+    """
+    latent = _latent_site_names(numpyro_model)
+    unknown = sorted(set(extra_init_params or {}) - latent)
+    if unknown:
+        msg = (
+            f"extra_init_params has values for {unknown}, which are not sample "
+            f"sites of the model. Its sample sites are {sorted(latent)}."
         )
-
-    jax.eval_shape(collect)
-    return names
+        raise ValueError(msg)
+    return {k: v for k, v in init_params.items() if k in latent}
 
 
 def _build_all_priors(
@@ -521,12 +539,7 @@ class NumpyroSampler(AbstractSampler):
             extra_model=extra_model,
             extra_init_params=extra_init_params,
         )
-        # numpyro keeps every init key as a coordinate. A key the model has no
-        # sample site for (a linear parameter extra_model fixes, or one that is
-        # marginalized) would be a flat dimension NUTS never U-turns on, so every
-        # tree would run to max depth.
-        latent = _latent_site_names(numpyro_model)
-        init_params = {k: v for k, v in init_params.items() if k in latent}
+        init_params = _site_inits(numpyro_model, init_params, extra_init_params)
         init_params = _unconstrain_init_params(
             init_params,
             prior,
@@ -819,11 +832,11 @@ class NumpyroSampler(AbstractSampler):
         # out. On the full model that is all of them.
         if isinstance(effective_linear_prior, dict):
             explicit_linear_name_set = (
-                set(
-                    explicit_linear_names(
-                        effective_linear_prior, effective_marginalized_names
-                    )
-                )
+                {
+                    name
+                    for name in effective_linear_prior
+                    if name not in set(effective_marginalized_names or ())
+                }
                 if marginalized
                 # The full model samples *every* linear parameter as its own
                 # site, so every one of them needs an init value.

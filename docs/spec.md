@@ -2634,6 +2634,11 @@ log-likelihood, re-evaluated via `model.log_prob` over the posterior draws) and
 
 Nothing is passed to `MCMC.run`: harv sets `init_params` itself, and
 `extra_fields` would be dropped, because only `get_samples()` is read.
+`init_params` holds a value for each of the model's unobserved sample sites and
+nothing else: numpyro treats every init key as a coordinate, and a key with no
+site (a marginalized linear parameter, or one `extra_model` fixes) would be a flat
+dimension that sends every NUTS tree to its maximum depth. A key in
+`extra_init_params` that names no sample site raises `ValueError`.
 
 Two model variants are supported via `marginalized`:
 
