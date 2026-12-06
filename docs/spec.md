@@ -3232,9 +3232,10 @@ A chain therefore moves through `0 = 2π` as it does through any other angle, an
 posterior pinned at `ω ≈ 0` is sampled as one mode, where a hard-edged `Uniform`
 truncates it at the edge the chain starts on. The transform is the only place the ends
 are joined. A value outside `[low, high]` is not wrapped into it, so a warm start there
-still raises in `run`; `wrap_angles`, the sample conversions and
-`campbell_from_thiele_innes` all return angles in `[0, 2π)`, the default interval.
-Overriding an angle prior with a plain `Uniform` brings the edges back.
+still raises `ValueError` in both `run` and `optimize`; `wrap_angles`, the sample
+conversions and `campbell_from_thiele_innes` all return angles in `[0, 2π)`, the
+default interval. Overriding an angle prior with a plain `Uniform` brings the edges
+back.
 
 A posterior near the wall comes back split between values just above `low` and just
 below `high`, so a plain mean, median or percentile of the raw values (and r_hat or ESS

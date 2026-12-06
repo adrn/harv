@@ -78,6 +78,18 @@ def test_unconstrain_site_rejects_values_outside_the_interval():
         _unconstrain_site("arg_peri", jnp.array([1.0, -0.5]), support)
 
 
+def test_optimize_rejects_a_warm_start_outside_the_interval(data):
+    outside = Samples(
+        nonlinear={**INIT.nonlinear, "arg_peri": Q([-0.5], "rad")},
+        linear=INIT.linear,
+        model_type="RVModel",
+    )
+    with pytest.raises(ValueError, match="outside its prior support"):
+        harv.NumpyroSampler(PRIOR, harv.RVModel()).optimize(
+            outside, data, key=jax.random.key(0)
+        )
+
+
 def test_periodic_sites_are_the_latent_periodic_ones():
     def model():
         numpyro.sample("w", PeriodicUniform(0.0, TWO_PI))
