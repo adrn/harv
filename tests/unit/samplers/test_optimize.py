@@ -1,21 +1,25 @@
 """Tests for NumpyroSampler.optimize().
 
-Refines posterior samples to the local MAP using ``numpyro.optim.Minimize``
-(BFGS) with an :class:`AutoDelta` guide. Tests verify that refined samples
-have higher posterior density than the warm-start input and that the joint
-model path is supported.
+Refines posterior samples to the local MAP with one jitted, vmapped BFGS solve
+over all of them. Tests verify that refined samples have higher posterior
+density than the warm-start input, that batching changes neither the result
+nor the number of traces, and that the joint model path is supported.
 """
 
 import warnings
+from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+import numpyro
 import numpyro.distributions as ndist
 import pytest
+from numpyro.infer.util import log_density
 from unxt import Q
 
 import harv.models as hm
+import harv.samplers.numpyro as hn
 from harv.data import GaiaAstrometryData, RVData, SourceData
 from harv.distributions import QD
 from harv.kepler.orbits import (
@@ -31,6 +35,7 @@ from harv.kepler.orbits import (
 )
 from harv.models._helpers import _evaluate_nonlinear_log_prior
 from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.extensions import Jitter
 from harv.models.joint import JointModel
 from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
 from harv.models.priors import HarvPrior
@@ -268,6 +273,245 @@ class TestNumpyroSamplerOptimize:
         )
         with pytest.raises(ValueError, match="no samples"):
             rv_sampler.optimize(empty, rv_data_and_truth, key=jax.random.key(0))
+
+
+@pytest.fixture(scope="module")
+def rv_one_at_a_time(rv_case):
+    """rv_case's warm starts optimized one call each, and loss traces per call.
+
+    The last count is for all of them in one call. A Python side effect in
+    ``log_density``, which only the loss calls, counts the traces.
+    """
+    sampler, data, warm, _ = rv_case
+    calls: list[None] = []
+
+    def counting_log_density(*args: object, **kwargs: object) -> object:
+        calls.append(None)
+        return log_density(*args, **kwargs)
+
+    singles, counts = [], []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hn, "log_density", counting_log_density)
+        for part in [warm[i : i + 1] for i in range(warm.n_samples)] + [warm]:
+            calls.clear()
+            singles.append(sampler.optimize(part, data, key=jax.random.key(0)))
+            counts.append(len(calls))
+    return singles[:-1], counts
+
+
+class TestOptimizeBatched:
+    """All samples share one jitted, vmapped BFGS solve."""
+
+    def test_loss_traces_do_not_grow_with_samples(self, rv_one_at_a_time):
+        _, counts = rv_one_at_a_time
+        assert counts[0] > 0
+        assert counts == [counts[0]] * len(counts)
+
+    def test_batched_matches_one_at_a_time(self, rv_case, rv_one_at_a_time):
+        # Equal ln_posterior is the contract; the parameters may wander a little
+        # along a flat direction (e.g. arg_peri near e = 0).
+        *_, refined = rv_case
+        singles, _ = rv_one_at_a_time
+        for i, single in enumerate(singles):
+            np.testing.assert_allclose(
+                refined.ln_posterior[i], single.ln_posterior[0], rtol=1e-8
+            )
+            for name in refined.nonlinear:
+                np.testing.assert_allclose(
+                    refined.nonlinear[name].value[i],
+                    single.nonlinear[name].value[0],
+                    rtol=1e-3,
+                    err_msg=name,
+                )
+
+
+def test_site_missing_from_samples_is_optimized(rv_data_and_truth, off_mode_sample):
+    """A jitter site the warm start lacks starts from a uniform draw and refines."""
+    prior = hm.StandardRV().default_prior(
+        period_min=Q(30.0, "day"),
+        period_max=Q(150.0, "day"),
+        sigma_K0=Q(20.0, "km/s"),
+        sigma_v0=Q(20.0, "km/s"),
+        jitter=QD(ndist.HalfNormal(1.0), "km/s"),
+    )
+    sampler = NumpyroSampler(prior, RVModel(extensions=(Jitter(obs_unit="km/s"),)))
+    assert "jitter" not in off_mode_sample.nonlinear
+    # max_passes=0 returns the starting point itself; the same key draws the
+    # same starting jitter.
+    start, refined = (
+        sampler.optimize(
+            off_mode_sample, rv_data_and_truth, key=jax.random.key(0), max_passes=m
+        )
+        for m in (0, 2)
+    )
+    assert refined.nonlinear["jitter"].shape == (1,)
+    assert bool(jnp.isfinite(refined.ln_posterior).all())
+    assert float(refined.ln_posterior[0]) > float(start.ln_posterior[0])
+    assert not np.isclose(
+        float(refined.nonlinear["jitter"].value[0]),
+        float(start.nonlinear["jitter"].value[0]),
+    )
+
+
+def test_nan_warm_start_raises(rv_case):
+    sampler, data, warm, _ = rv_case
+    bad = Samples(
+        nonlinear={**warm.nonlinear, "eccentricity": Q(jnp.array([0.1, jnp.nan]), "")},
+        linear=warm.linear,
+        model_type="RVModel",
+    )
+    with pytest.raises(
+        ValueError, match=r"sample\(s\) \[1\], whose values include NaN"
+    ):
+        sampler.optimize(bad, data, key=jax.random.key(0))
+
+
+def test_float32_warm_start(
+    rv_sampler, rv_data_and_truth, off_mode_sample, rv_map_case
+):
+    """A float32 warm start is cast to the loss's dtype rather than failing."""
+    *_, refined64 = rv_map_case
+
+    def f32(values: dict[str, Q]) -> dict[str, Q]:
+        return {k: Q(v.value.astype(jnp.float32), v.unit) for k, v in values.items()}
+
+    sample32 = Samples(
+        nonlinear=f32(off_mode_sample.nonlinear),
+        linear=f32(off_mode_sample.linear),
+        model_type="RVModel",
+    )
+    assert sample32.nonlinear["period"].value.dtype == jnp.float32
+    refined32 = rv_sampler.optimize(sample32, rv_data_and_truth, key=jax.random.key(0))
+    np.testing.assert_allclose(
+        refined32.ln_posterior, refined64.ln_posterior, rtol=1e-6
+    )
+
+
+def test_missing_parallax_is_redrawn_until_finite():
+    """A negative parallax draw makes the parallax-scaled priors undefined.
+
+    The default proper-motion and semi-major-axis priors read the explicit
+    parallax site, so a warm start without parallax draws it on (-2, 2) mas and
+    about half the draws give a NaN log density. Those samples redraw, as
+    numpyro's ``find_valid_initial_params`` does, rather than fail. With 16
+    samples, a first draw with no negative parallax has odds of 2**-16.
+    """
+    n_obs, n = 20, 16
+    data = GaiaAstrometryData(
+        time=Q(jnp.linspace(0.0, 1000.0, n_obs), "day"),
+        al_position=Q(jnp.zeros(n_obs), "mas"),
+        al_position_err=Q(jnp.full(n_obs, 0.1), "mas"),
+        scan_angle=Q(jnp.linspace(0.0, 6.0, n_obs), "rad"),
+        parallax_factor=jnp.sin(jnp.linspace(0.0, 12.0, n_obs)),
+    )
+    prior = hm.StandardGaiaAstrometry().default_prior(
+        period_min=Q(100.0, "day"),
+        period_max=Q(1000.0, "day"),
+        sigma_a0=Q(1.0, "AU"),
+        sigma_pos=Q(10.0, "mas"),
+        sigma_vtan=Q(50.0, "km/s"),
+        parallax=QD(ndist.Normal(1.0, 1.0), "mas"),
+    )
+    values = {
+        "period": Q(300.0, "day"),
+        "eccentricity": Q(0.2, ""),
+        "phase_peri": Q(0.3, ""),
+        "arg_peri": Q(1.0, "rad"),
+        "lon_asc_node": Q(2.0, "rad"),
+        "cos_i": Q(0.5, ""),
+    }
+    samples = Samples(
+        nonlinear={k: Q(jnp.full(n, v.value), v.unit) for k, v in values.items()},
+        linear={},
+        model_type="GaiaAstrometryModel",
+    )
+    refined = NumpyroSampler(prior, GaiaAstrometryModel()).optimize(
+        samples, data, key=jax.random.key(0), max_passes=1
+    )
+    assert bool(jnp.isfinite(refined.ln_posterior).all())
+
+
+def test_ravel_inits():
+    shapes = {"a": (), "b": (2,)}
+    init = {"a": jnp.array([0.5, -0.5, 1.5], dtype=jnp.float32)}
+    u0, missing, unravel = hn._ravel_inits(init, shapes, 3)
+    assert u0.shape == (3, 3)
+    assert u0.dtype == jnp.result_type(float)
+    np.testing.assert_array_equal(missing, [False, True, True])
+    rows = [unravel(u) for u in u0]
+    np.testing.assert_allclose([r["a"] for r in rows], init["a"])
+    assert np.isnan(np.stack([r["b"] for r in rows])).all()  # until drawn
+
+    # A single sample's init is a scalar per site.
+    u1, _, _ = hn._ravel_inits({"a": jnp.asarray(0.5)}, {"a": ()}, 1)
+    np.testing.assert_allclose(u1, [[0.5]])
+
+
+class TestDrawMissing:
+    # Column 1 is missing; the loss is undefined where it is negative.
+    missing = jnp.array([False, True])
+
+    @staticmethod
+    def loss(u: jax.Array) -> jax.Array:
+        return jnp.where(u[1] < 0, jnp.nan, jnp.sum(u**2))
+
+    def test_redraws_only_the_missing_columns_of_bad_rows(self):
+        # With 12 rows, a first draw with no negative value has odds of 2**-12.
+        u0 = jnp.stack([jnp.linspace(-1.0, 1.0, 12), jnp.full(12, jnp.nan)], axis=1)
+        u, bad = hn._draw_missing(self.loss, u0, self.missing, jax.random.key(0))
+        assert not bad.any()
+        np.testing.assert_array_equal(u[:, 0], u0[:, 0])
+        assert np.all((u[:, 1] >= 0.0) & (u[:, 1] < 2.0))
+
+    def test_reports_rows_no_draw_fixes(self):
+        u0 = jnp.array([[jnp.nan, jnp.nan], [0.5, jnp.nan]])
+        _, bad = hn._draw_missing(
+            self.loss, u0, self.missing, jax.random.key(0), tries=5
+        )
+        np.testing.assert_array_equal(bad, [True, False])
+
+
+class TestBfgsRestarts:
+    def test_quadratic_converges(self):
+        c = jnp.array([1.0, -2.0, 3.0])
+        u, change = hn._bfgs_restarts(
+            lambda u: jnp.sum((u - c) ** 2), jnp.zeros(3), 10, 1e-8
+        )
+        np.testing.assert_allclose(u, c, atol=1e-6)
+        assert change < 1e-8
+
+    @pytest.fixture
+    def step_by_one(self, monkeypatch):
+        """Each "BFGS pass" moves +1 along every axis; the loss decides the rest."""
+        monkeypatch.setattr(
+            hn,
+            "minimize",
+            lambda loss, u, **_: SimpleNamespace(x=u + 1.0, fun=loss(u + 1.0)),
+        )
+
+    @pytest.mark.usefixtures("step_by_one")
+    def test_nan_pass_keeps_the_best_finite_point(self):
+        def loss(u: jax.Array) -> jax.Array:
+            return jnp.where(u[0] > 1.5, jnp.nan, -u[0])  # downhill, then NaN
+
+        u, change = hn._bfgs_restarts(loss, jnp.zeros(1), 5, 1e-4)
+        np.testing.assert_allclose(u, [1.0])
+        assert not change < 1e-4
+
+    @pytest.mark.usefixtures("step_by_one")
+    def test_uphill_pass_never_replaces_the_start(self):
+        u, _ = hn._bfgs_restarts(jnp.sum, jnp.zeros(2), 3, 1e-4)
+        np.testing.assert_allclose(u, [0.0, 0.0])
+
+
+def test_latent_shapes():
+    def model() -> None:
+        numpyro.sample("a", ndist.Normal(0.0, 1.0))
+        # A simplex has one unconstrained coordinate fewer than constrained.
+        numpyro.sample("w", ndist.Dirichlet(jnp.ones(3)))
+        numpyro.factor("ln_lik", 0.0)
+
+    assert hn._latent_shapes(model, jax.random.key(0)) == {"a": (), "w": (2,)}
 
 
 # ---------------------------------------------------------------------------

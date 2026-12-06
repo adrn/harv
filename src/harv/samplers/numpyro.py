@@ -15,11 +15,12 @@ import jax.random as jr
 import numpy as np
 import numpyro
 import numpyro.distributions as dist
+from jax.flatten_util import ravel_pytree
+from jax.scipy.optimize import minimize
 from numpyro import infer as _numpyro_infer
 from numpyro.distributions import biject_to, constraints
-from numpyro.infer import SVI, Trace_ELBO
-from numpyro.infer.autoguide import AutoDelta
-from numpyro.infer.initialization import init_to_value
+from numpyro.handlers import seed, trace
+from numpyro.infer.util import constrain_fn, log_density
 from unxt import AbstractQuantity, Q
 from unxt.quantity import ustrip
 
@@ -187,7 +188,8 @@ def _unconstrain_site(name: str, x: jax.Array, support: Any) -> jax.Array:
 
     A finite point on the support's edge (e.g. a MAP on the UnitDisk rim)
     unconstrains to +-inf or NaN and is pulled to a finite value. A non-finite
-    init is left alone so it still fails loudly, and a finite init outside the
+    init is left alone so it still fails loudly (numpyro's init check in ``run``,
+    the starting-loss check in ``optimize``), and a finite init outside the
     support raises rather than being moved silently.
     """
     u = biject_to(support).inv(x)
@@ -206,6 +208,141 @@ def _unconstrain_site(name: str, x: jax.Array, support: Any) -> jax.Array:
     clamped = jnp.nan_to_num(u, nan=0.0, posinf=30.0, neginf=-30.0)
     keep = jnp.reshape(finite, finite.shape + (1,) * (u.ndim - finite.ndim))
     return jnp.where(keep, clamped, u)
+
+
+def _latent_shapes(
+    model: Callable[[], None], key: jax.Array
+) -> dict[str, tuple[int, ...]]:
+    """Unconstrained shape of each latent site of *model*, from one seeded trace.
+
+    A latent site is an unobserved sample site (the ``ln_lik`` factor is an
+    observed one), i.e. a coordinate numpyro samples or optimizes over.
+    """
+    sites = trace(seed(model, key)).get_trace()
+    return {
+        name: biject_to(site["fn"].support).inverse_shape(site["fn"].shape())
+        for name, site in sites.items()
+        if site["type"] == "sample" and not site["is_observed"]
+    }
+
+
+def _ravel_inits(
+    init: dict[str, Any],
+    shapes: dict[str, tuple[int, ...]],
+    n: int,
+) -> tuple[jax.Array, jax.Array, Callable[[jax.Array], dict[str, jax.Array]]]:
+    """Stack *n* unconstrained starting points into one ``(n, d)`` float array.
+
+    *init* holds unconstrained values with a leading axis of length *n*, or
+    scalars when ``n == 1``, in any float dtype. Returns the points, a ``(d,)``
+    mask of the columns of sites in *shapes* that *init* lacks (NaN until
+    :func:`_draw_missing` fills them), and ``unravel``, which maps one row back
+    to the unconstrained site dict; ``constrain_fn(model, (), {}, unravel(u))``
+    gives the constrained values.
+    """
+    # The default float dtype, which the loss returns: a float32 warm start
+    # would otherwise break the BFGS while_loop's carry types.
+    dtype = jnp.result_type(float)
+    stacked = {
+        name: jnp.reshape(init[name], (n, *shape)).astype(dtype)
+        if name in init
+        else jnp.full((n, *shape), jnp.nan, dtype)
+        for name, shape in shapes.items()
+    }
+    missing, _ = ravel_pytree(
+        {k: jnp.full(s, k not in init) for k, s in shapes.items()}
+    )
+    _, unravel = ravel_pytree({k: jnp.zeros(s, dtype) for k, s in shapes.items()})
+    return jax.vmap(lambda d: ravel_pytree(d)[0])(stacked), missing, unravel
+
+
+def _draw_missing(
+    loss: Callable[[jax.Array], jax.Array],
+    u0: jax.Array,
+    missing: jax.Array,
+    key: jax.Array,
+    tries: int = 100,
+) -> tuple[jax.Array, np.ndarray]:
+    """Fill the *missing* columns of *u0* from Uniform(-2, 2) until the loss is finite.
+
+    The draw is numpyro's ``init_to_uniform``. As its ``find_valid_initial_params``
+    does, a row whose loss is not finite redraws its missing columns, up to
+    *tries* times; a row with nothing missing is evaluated once. Returns the
+    points and a mask of the rows whose loss is still not finite.
+    """
+    batch_loss = jax.jit(jax.vmap(loss))
+    bad = np.ones(len(u0), dtype=bool)
+    for i in range(tries if bool(missing.any()) else 1):
+        draw = jr.uniform(jr.fold_in(key, i), u0.shape, u0.dtype, -2.0, 2.0)
+        u0 = jnp.where(bad[:, None] & missing, draw, u0)
+        bad = ~np.isfinite(np.asarray(batch_loss(u0)))
+        if not bad.any():
+            break
+    return u0, bad
+
+
+def _invalid_start_error(
+    bad: np.ndarray, u0: jax.Array, lacking: list[str]
+) -> ValueError:
+    """Name the *bad* rows of *u0* and say whether the warm start or the draws failed.
+
+    *lacking* names the sites the samples lack, which :func:`_draw_missing` drew.
+    """
+    nonfinite = bad & ~np.isfinite(np.asarray(u0)).all(axis=1)
+    rest = np.flatnonzero(bad & ~nonfinite).tolist()
+    parts = []
+    if nonfinite.any():
+        rows = np.flatnonzero(nonfinite).tolist()
+        parts.append(f"sample(s) {rows}, whose values include NaN or inf")
+    if rest and lacking:
+        parts.append(
+            f"sample(s) {rest}, for each of 100 draws of the sites the samples lack "
+            f"({', '.join(lacking)}); add those sites to the samples"
+        )
+    elif rest:
+        parts.append(f"sample(s) {rest}, where a prior or the likelihood is undefined")
+    msg = "The log density is not finite at the warm start of " + "; and ".join(parts)
+    return ValueError(msg + ".")
+
+
+def _bfgs_restarts(
+    loss: Callable[[jax.Array], jax.Array],
+    u0: jax.Array,
+    max_passes: int,
+    tol: float,
+) -> tuple[jax.Array, jax.Array]:
+    """Restart BFGS from its last point until the loss changes by less than *tol*.
+
+    jax's BFGS often stops early when its line search fails, and a restart
+    recovers further progress. A pass that ends at a non-finite loss is restarted
+    from the best point instead. Returns the lowest-loss point seen, *u0*
+    included, so never one worse than the start, and the last loss change, so
+    the run converged if ``last_change < tol``. The first pass is compared
+    against ``inf``, so ``max_passes=1`` never converges.
+    """
+
+    def keep_going(carry: tuple[Any, ...]) -> jax.Array:
+        i, *_, last_change = carry
+        return (i < max_passes) & ~(last_change < tol)
+
+    def one_pass(carry: tuple[Any, ...]) -> tuple[Any, ...]:
+        i, u, prev_loss, best_u, best_loss, _ = carry
+        res = minimize(loss, u, method="BFGS")
+        better = res.fun < best_loss
+        best_u = jnp.where(better, res.x, best_u)
+        return (
+            i + 1,
+            jnp.where(jnp.isfinite(res.fun), res.x, best_u),
+            res.fun,
+            best_u,
+            jnp.where(better, res.fun, best_loss),
+            jnp.abs(prev_loss - res.fun),
+        )
+
+    inf = jnp.asarray(jnp.inf, u0.dtype)
+    carry = (0, u0, inf, u0, loss(u0), inf)
+    _, _, _, best_u, _, last_change = jax.lax.while_loop(keep_going, one_pass, carry)
+    return best_u, last_change
 
 
 def _build_extra_numpyro_model(
@@ -527,7 +664,11 @@ class NumpyroSampler(AbstractSampler):
                 ),
             )
 
-        # Build init_params from rejection-sampler posterior
+        # Build init_params from rejection-sampler posterior. Only run warns on
+        # sign twins: optimize refines each sample on its own.
+        _warn_mixed_sign_inits(
+            samples, [i % samples.n_samples for i in range(num_chains)]
+        )
         init_params = self._build_init_params(
             model,
             samples,
@@ -596,11 +737,15 @@ class NumpyroSampler(AbstractSampler):
     ) -> "Samples":
         """Refine each input sample to the local posterior MAP via BFGS.
 
-        Uses :func:`numpyro.optim.Minimize` (BFGS via
-        :func:`jax.scipy.optimize.minimize`) with an
-        :class:`~numpyro.infer.autoguide.AutoDelta` guide to find the local mode of
-        ``ln_prior + marginal ln_likelihood`` starting from each sample in
-        *samples*. The returned :class:`~harv.samplers.samples.Samples` has the
+        Runs BFGS (:func:`jax.scipy.optimize.minimize`) from every sample in
+        *samples* at once, under ``jax.jit(jax.vmap(...))``, to find the local mode
+        of ``ln_prior + marginal ln_likelihood`` at the constrained values (no
+        Jacobian term). It compiles once per call whatever the number of samples.
+        A site the samples lack starts from a uniform draw on (-2, 2) in
+        unconstrained space, as numpyro's ``init_to_uniform`` does, redrawn up to
+        100 times while the log density there is not finite. A warm start whose
+        log density stays non-finite raises ``ValueError``. The returned
+        :class:`~harv.samplers.samples.Samples` has the
         refined nonlinear values, linear values set to the conditional posterior
         **mean** (equal to the conditional MAP since the conditional is Gaussian)
         at the refined nonlinear point, and populated ``ln_likelihood`` /
@@ -624,10 +769,11 @@ class NumpyroSampler(AbstractSampler):
             Maximum number of BFGS restarts per sample. The wrapped
             ``jax.scipy.optimize.minimize`` BFGS often quits early when its line
             search fails; restarting from the previous result frequently
-            recovers further progress. Default 10.
+            recovers further progress. Each sample keeps its lowest-loss point,
+            so it never ends worse than its warm start. Default 10.
         tol
             Loss-change tolerance for the BFGS-restart loop. If the loss
-            decreases by less than ``tol`` on a pass, optimization is
+            changes by less than ``tol`` on a pass, optimization is
             considered converged. Default ``1e-4``.
 
         Returns
@@ -639,9 +785,9 @@ class NumpyroSampler(AbstractSampler):
         Only the marginalized path is supported (matches
         ``run(marginalized=True)``). ``extra_model`` is not supported.
 
-        Emits :class:`UserWarning` for any sample that does not converge within
-        ``max_passes`` BFGS restarts; the returned point for such a sample may
-        not be the local MAP.
+        When ``verbose=True``, emits a :class:`UserWarning` for any sample that
+        does not converge within ``max_passes`` BFGS restarts; the returned point
+        for such a sample may not be the local MAP.
         """
         _validate_data(data, self.model)
 
@@ -668,67 +814,66 @@ class NumpyroSampler(AbstractSampler):
             marginalized_names=effective_marginalized_names,
         )
 
-        rng_key = key
+        # One stacked set of unconstrained starting points, one row per sample.
+        n = samples.n_samples
+        key_sites, key_init, key_post = jr.split(key, 3)
+        init = self._build_init_params(
+            model_obj,
+            samples,
+            all_priors=all_priors,
+            effective_linear_prior=effective_linear_prior,
+            effective_marginalized_names=effective_marginalized_names,
+            marginalized=True,
+            num_chains=n,
+        )
+        init = _unconstrain_init_params(
+            init,
+            self.prior,
+            effective_linear_prior=effective_linear_prior,
+            nonlinear_extension_priors=nonlinear_extension_priors,
+        )
+        shapes = _latent_shapes(numpyro_model, key_sites)
+        u0, missing, unravel = _ravel_inits(init, shapes, n)
 
-        per_sample_maps: list[dict[str, jax.Array]] = []
-        for i in range(samples.n_samples):
-            init = self._build_init_params(
-                model_obj,
-                samples[i],
-                all_priors=all_priors,
-                effective_linear_prior=effective_linear_prior,
-                effective_marginalized_names=effective_marginalized_names,
-                marginalized=True,
-                num_chains=1,
-            )
-            guide = AutoDelta(numpyro_model, init_loc_fn=init_to_value(values=init))
-            svi = SVI(
-                numpyro_model,
-                guide,
-                numpyro.optim.Minimize(),
-                loss=Trace_ELBO(),
-            )
-            state = svi.init(rng_key)
-            # ``numpyro.optim.Minimize`` wraps ``jax.scipy.optimize.minimize``
-            # BFGS, whose line search frequently aborts early with
-            # ``success=False``. Restarting from the last point recovers further
-            # progress; loop until the loss change falls below ``tol`` or we hit
-            # ``max_passes``. Track the best (lowest-loss) state seen so the
-            # final point is robust to occasional BFGS uphill steps near the
-            # minimum.
-            best_state = state
-            best_loss = jnp.inf
-            prev_loss = jnp.inf
-            last_change = jnp.inf
-            converged = False
-            for _ in range(max_passes):
-                state, loss = svi.update(state)
-                if loss < best_loss:
-                    best_state = state
-                    best_loss = loss
-                last_change = jnp.abs(prev_loss - loss)
-                if last_change < tol:
-                    converged = True
-                    break
-                prev_loss = loss
-            if not converged and self.verbose:
-                warnings.warn(
-                    f"BFGS did not converge for sample {i} after "
-                    f"{max_passes} restarts (last loss change={float(last_change):.3e},"
-                    f" tol={tol:.1e}). Returned point may not be the local MAP.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-            per_sample_maps.append(guide.median(svi.get_params(best_state)))
+        # jit: BFGS differentiates the loss at several call sites, and a jitted
+        # loss is traced through the model once rather than at each of them.
+        @jax.jit
+        def loss(u: jax.Array) -> jax.Array:
+            # The negative log joint at the constrained point. Not numpyro's
+            # potential_energy: its log|J| term would move the optimum away from
+            # the MAP in the prior's own coordinates.
+            params = constrain_fn(numpyro_model, (), {}, unravel(u))
+            return -log_density(numpyro_model, (), {}, params)[0]
 
-        posterior = {
-            k: jnp.stack([d[k] for d in per_sample_maps]) for k in per_sample_maps[0]
-        }
+        u0, bad = _draw_missing(loss, u0, missing, key_init)
+        if bad.any():
+            lacking = [name for name in shapes if name not in init]
+            raise _invalid_start_error(bad, u0, lacking)
+
+        def solve(u: jax.Array) -> tuple[dict[str, jax.Array], jax.Array]:
+            u_best, last_change = _bfgs_restarts(loss, u, max_passes, tol)
+            return constrain_fn(numpyro_model, (), {}, unravel(u_best)), last_change
+
+        # ponytail: loss closes over the data, so this compiles once per optimize
+        # call. Thread model and data through eqx.filter_jit, as rejection.py
+        # does, if repeated calls ever need to hit the jit cache.
+        posterior, last_change = jax.jit(jax.vmap(solve))(u0)
+
+        if self.verbose:
+            for i, change in enumerate(np.asarray(last_change)):
+                if not change < tol:
+                    warnings.warn(
+                        f"BFGS did not converge for sample {i} after "
+                        f"{max_passes} restarts (last loss change={float(change):.3e},"
+                        f" tol={tol:.1e}). Returned point may not be the local MAP.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
 
         return self._posterior_to_samples(
             model_obj,
             posterior,
-            rng_key,
+            key_post,
             data=data,
             effective_linear_prior=effective_linear_prior,
             marginalized=True,
@@ -787,8 +932,6 @@ class NumpyroSampler(AbstractSampler):
         # accepted) the available samples are repeated so that every chain has
         # a valid starting point.
         indices = [i % samples.n_samples for i in range(num_chains)]
-        _warn_mixed_sign_inits(samples, indices)
-
         pick = 0 if _scalar_init else np.asarray(indices)
         init_q = {name: qty[pick] for name, qty in samples.nonlinear.items()}
 
