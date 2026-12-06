@@ -3436,8 +3436,10 @@ as the vendored `MarginalizedLinear` -- `y = X beta + eps` with
 and `conditional(y)` (a `MultivariateNormal` with `precision_matrix = Lambda`),
 specialized to diagonal noise. `build_marginalized` picks it whenever the noise is
 an unbatched `dist.Normal` (every model without a GP) and the design matrix is a
-single `(n, k)`; a full noise covariance (a GP) keeps the vendored class. It is the
-rejection sampler's marginalization hot path.
+single `(n, k)` with `k <= 8`; a full noise covariance (a GP) keeps the vendored
+class, and so does `k > 8`, where the per-pair sums no longer beat the vendored
+matmul under `vmap` and compile slower. It is the rejection sampler's
+marginalization hot path.
 
 Every length-`n` quantity is a sufficient statistic computed as its own reduction:
 each entry of `G = X^T W X` (`W = diag(1/v)`) is one column-pair sum, and so are
@@ -3453,8 +3455,11 @@ conditional mean = Lambda^-1 (mu / s^2 + b0)
 Each reduction reads only `y - m` and single columns of `X`, and no `(n, k, k)`
 array appears in the graph, so under the sampler's `vmap` XLA fuses every sum into
 the producer of `X`. (The residual form `y - m - X mu` mixes all `k` columns per
-element, and XLA then stops fusing.) It agrees with the vendored class to
-round-off, and to ~4e-8 nats when `X mu` is ~1e3 noise sigma from zero.
+element, and XLA then stops fusing.) Only the primal is built this way: `G` and
+`(b0, yy)` each carry a `jax.custom_jvp` whose rule is written with matmuls, so
+gradients and `jax.hessian` (the NUTS mass matrix) cost what the vendored class's
+do. It agrees with the vendored class to round-off, and to ~4e-8 nats when `X mu`
+is ~1e3 noise sigma from zero.
 
 `prior_loc` / `prior_scale` may be `(k,)` or `(C, k)`: a leading mixture axis
 shares `G` and `b0` across components, and `log_prob` then returns `(C,)`. Like the
@@ -3626,9 +3631,9 @@ wrong, and it has a dedicated brute-force test.
 #### Scope
 
 - The untruncated case returns the Gaussian integral bare:
-  `DiagonalMarginalizedLinear` for diagonal noise, the vendored `MarginalizedLinear`
-  for a full (GP) covariance; a truncated or mixture prior wraps the same choice
-  (see §Diagonal-noise marginalization).
+  `DiagonalMarginalizedLinear` for diagonal noise and `k <= 8`, the vendored
+  `MarginalizedLinear` for a full (GP) covariance or `k > 8`; a truncated or mixture
+  prior wraps the same choice (see §Diagonal-noise marginalization).
 - Truncated priors work in `JointModel`; bounds ride the same per-slot layout as
   the means and scales. **Mixture linear priors inside a `JointModel` raise
   `NotImplementedError`** -- their components would multiply across the joint

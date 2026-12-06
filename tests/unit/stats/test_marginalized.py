@@ -369,6 +369,18 @@ def test_full_or_batched_noise_keeps_the_vendored_path(problem):
     assert type(wrapped.inner) is MarginalizedLinear
 
 
+def test_more_than_eight_columns_keep_the_vendored_path():
+    """Above k = 8 the per-pair sums stop beating the vendored matmul under vmap."""
+    rng = np.random.default_rng(0)
+    data_dist = dist.Normal(0.0, jnp.full(20, 0.3))
+    for k, expected in ((8, DiagonalMarginalizedLinear), (9, MarginalizedLinear)):
+        prior = _prior([-INF] * k, [INF] * k, k=k)
+        built = build_marginalized(
+            jnp.asarray(rng.normal(size=(20, k))), prior, data_dist
+        )
+        assert type(built) is expected
+
+
 def test_truncated_prior_takes_the_wrapper(problem):
     design, _, _, data_dist = problem
     built = build_marginalized(
@@ -953,3 +965,29 @@ def test_build_marginalized_vmaps_over_the_design_matrix(problem, low, high):
     assert got.shape == (3,)
     want = [float(vendored(X)) for X in X_batch]
     np.testing.assert_allclose(got, want, rtol=0, atol=LN_PROB_TOL)
+
+
+@pytest.mark.parametrize("k", [5, 8])
+def test_diagonal_hessian_matches_vendored(k: int) -> None:
+    """``jax.hessian`` (forward over reverse, as the NUTS mass matrix takes it)
+    through the custom JVP rules, with theta driving both X and the noise."""
+    X0, mu, s, m, v, y = (jnp.asarray(a) for a in _diag_problem(k, 1.0))
+    t = jnp.linspace(0.0, 10.0, X0.shape[0])
+    cols = jnp.arange(k)
+
+    def design_and_var(theta):
+        X = X0 + jnp.sin(t[:, None] * theta[cols % 5] * (1 + cols // 5))
+        return X, v + theta[5] ** 2  # theta[5] acts as a jitter
+
+    def fast(theta):
+        X, var = design_and_var(theta)
+        return DiagonalMarginalizedLinear(X, mu, s, m, var).log_prob(y)
+
+    def vendored(theta):
+        X, var = design_and_var(theta)
+        return _vendored(X, mu, s, m, var).log_prob(y)
+
+    theta = jnp.array([0.7, 1.1, 1.9, 0.4, 1.3, 0.05])
+    got = jax.jit(jax.hessian(fast))(theta)
+    assert np.all(np.isfinite(np.asarray(got)))
+    np.testing.assert_allclose(got, jax.hessian(vendored)(theta), rtol=1e-8, atol=1e-8)
