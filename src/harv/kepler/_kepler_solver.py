@@ -16,7 +16,7 @@ which in turn follows Raposo-Pulido & Pelaez (2017, MNRAS 467, 1702):
 orvara takes Halley's (second-order) step below ``e = 0.78``; here every element
 takes the Householder step, since a vectorized ``where`` evaluates both branches
 anyway. Against a converged Newton solve, ``E - e sin E - M`` stays at the
-float64 round-off of the range reduction (~1e-14) for every ``e <= 0.99999``.
+float64 round-off of the range-reduced ``M`` (~1e-14) for every ``e <= 0.99999``.
 
 The only transcendental is the ``cbrt`` of the corner starter; everything else is
 arithmetic and ``sqrt``. That matters beyond the call count. As observed with
@@ -135,7 +135,11 @@ def _short_sin(x: Array) -> Array:
 def _sin_cos_ecc_anomaly(M: Array, ecc: Array) -> tuple[Array, Array]:
     """``(sin E, cos E)`` for mean anomaly ``M`` and scalar eccentricity ``ecc``."""
     pi = np.pi
-    M = jnp.remainder(M, 2 * pi)
+    # Not jnp.remainder: XLA:CPU lowers it to a scalar fmod call, unvectorized and
+    # slower for larger |M| (the whole solve: 5.8 vs 2.0 ns/element at |M| <= 2000).
+    # The floor costs <= |M| eps, the rounding M already carries from 2 pi dt / P,
+    # and a result of -0 or 2 pi is mapped into [0, pi] by the reflection below.
+    M = M - 2 * pi * jnp.floor(M * (0.5 / pi))
     lower_half = pi < M
     M = jnp.where(lower_half, 2 * pi - M, M)
 
