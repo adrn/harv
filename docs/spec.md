@@ -515,8 +515,10 @@ several times over inside a likelihood. Contract:
   with `jax.vmap`. A non-scalar eccentricity raises `ValueError`.
 - `M` may have any shape and any range.
 - Accuracy: Kepler's equation is satisfied to float64 round-off of the range-reduced
-  `M` for all `0 ≤ e ≤ 0.99999`. Beyond that `(sin f, cos f)` stay finite and
-  within `1e-8` of the unit circle (tested to `e = 1 − 1e-12`; the worst case is
+  `M` for all `0 ≤ e ≤ 0.99999`. The range reduction subtracts `2π floor(M / 2π)`
+  (not `fmod`, which XLA:CPU does not vectorize), accurate to `|M| eps`: the
+  rounding `M = 2π · dt / period` already carries. Beyond that `(sin f, cos f)`
+  stay finite and within `1e-8` of the unit circle (tested to `e = 1 − 1e-12`; the worst case is
   near `e = 1 − 1e-8`, `M → 0`). `(sin f, cos f)` agree with a converged Newton solve
   to `1e-13` for `e ≤ 0.9` (the error grows as `(1 − e)^(-3/2)` above that, the
   conditioning of `f(M)` near pericenter).
