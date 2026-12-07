@@ -41,10 +41,9 @@ from harv.models._helpers import (
 from harv.models.extensions.base import AbstractExtension, ParamInfo
 from harv.models.parameterizations.base import AbstractParameterization
 from harv.models.ties import TiedPrior
-from harv.stats import MarginalizedLinear
 from harv.stats.linear_op import to_linear_op
 from harv.stats.marginalized import (
-    GeneralizedMarginalizedLinear,
+    MarginalizedDist,
     ResolvedLinearPrior,
     build_marginalized,
 )
@@ -53,7 +52,7 @@ from harv.stats.marginalized import (
 class _MargComponents(NamedTuple):
     """Internal return type of ``_build_marginalized_linear``."""
 
-    dist: MarginalizedLinear | GeneralizedMarginalizedLinear
+    dist: MarginalizedDist
     obs: jax.Array
     marg_names: tuple[str, ...]
     explicit_names: tuple[str, ...]
@@ -61,7 +60,7 @@ class _MargComponents(NamedTuple):
 
 
 class _MargBuildingBlocks(NamedTuple):
-    """Intermediate building blocks before constructing ``MarginalizedLinear``.
+    """Building blocks of the marginalized likelihood (see ``build_marginalized``).
 
     Returned by ``_build_marg_blocks``. The ``_build_marginalized_linear`` method
     assembles these into a full ``_MargComponents``. This exists so we can support
@@ -373,11 +372,11 @@ class AbstractComponentModel(eqx.Module):
         data: AbstractData,
         linear_priors: dict[str, Any] | None,
     ) -> _MargBuildingBlocks:
-        """Extract the building blocks needed to construct a MarginalizedLinear.
+        """Extract the building blocks needed to construct the marginalized likelihood.
 
         This method performs all classification, prior resolution, and
-        design-matrix slicing, but stops short of constructing the final
-        ``MarginalizedLinear`` and ``_MargComponents``.  It is used by
+        design-matrix slicing, but stops short of constructing the marginalized
+        likelihood (see ``build_marginalized``) and ``_MargComponents``.  It is used by
         :meth:`_build_marginalized_linear` (single-component path) and by
         :meth:`~harv.models.joint.JointModel._build_joint_marginalized_linear`
         (joint-marginalization path).
@@ -429,7 +428,7 @@ class AbstractComponentModel(eqx.Module):
         if len(marg_names) == 0:
             msg = (
                 "No marginalized parameters remain after classification -- "
-                "cannot build MarginalizedLinear"
+                "cannot build the marginalized likelihood"
             )
             raise ValueError(msg)
 
@@ -476,7 +475,7 @@ class AbstractComponentModel(eqx.Module):
         data: AbstractData,
         linear_priors: dict[str, Any] | None,
     ) -> _MargComponents:
-        """Assemble the MarginalizedLinear distribution.
+        """Assemble the marginalized likelihood (see ``build_marginalized``).
 
         Parameters
         ----------
@@ -508,9 +507,9 @@ class AbstractComponentModel(eqx.Module):
                 loc=jnp.zeros(blocks.cov.shape[0]), covariance_matrix=blocks.cov
             )
 
-        # Returns a bare MarginalizedLinear for the ordinary untruncated
-        # single-Gaussian case, so that path is unchanged; a truncated or mixture
-        # prior gets the wrapper, which exposes the same two methods.
+        # Diagonal noise gets DiagonalMarginalizedLinear, a GP covariance the
+        # vendored MarginalizedLinear; a truncated or mixture prior wraps either
+        # in GeneralizedMarginalizedLinear. All expose the same two methods.
         marg_dist = build_marginalized(blocks.X, blocks.prior, data_dist)
         explicit_names = tuple(blocks.explicit_linear.keys())
         return _MargComponents(
