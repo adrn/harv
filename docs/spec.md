@@ -245,6 +245,7 @@ src/harv/
 │   │   ├── jitter.py        # Jitter (excess variance)
 │   │   ├── trend.py         # MonomialTrend
 │   │   ├── multi_survey.py  # MultiSurveyOffset
+│   │   ├── multi_survey_jitter.py  # MultiSurveyJitter (per-instrument jitter)
 │   │   └── gp.py            # GP (Gaussian Process covariance)
 │   ├── component.py         # AbstractComponentModel (marginalization, numpyro)
 │   ├── rv.py                # RVModel (final)
@@ -406,6 +407,13 @@ baseline across all datasets (the latest observation in any dataset minus the
 earliest), in the first dataset's time unit, and is jit/vmap-safe like
 `AbstractData.time_span`.
 
+For multi-instrument fits of one data type, `stacked_by_type(data_type)` concatenates
+the datasets (in dict order), `indicator_data_by_type(data_type, reference)` also
+returns the offset indicator matrix for `MultiSurveyOffset`, and
+`instrument_index_by_type(data_type)` also returns the per-observation instrument
+index for `MultiSurveyJitter` (wrappers around the helpers below). All three stack in
+the same order, so their outputs can be combined.
+
 **Important:** `SourceData` is for heterogeneous or multi-instrument data for a
 *single stellar photocenter*. It is *not* the right container for SB2 systems (see
 §`SystemData` for SB2).
@@ -485,6 +493,12 @@ tracers.
   `(stacked_data, indicator_matrix, non_reference_instrument_names)`. The indicator
   matrix has shape `(n_obs_total, n_non_reference)` with 1s marking observations
   from each non-reference instrument.
+
+- `build_instrument_index(datasets: dict[str, AbstractData]) -> tuple[AbstractData, jax.Array, tuple[str, ...]]` — stacks datasets and builds an integer index
+  for multi-survey data. Returns `(stacked_data, instrument_index, instrument_names)`.
+  `instrument_index` has shape `(n_obs_total,)` with `instrument_index[i] == j` when
+  observation `i` belongs to `instrument_names[j]`. There is no reference instrument:
+  every dataset is named, in dict order.
 
 ______________________________________________________________________
 
@@ -1167,6 +1181,40 @@ columns. Each column corresponds to a non-reference instrument.
 from harv.models.extensions import MultiSurveyOffset
 ext = MultiSurveyOffset(indicator_matrix, ("espresso", "keck"), "km/s")
 ```
+
+### `MultiSurveyJitter`
+
+Per-instrument jitter, so that one noisy instrument does not inflate the errors of
+the others (as a single shared `Jitter` would). Stores an integer
+`instrument_index` (shape `(n_obs,)`, mapping each stacked observation to an
+instrument) and declares one nonlinear parameter per instrument, named
+`f"{prefix}{instrument}"` (default prefix `"jitter_"`, so `jitter_espresso`, ...;
+the prefix keeps them distinct from `MultiSurveyOffset`'s bare instrument names).
+Every instrument gets a jitter: there is no reference instrument.
+`modify_covariance` adds each observation's `jitter_<instrument>**2` to its diagonal
+variance (1-d or 2-d covariance), and raises `ValueError` if the index length does
+not match the data.
+
+```python
+from harv.models.extensions import MultiSurveyJitter
+
+# From a container; the index follows source_data.stacked_by_type(RVData) order.
+ext = MultiSurveyJitter.from_source_data(source_data, RVData, "km/s")
+
+# Or from an explicit index.
+stacked, index, names = source_data.instrument_index_by_type(RVData)
+ext = MultiSurveyJitter(index, names, "km/s")
+
+# One prior per jitter parameter, with per-instrument overrides.
+priors = ext.priors(
+    QD(dist.HalfNormal(1.0), "km/s"), apf=QD(dist.HalfNormal(5.0), "km/s")
+)
+# -> {"jitter_espresso": ..., "jitter_apf": ...}; pass as **priors to default_prior.
+```
+
+Each instrument adds one nonlinear dimension, so rejection-sampling acceptance
+drops as instruments are added. `plot_rv` narrows the extension to each dataset
+(matched by name) when drawing per-instrument jitter error bars.
 
 ### `GP`
 
@@ -2170,6 +2218,24 @@ sampler = RejectionSampler(prior, joint)
 
 Jitter is implemented via the `Jitter` extension, which adds `jitter**2` to the
 observation covariance diagonal.
+
+For a separate jitter per instrument, use `MultiSurveyJitter` instead, with one
+`jitter_<instrument>` prior per instrument (`MultiSurveyJitter.priors` builds them):
+
+```python
+stacked, indicator, offset_names = source_data.indicator_data_by_type(
+    RVData, reference="hires"
+)
+jitter_ext = MultiSurveyJitter.from_source_data(source_data, RVData, "km/s")
+prior = hm.StandardRV().default_prior(
+    ...,
+    apf=QD(dist.Normal(0, 5.0), "km/s"),  # offset of apf relative to hires
+    **jitter_ext.priors(QD(dist.HalfNormal(1.0), "km/s")),  # jitter_hires, jitter_apf
+)
+model = RVModel(
+    extensions=(MultiSurveyOffset(indicator, offset_names, "km/s"), jitter_ext)
+)
+```
 
 ### `sample_nonlinear`
 
@@ -4096,6 +4162,12 @@ created and returned; otherwise draws into `ax` and returns `None`.
   data before folding so the Keplerian orbit overlays the phase-folded points.
 - `apply_median_offsets` -- when `True` (default), shift non-reference instrument
   data by the posterior median offset parameter.
+
+With a `MultiSurveyJitter` and per-instrument `data` (e.g. a `SourceData`), each
+dataset's widened error bars use its own instrument's jitter: the extension is
+narrowed to the dataset whose name matches an instrument. A dataset that matches no
+instrument must have as many rows as the extension's index (e.g. the stacked data),
+otherwise `plot_rv` raises `ValueError`.
 
 Curves are evaluated for all drawn samples at once (vectorized over draws, in
 chunks to bound memory), and each *distinct* curve set is drawn once: instruments
