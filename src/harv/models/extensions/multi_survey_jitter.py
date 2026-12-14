@@ -88,11 +88,11 @@ class MultiSurveyJitter(AbstractExtension):
     def modify_covariance(
         self,
         cov: jax.Array,
-        data: Any,                         # noqa: ARG002
+        data: Any,  # noqa: ARG002
         nonlinear_values: dict[str, Any],
     ) -> jax.Array:
-        s = jnp.stack([nonlinear_values[n] for n in self.param_names()])
-        s2 = (s ** 2)[self.instrument_index]
+        jitter = jnp.stack([nonlinear_values[n] for n in self.param_names()])
+        jitter2 = (jitter**2)[self.instrument_index]
         if cov.ndim == 1:
-            return cov + s2
-        return cov.at[jnp.diag_indices(cov.shape[0])].add(s2)
+            return cov + jitter2
+        return cov.at[jnp.diag_indices(cov.shape[0])].add(jitter2)
