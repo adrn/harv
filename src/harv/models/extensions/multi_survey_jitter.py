@@ -13,7 +13,7 @@ from harv.models.extensions.base import AbstractExtension, ParamInfo
 # we only need these classes for type checking, so avoid circular imports
 # (particularly PriorDist) at runtime
 if TYPE_CHECKING:
-    from harv.data import AbstractData
+    from harv.data import DatasetType
     from harv.data.containers import AbstractDatasetContainer
     from harv.models._helpers import PriorDist
 
@@ -103,7 +103,7 @@ class MultiSurveyJitter(AbstractExtension):
     def from_source_data(
         cls,
         data: "AbstractDatasetContainer",
-        data_type: "type[AbstractData]",
+        data_type: "type[DatasetType]",
         obs_unit: str = "",
         *,
         prefix: str = "jitter_",
@@ -190,11 +190,13 @@ class MultiSurveyJitter(AbstractExtension):
             )
             raise ValueError(msg)
         missing = [n for n in self.instrument_names if n not in per_instrument]
-        if default is None and missing:
-            msg = f"No prior given for instrument(s) {missing} and no default."
-            raise ValueError(msg)
+        if missing:
+            if default is None:
+                msg = f"No prior given for instrument(s) {missing} and no default."
+                raise ValueError(msg)
+            per_instrument = dict.fromkeys(missing, default) | per_instrument
         return {
-            param: per_instrument.get(name, default)
+            param: per_instrument[name]
             for name, param in zip(
                 self.instrument_names, self.param_names(), strict=True
             )
