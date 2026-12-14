@@ -47,6 +47,7 @@ class TestDictLinearPriorRV:
             eff_linear,
             marginalize_names,
             data,
+            **_: object,
         ):
             del self, model, key, n_prior_samples, ext_nl_priors, eff_linear
             del marginalize_names, data
@@ -69,6 +70,7 @@ class TestDictLinearPriorRV:
             linear_priors,
             *,
             n_samples,
+            **_: object,
         ):
             del self, model, key, nonlinear_samples, marginalized_names, data
             del linear_priors
@@ -118,6 +120,7 @@ class TestDictLinearPriorRV:
             eff_linear,
             marginalize_names,
             data,
+            **_: object,
         ):
             del self, model, key, n_prior_samples, ext_nl_priors, eff_linear
             del marginalize_names, data
@@ -140,6 +143,7 @@ class TestDictLinearPriorRV:
             linear_priors,
             *,
             n_samples,
+            **_: object,
         ):
             del self, model, key, nonlinear_samples, marginalized_names, data
             del linear_priors

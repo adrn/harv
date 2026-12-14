@@ -12,7 +12,7 @@ component).
 __all__ = ("JointModel",)
 
 from collections.abc import Callable
-from typing import Any, final
+from typing import Any, NamedTuple, final
 
 import equinox as eqx
 import jax
@@ -39,9 +39,11 @@ from harv.models.astrometry import GaiaAstrometryModel
 from harv.models.component import (
     AbstractComponentModel,
     _MargBuildingBlocks,
+    _data_dist,
     _sample_nonlinear_params,
 )
 from harv.models.extensions.base import ParamInfo
+from harv.models.extensions.outliers import FLAG_KEY
 from harv.models.parameterizations import (
     StandardGaiaAstrometry,
     StandardRV,
@@ -67,7 +69,10 @@ def _split_nl_values(
 
     Shared parameters are copied to every component. Component-specific
     parameters use the convention ``"component_name.param_name"`` in the
-    flat dict and are forwarded as ``"param_name"`` to the component.
+    flat dict and are forwarded as ``"param_name"`` to the component. Outlier
+    flags are not parameters but are routed the same way: ``"comp.outlier_flag"``
+    reaches component ``comp`` as ``"outlier_flag"`` (qualified only, since each
+    component's flags have its own length).
     """
     result: dict[str, dict[str, Any]] = {}
     for comp_name in component_names:
@@ -84,8 +89,27 @@ def _split_nl_values(
             elif param_name in nonlinear_values:
                 # Also accept unqualified name if there's no ambiguity
                 comp_vals[param_name] = nonlinear_values[param_name]
+        flag_key = f"{comp_name}.{FLAG_KEY}"
+        if flag_key in nonlinear_values:
+            comp_vals[FLAG_KEY] = nonlinear_values[flag_key]
         result[comp_name] = comp_vals
     return result
+
+
+class _JointMargBlocks(NamedTuple):
+    """Joint marginalization pieces before the data distribution is attached.
+
+    Returned by :meth:`JointModel._build_joint_marg_blocks`. The outlier estimator
+    builds the joint distribution from these for several covariances per sample.
+    """
+
+    X: jax.Array  # (n_total, n_global) joint design matrix
+    y: jax.Array  # (n_total,) concatenated residualized observations
+    cov: jax.Array  # (n_total,) diagonal, or (n_total, n_total) if any block is full
+    prior: ResolvedLinearPrior  # over the global columns
+    global_cols: list[tuple[str, str | None]]  # (name, owner); owner None = shared
+    explicit_by_comp: dict[str, dict[str, Any]]
+    rows: dict[str, slice]  # each component's rows in X / y / cov
 
 
 @final
@@ -800,7 +824,7 @@ class JointModel(eqx.Module):
         any_shared_marg = any_shared_marg or bool(ties)
         return per_comp_marg, any_shared_marg
 
-    def _build_joint_marginalized_linear(  # noqa: C901
+    def _build_joint_marginalized_linear(
         self,
         comp_nl: dict[str, dict[str, Any]],
         per_comp_marg: dict[str, tuple[str, ...]],
@@ -813,6 +837,38 @@ class JointModel(eqx.Module):
         dict[str, dict[str, Any]],
     ]:
         """Build one ``MarginalizedLinear`` spanning all components.
+
+        Parameters are as for :meth:`_build_joint_marg_blocks`.
+
+        Returns
+        -------
+            ``(marg_dist, y_joint, global_cols, explicit_by_comp)``.
+
+            ``marg_dist`` is the single joint marginalized-Gaussian likelihood.
+
+            ``y_joint`` is the concatenated residual-subtracted observations.
+
+            ``global_cols`` is the column ordering used for decomposing joint
+            samples back into per-component and shared values.  ``owner`` is
+            ``None`` for shared columns, else the component name.
+
+            ``explicit_by_comp`` is the explicit (non-marginalized) linear values
+            per component, extracted from each component's building blocks.
+        """
+        for comp_name, comp in self.components.items():
+            comp._require_outlier_flags(comp_nl[comp_name])
+        b = self._build_joint_marg_blocks(comp_nl, per_comp_marg, data, linear_priors)
+        marg_dist = build_marginalized(b.X, b.prior, _data_dist(b.cov))
+        return marg_dist, b.y, b.global_cols, b.explicit_by_comp
+
+    def _build_joint_marg_blocks(  # noqa: C901
+        self,
+        comp_nl: dict[str, dict[str, Any]],
+        per_comp_marg: dict[str, tuple[str, ...]],
+        data: AbstractDatasetContainer,
+        linear_priors: dict[str, Any] | None,
+    ) -> _JointMargBlocks:
+        """Joint design matrix, observations, covariance, and prior over all rows.
 
         Shared linear columns (from ``shared_linear_params``) appear once in
         the joint design matrix spanning all rows.  Per-component unique
@@ -833,18 +889,7 @@ class JointModel(eqx.Module):
 
         Returns
         -------
-            ``(marg_dist, y_joint, global_cols, explicit_by_comp)``.
-
-            ``marg_dist`` is the single joint marginalized-Gaussian likelihood.
-
-            ``y_joint`` is the concatenated residual-subtracted observations.
-
-            ``global_cols`` is the column ordering used for decomposing joint
-            samples back into per-component and shared values.  ``owner`` is
-            ``None`` for shared columns, else the component name.
-
-            ``explicit_by_comp`` is the explicit (non-marginalized) linear values
-            per component, extracted from each component's building blocks.
+            The joint blocks; see :class:`_JointMargBlocks`.
         """
         shared_set = set(self.shared_linear_params)
         per_comp_lp: dict[str, dict[str, Any] | None] = (
@@ -913,11 +958,13 @@ class JointModel(eqx.Module):
         X_joint = jnp.zeros((total_rows, n_global))
         y_parts: list[jax.Array] = []
         cov_blocks: list[jax.Array] = []
+        rows_by_comp: dict[str, slice] = {}
         row_offset = 0
         for comp_name in self.components:
             X_c = blocks_by_comp[comp_name].X
             n_c = X_c.shape[0]
             rows = slice(row_offset, row_offset + n_c)
+            rows_by_comp[comp_name] = rows
             tied_here = []
             for local_j, nm in enumerate(names_by_comp[comp_name]):
                 if (comp_name, nm) in tie_columns:
@@ -1005,26 +1052,70 @@ class JointModel(eqx.Module):
             names=tuple(nm for nm, _ in global_cols),
         )
 
-        # --- Step (e): build joint data distribution ---
+        # --- Step (e): joint covariance ---
         if all(c.ndim == 1 for c in cov_blocks):
-            diag_joint = jnp.concatenate(cov_blocks)
-            data_dist_joint: dist.Distribution = dist.Normal(
-                jnp.zeros(total_rows), jnp.sqrt(diag_joint)
-            )
+            cov_joint = jnp.concatenate(cov_blocks)
         else:
             full_blocks = [c if c.ndim == 2 else jnp.diag(c) for c in cov_blocks]
             cov_joint = jax.scipy.linalg.block_diag(*full_blocks)
-            data_dist_joint = dist.MultivariateNormal(
-                loc=jnp.zeros(total_rows), covariance_matrix=cov_joint
-            )
-
-        marg_dist = build_marginalized(X_joint, prior_joint, data_dist_joint)
 
         explicit_by_comp = {
             comp_name: dict(blocks_by_comp[comp_name].explicit_linear)
             for comp_name in self.components
         }
-        return marg_dist, y_joint, global_cols, explicit_by_comp
+        return _JointMargBlocks(
+            X=X_joint,
+            y=y_joint,
+            cov=cov_joint,
+            prior=prior_joint,
+            global_cols=global_cols,
+            explicit_by_comp=explicit_by_comp,
+            rows=rows_by_comp,
+        )
+
+    def _split_for_eval(
+        self,
+        nonlinear_values: dict[str, Any],
+        linear_priors: dict[str, Any] | None,
+        marginalized_names: tuple[str, ...] | None,
+    ) -> tuple[
+        dict[str, Any] | None,
+        dict[str, dict[str, Any] | None],
+        dict[str, tuple[str, ...]],
+        bool,
+        dict[str, dict[str, Any]],
+    ]:
+        """Resolve priors and marginalization, and split values per component.
+
+        Shared by :meth:`log_prob`, :meth:`sample_conditional_linear`, and the
+        rejection sampler's outlier estimator.
+
+        Returns
+        -------
+            ``(linear_priors, per_comp_lp, per_comp_marg, any_shared_marg,
+            comp_nl)``: the merged linear priors, the per-component linear priors,
+            the per-component marginalized names, whether the joint path is
+            needed, and the per-component values (explicit linear values routed in).
+        """
+        linear_priors = self._merged_linear_priors(linear_priors)
+        per_comp_lp: dict[str, dict[str, Any] | None] = (
+            self._per_component_linear_prior(linear_priors)
+            if linear_priors is not None
+            else dict.fromkeys(self.component_names)
+        )
+        per_comp_marg, any_shared_marg = self._resolve_marginalization(
+            marginalized_names, linear_priors
+        )
+        comp_nl = _split_nl_values(
+            nonlinear_values,
+            self._shared_param_names(),
+            self.component_names,
+            self._per_component_nonlinear_names(),
+        )
+        self._route_explicit_linear(
+            nonlinear_values, comp_nl, per_comp_lp, per_comp_marg
+        )
+        return linear_priors, per_comp_lp, per_comp_marg, any_shared_marg, comp_nl
 
     def log_prob(
         self,
@@ -1060,23 +1151,8 @@ class JointModel(eqx.Module):
         -------
             Scalar log-likelihood.
         """
-        linear_priors = self._merged_linear_priors(linear_priors)
-        per_comp_lp: dict[str, dict[str, Any] | None] = (
-            self._per_component_linear_prior(linear_priors)
-            if linear_priors is not None
-            else dict.fromkeys(self.component_names)
-        )
-        shared_nl = self._shared_param_names()
-        per_comp_nl = self._per_component_nonlinear_names()
-        per_comp_marg, any_shared_marg = self._resolve_marginalization(
-            marginalized_names, linear_priors
-        )
-
-        comp_nl = _split_nl_values(
-            nonlinear_values, shared_nl, self.component_names, per_comp_nl
-        )
-        self._route_explicit_linear(
-            nonlinear_values, comp_nl, per_comp_lp, per_comp_marg
+        linear_priors, per_comp_lp, per_comp_marg, any_shared_marg, comp_nl = (
+            self._split_for_eval(nonlinear_values, linear_priors, marginalized_names)
         )
 
         if any_shared_marg:
@@ -1148,23 +1224,8 @@ class JointModel(eqx.Module):
               params are top-level and per-component params are in sub-dicts
               keyed by component name.
         """
-        linear_priors = self._merged_linear_priors(linear_priors)
-        per_comp_lp: dict[str, dict[str, Any] | None] = (
-            self._per_component_linear_prior(linear_priors)
-            if linear_priors is not None
-            else dict.fromkeys(self.component_names)
-        )
-        shared_nl = self._shared_param_names()
-        per_comp_nl = self._per_component_nonlinear_names()
-        per_comp_marg, any_shared_marg = self._resolve_marginalization(
-            marginalized_names, linear_priors
-        )
-
-        comp_nl = _split_nl_values(
-            nonlinear_values, shared_nl, self.component_names, per_comp_nl
-        )
-        self._route_explicit_linear(
-            nonlinear_values, comp_nl, per_comp_lp, per_comp_marg
+        linear_priors, per_comp_lp, per_comp_marg, any_shared_marg, comp_nl = (
+            self._split_for_eval(nonlinear_values, linear_priors, marginalized_names)
         )
 
         if any_shared_marg:
@@ -1224,6 +1285,47 @@ class JointModel(eqx.Module):
                 use_mean=use_mean,
             )
         return results
+
+    def outlier_probability(
+        self,
+        nonlinear_values: dict[str, Any],
+        linear_values: dict[str, Any],
+        data: AbstractDatasetContainer,
+    ) -> dict[str, jax.Array]:
+        """Per-measurement outlier probabilities for each component with outliers.
+
+        Parameters
+        ----------
+        nonlinear_values
+            Flat parameter values (``"comp.outlier_fraction"`` etc.).
+        linear_values
+            Linear values in the layout :meth:`sample_conditional_linear` returns:
+            shared parameters at the top level, the rest in per-component sub-dicts.
+        data
+            Per-component data, indexed by component name.
+
+        Returns
+        -------
+            ``{component: (n_obs,)}`` for the components that carry an
+            :class:`~harv.models.extensions.OutlierMixture`; see
+            :meth:`AbstractComponentModel.outlier_probability`.
+        """
+        comp_nl = _split_nl_values(
+            nonlinear_values,
+            self._shared_param_names(),
+            self.component_names,
+            self._per_component_nonlinear_names(),
+        )
+        shared = {
+            k: v for k, v in linear_values.items() if k in self.shared_linear_params
+        }
+        return {
+            name: comp.outlier_probability(
+                comp_nl[name], {**shared, **linear_values.get(name, {})}, data[name]
+            )
+            for name, comp in self.components.items()
+            if comp._outlier_mixture() is not None
+        }
 
     def numpyro_model(
         self,

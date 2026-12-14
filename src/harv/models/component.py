@@ -39,6 +39,7 @@ from harv.models._helpers import (
     pinned_linear_names,
 )
 from harv.models.extensions.base import AbstractExtension, ParamInfo
+from harv.models.extensions.outliers import FLAG_KEY, OutlierMixture, mixture_log_terms
 from harv.models.parameterizations.base import AbstractParameterization
 from harv.models.ties import TiedPrior
 from harv.stats import MarginalizedLinear
@@ -84,6 +85,13 @@ def _reject_tied_priors(linear_priors: dict[str, Any] | None) -> None:
     if tied_names:
         msg = f"{tied_names} have tied() priors, which need a JointModel."
         raise NotImplementedError(msg)
+
+
+def _data_dist(cov: jax.Array) -> dist.Distribution:
+    """Zero-mean data distribution for a 1-d (diagonal) or 2-d noise covariance."""
+    if cov.ndim == 1:
+        return dist.Normal(0.0, jnp.sqrt(cov))
+    return dist.MultivariateNormal(loc=jnp.zeros(cov.shape[0]), covariance_matrix=cov)
 
 
 class AbstractComponentModel(eqx.Module):
@@ -273,7 +281,30 @@ class AbstractComponentModel(eqx.Module):
         cov = obs_err**2  # start with variances (diagonal)
         for ext in self.extensions:
             cov = ext.modify_covariance(cov, data, nonlinear_values)
+        if cov.ndim == 2 and self._outlier_mixture() is not None:
+            msg = "OutlierMixture needs a diagonal covariance; it can't be used with GP"
+            raise NotImplementedError(msg)
         return cov
+
+    def _outlier_mixture(self) -> OutlierMixture | None:
+        """The attached :class:`~harv.models.extensions.OutlierMixture`, if any."""
+        found = [ext for ext in self.extensions if isinstance(ext, OutlierMixture)]
+        if len(found) > 1:
+            msg = "A model takes at most one OutlierMixture extension"
+            raise ValueError(msg)
+        return found[0] if found else None
+
+    def _require_outlier_flags(self, nonlinear_values: dict[str, Any]) -> None:
+        """Refuse a marginal likelihood that would treat every point as an inlier."""
+        if self._outlier_mixture() is not None and FLAG_KEY not in nonlinear_values:
+            msg = (
+                "This model has an OutlierMixture, whose marginal likelihood over the "
+                "linear parameters has no closed form. Pass per-measurement flags as "
+                f"values[{FLAG_KEY!r}] for the flag-conditional marginal, evaluate the "
+                "explicit likelihood (linear_values, no marginalization), or use "
+                "RejectionSampler / NumpyroSampler(marginalized=False)."
+            )
+            raise ValueError(msg)
 
     # Marginalization internals
 
@@ -496,22 +527,15 @@ class AbstractComponentModel(eqx.Module):
             Per-component marginalization components ready to be summed
             into a joint marginalization.
         """
+        self._require_outlier_flags(nonlinear_values)
         blocks = self._build_marg_blocks(
             nonlinear_values, marginalized_names, explicit_linear, data, linear_priors
         )
 
-        # Build data distribution from covariance
-        if blocks.cov.ndim == 1:
-            data_dist = dist.Normal(0.0, jnp.sqrt(blocks.cov))
-        else:
-            data_dist = dist.MultivariateNormal(
-                loc=jnp.zeros(blocks.cov.shape[0]), covariance_matrix=blocks.cov
-            )
-
         # Returns a bare MarginalizedLinear for the ordinary untruncated
         # single-Gaussian case, so that path is unchanged; a truncated or mixture
         # prior gets the wrapper, which exposes the same two methods.
-        marg_dist = build_marginalized(blocks.X, blocks.prior, data_dist)
+        marg_dist = build_marginalized(blocks.X, blocks.prior, _data_dist(blocks.cov))
         explicit_names = tuple(blocks.explicit_linear.keys())
         return _MargComponents(
             marg_dist,
@@ -620,18 +644,27 @@ class AbstractComponentModel(eqx.Module):
         c = self._build_marginalized_linear(
             nonlinear_values, marginalized_names, explicit_linear, data, linear_priors
         )
-        base_lp: jax.Array = c.dist.log_prob(c.obs)
+        return self._corrected_log_prob(c.dist, c.obs, c.marg_names)
 
-        # Apply optional Jacobian correction from the parameterization.
-        # This is non-trivial for e.g. ThieleInnesGaiaAstrometry, where the
-        # TI linear params (A,B,F,G) are not the natural physical params
-        # (a0, ω, Ω, cos i) and a Jacobian correction is needed to recover
-        # the correct posterior.  The conditional mean is a zeroth-order
-        # approximation following Hsieh et al.
+    def _corrected_log_prob(
+        self,
+        marg_dist: MarginalizedLinear | GeneralizedMarginalizedLinear,
+        obs: jax.Array,
+        marg_names: tuple[str, ...],
+    ) -> jax.Array:
+        """Marginal log-likelihood plus the parameterization's Jacobian correction.
+
+        The correction is non-trivial for e.g. ThieleInnesGaiaAstrometry, where the
+        TI linear params (A,B,F,G) are not the natural physical params
+        (a0, ω, Ω, cos i) and a Jacobian correction is needed to recover
+        the correct posterior.  The conditional mean is a zeroth-order
+        approximation following Hsieh et al.
+        """
+        base_lp: jax.Array = marg_dist.log_prob(obs)
         parameterization = getattr(self, "parameterization", None)
         if parameterization is not None:
-            cond_mean = c.dist.conditional(c.obs).mean  # (n_marg_params,)
-            linear_map = dict(zip(c.marg_names, cond_mean, strict=True))
+            cond_mean = marg_dist.conditional(obs).mean  # (n_marg_params,)
+            linear_map = dict(zip(marg_names, cond_mean, strict=True))
             correction = parameterization.linear_log_prior_correction(linear_map)
             if correction is not None:
                 return base_lp + correction
@@ -663,11 +696,20 @@ class AbstractComponentModel(eqx.Module):
         linear_values: dict[str, jax.Array],
         data: AbstractData,
     ) -> jax.Array:
-        """Explicit Gaussian log-likelihood (no marginalization)."""
+        """Explicit log-likelihood (no marginalization).
+
+        Gaussian, or with an OutlierMixture the per-measurement mixture with the
+        flags summed out (``docs/outlier-likelihood.md``, Eq. ``explicit``).
+        """
+        outliers = self._outlier_mixture()
+        if outliers is not None:
+            lin, lout = self._outlier_log_terms(
+                outliers, nonlinear_values, linear_values, data
+            )
+            return jnp.logaddexp(lin, lout).sum()
         arr_obs, arr_obs_err = self._strip_obs(data)
         cov = self._full_obs_err(arr_obs_err, nonlinear_values, data)
         y_pred = self.predict(nonlinear_values, linear_values, data)
-
         if cov.ndim == 1:
             return dist.Normal(y_pred, jnp.sqrt(cov)).log_prob(arr_obs).sum()
         return dist.MultivariateNormal(loc=y_pred, covariance_matrix=cov).log_prob(
@@ -718,6 +760,66 @@ class AbstractComponentModel(eqx.Module):
             return jnp.sum(resid**2 / cov)
         return resid @ jnp.linalg.solve(cov, resid)
 
+    def outlier_probability(
+        self,
+        nonlinear_values: dict[str, Any],
+        linear_values: dict[str, jax.Array],
+        data: AbstractData,
+    ) -> jax.Array:
+        r"""Probability that each measurement is an outlier, given all parameters.
+
+        The responsibility
+        :math:`r_n = f\,\mathcal{N}(y_n|\mu_n, c_n + s^2) / [f\,\mathcal{N}(y_n|\mu_n,
+        c_n + s^2) + (1-f)\,\mathcal{N}(y_n|\mu_n, c_n)]` of the
+        :class:`~harv.models.extensions.OutlierMixture` (``docs/outlier-likelihood.md``,
+        Eq. ``responsibility``). Averaged over posterior samples it estimates the
+        posterior probability that measurement :math:`n` is an outlier.
+
+        Parameters
+        ----------
+        nonlinear_values
+            Nonlinear parameter values, including ``outlier_fraction``.
+        linear_values
+            Linear parameter values (unit-stripped, as for :meth:`chi_squared`).
+        data
+            Runtime observation data.
+
+        Returns
+        -------
+            Shape ``(n_obs,)``.
+        """
+        outliers = self._outlier_mixture()
+        if outliers is None:
+            msg = "outlier_probability needs an OutlierMixture extension"
+            raise ValueError(msg)
+        lin, lout = self._outlier_log_terms(
+            outliers, nonlinear_values, linear_values, data
+        )
+        return jnp.exp(lout - jnp.logaddexp(lin, lout))
+
+    def _outlier_log_terms(
+        self,
+        outliers: OutlierMixture,
+        nonlinear_values: dict[str, Any],
+        linear_values: dict[str, jax.Array],
+        data: AbstractData,
+    ) -> tuple[jax.Array, jax.Array]:
+        """Per-measurement inlier and outlier log terms at explicit linear values.
+
+        The inlier variance is built without any ``outlier_flag`` in the values, so
+        flags passed along (e.g. from the sampler) do not add the outlier scale twice.
+        """
+        arr_obs, arr_obs_err = self._strip_obs(data)
+        inlier_values = {k: v for k, v in nonlinear_values.items() if k != FLAG_KEY}
+        cov = self._full_obs_err(arr_obs_err, inlier_values, data)
+        resid = arr_obs - self.predict(nonlinear_values, linear_values, data)
+        return mixture_log_terms(
+            resid,
+            cov,
+            nonlinear_values["outlier_fraction"],
+            outliers.scale_value(data) ** 2,
+        )
+
     def _log_prob_profile(
         self, nonlinear_values: dict[str, Any], data: AbstractData
     ) -> jax.Array:
@@ -748,14 +850,7 @@ class AbstractComponentModel(eqx.Module):
         X = self._full_design_matrix(nonlinear_values, data)
         arr_obs, arr_obs_err = self._strip_obs(data)
         cov = self._full_obs_err(arr_obs_err, nonlinear_values, data)
-
-        if cov.ndim == 1:
-            data_dist = dist.Normal(0.0, jnp.sqrt(cov))
-        else:
-            data_dist = dist.MultivariateNormal(
-                loc=jnp.zeros(cov.shape[0]), covariance_matrix=cov
-            )
-        op = to_linear_op(data_dist)
+        op = to_linear_op(_data_dist(cov))
 
         # Column form throughout: solve_tril on a 1-d vector broadcasts to
         # (n, n) instead of raising, and returns a plausible wrong answer.

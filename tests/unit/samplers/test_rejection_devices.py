@@ -25,6 +25,7 @@ PROBE = textwrap.dedent("""
     jax.config.update("jax_num_cpu_devices", int(sys.argv[1]))
     jax.config.update("jax_enable_x64", True)
     import jax.numpy as jnp
+    import numpyro.distributions as dist
     from unxt import Q
     import harv
     import harv.models as hm
@@ -71,6 +72,18 @@ PROBE = textwrap.dedent("""
         chunked_rejected = chunked.run(
             data, key=jax.random.key(0), n_prior_samples=1400
         )
+        # Outlier flags are keyed by global draw index, so sharding must not move them.
+        outlier_prior = hm.StandardRV().default_prior(
+            period_min=Q(50.0, "day"), period_max=Q(200.0, "day"),
+            sigma_K0=Q(10.0, "km/s"), sigma_v0=Q(10.0, "km/s"),
+            outlier_fraction=dist.Beta(1.0, 10.0),
+        )
+        outlier_model = harv.RVModel(
+            extensions=(hm.OutlierMixture(scale=Q(10.0, "km/s")),)
+        )
+        outliers_top_k = harv.RejectionSampler(
+            outlier_prior, outlier_model, batch_size=500
+        ).run(data, key=jax.random.key(3), n_prior_samples=1400, top_k=20)
         mesh = rejection._device_mesh(500)
         mesh7_is_none = rejection._device_mesh(7) is None
 
@@ -79,6 +92,7 @@ PROBE = textwrap.dedent("""
         "rws_memory": rws_memory,
         "rws_hdf5": rws_hdf5,
         "run_chunked": run_chunked,
+        "outliers_top_k": outliers_top_k,
     }
     rejections = {
         "run": rejected,
@@ -113,6 +127,7 @@ PROBE = textwrap.dedent("""
             name: {
                 "period": s.nonlinear["period"].value.tolist(),
                 "ln_likelihood": s.ln_likelihood.tolist(),
+                "v_sys": s.linear["v_sys"].value.tolist(),
                 "keys": [list(s.nonlinear), list(s.linear)],
             }
             for name, s in results.items()
@@ -151,12 +166,19 @@ def test_sharded_run_matches_one_device(n, n_shards, tmp_path_factory):
     base, out = _probe(1, tmp_path_factory), _probe(n, tmp_path_factory)
     assert out["n_devices"] == n
     assert out["n_shards"] == n_shards
-    for path in ("run_top_k", "rws_memory", "rws_hdf5", "run_chunked"):
+    for path in (
+        "run_top_k",
+        "rws_memory",
+        "rws_hdf5",
+        "run_chunked",
+        "outliers_top_k",
+    ):
         assert out[path]["keys"] == base[path]["keys"]  # declaration order kept
         assert out[path]["period"] == base[path]["period"]  # identical draws
         np.testing.assert_allclose(
             out[path]["ln_likelihood"], base[path]["ln_likelihood"], rtol=1e-10
         )
+        np.testing.assert_allclose(out[path]["v_sys"], base[path]["v_sys"], rtol=1e-8)
     assert out["n_accepted"] == base["n_accepted"]
     assert min(base["n_accepted"].values()) > 0
     assert out["devices_per_array"] == [1]

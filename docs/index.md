@@ -11,6 +11,7 @@ sharp-bits
 tutorials/index
 api/index
 at-scale
+outlier-likelihood
 benchmarks
 running-benchmarks
 :::

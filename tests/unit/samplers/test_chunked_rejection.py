@@ -274,9 +274,9 @@ class TestRun:
         sizes = []
         draw = RejectionSampler._sample_prior_and_evaluate_batched
 
-        def spy(self, model, key, n, *args: object):
+        def spy(self, model, key, n, *args: object, **kwargs: object):
             sizes.append(n)
-            return draw(self, model, key, n, *args)
+            return draw(self, model, key, n, *args, **kwargs)
 
         monkeypatch.setattr(RejectionSampler, "_sample_prior_and_evaluate_batched", spy)
         out = _sampler(500).run(

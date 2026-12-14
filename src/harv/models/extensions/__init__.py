@@ -4,6 +4,7 @@ from harv.models.extensions.base import AbstractExtension, ParamInfo
 from harv.models.extensions.gp import GP
 from harv.models.extensions.jitter import Jitter
 from harv.models.extensions.multi_survey import MultiSurveyOffset
+from harv.models.extensions.outliers import OutlierMixture
 from harv.models.extensions.trend import MonomialTrend
 
 __all__ = (
@@ -12,5 +13,6 @@ __all__ = (
     "Jitter",
     "MonomialTrend",
     "MultiSurveyOffset",
+    "OutlierMixture",
     "ParamInfo",
 )

@@ -47,6 +47,7 @@ from harv.models.component import (
 )
 from harv.models.joint import JointModel
 from harv.models.priors import HarvPrior
+from harv.samplers._outliers import has_outlier_mixture
 from harv.samplers._prior_resolution import explicit_linear_names
 from harv.samplers.base import AbstractSampler, _validate_data
 from harv.samplers.rejection import (
@@ -676,6 +677,13 @@ class NumpyroSampler(AbstractSampler):
         if not marginalized and self.marginalized_names is not None:
             msg = "marginalized_names cannot be set when marginalized=False"
             raise ValueError(msg)
+        if marginalized and has_outlier_mixture(self.model):
+            msg = (
+                "An OutlierMixture's marginal likelihood over the linear parameters "
+                "has no closed form, so NumpyroSampler supports it only with "
+                "marginalized=False (the flags then sum out per measurement)."
+            )
+            raise NotImplementedError(msg)
         if return_logprobs:
             if not marginalized:
                 msg = "return_logprobs requires marginalized=True."
@@ -867,6 +875,12 @@ class NumpyroSampler(AbstractSampler):
         if samples.n_samples == 0:
             msg = "Cannot optimize: no samples provided."
             raise ValueError(msg)
+        if has_outlier_mixture(self.model):
+            msg = (
+                "optimize maximizes the marginalized posterior, which has no closed "
+                "form with an OutlierMixture; use run(marginalized=False) instead."
+            )
+            raise NotImplementedError(msg)
 
         # One stacked set of unconstrained starting points, one row per sample.
         n = samples.n_samples

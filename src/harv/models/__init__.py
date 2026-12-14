@@ -20,7 +20,13 @@ from harv.models.parameterizations import (
     StandardGaiaAstrometry,
     StandardRV,
 )
-from harv.models.extensions import GP, Jitter, MultiSurveyOffset, MonomialTrend
+from harv.models.extensions import (
+    GP,
+    Jitter,
+    MonomialTrend,
+    MultiSurveyOffset,
+    OutlierMixture,
+)
 from harv.models.rv import RVModel
 from harv.models.priors import HarvPrior, default_sb2_prior
 from harv.models.null import null_model
@@ -37,6 +43,7 @@ __all__ = (
     "Jitter",
     "MonomialTrend",
     "MultiSurveyOffset",
+    "OutlierMixture",
     "HarvPrior",
     "JointModel",
     "RVModel",
