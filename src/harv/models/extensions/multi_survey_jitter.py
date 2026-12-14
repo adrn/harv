@@ -72,7 +72,8 @@ class MultiSurveyJitter(AbstractExtension):
     obs_unit: str = eqx.field(static=True, default="")
     prefix: str = eqx.field(static=True, default="jitter_")
 
-    def param_names(self): return tuple(f"{self.prefix}{n}" for n in self.instrument_names)
+    def param_names(self):
+        return tuple(f"{self.prefix}{n}" for n in self.instrument_names)
 
     def extra_params(self) -> tuple[ParamInfo, ...]:
         return tuple(ParamInfo(name, self.obs_unit) for name in self.param_names())
@@ -80,8 +81,7 @@ class MultiSurveyJitter(AbstractExtension):
     def __check_init__(self) -> None:
         if self.instrument_index.ndim != 1:
             msg = (
-                "instrument_index must be 1-d, got shape "
-                f"{self.instrument_index.shape}"
+                f"instrument_index must be 1-d, got shape {self.instrument_index.shape}"
             )
             raise ValueError(msg)
         if not jnp.issubdtype(self.instrument_index.dtype, jnp.integer):
