@@ -21,6 +21,7 @@ from harv._optional_deps import get_mpl
 from harv.custom_types import BatchQTime, NQAny, NTime, ScalarQTime
 from harv.data import GaiaAstrometryData, RVData, SourceData, SystemData
 from harv.models.extensions.multi_survey import MultiSurveyOffset
+from harv.models.extensions.multi_survey_jitter import MultiSurveyJitter
 from harv.samplers import Samples
 
 # Default styles:
@@ -349,6 +350,42 @@ def _strip_multi_survey_offsets(model: Any) -> Any:
     return eqx.tree_at(lambda m: m.extensions, model, new_exts)
 
 
+def _restrict_multi_survey_jitter(model: Any, instr_name: str, n_obs: int) -> Any:
+    """Return a copy of *model* whose MultiSurveyJitter fits one dataset's rows.
+
+    ``plot_rv`` evaluates the covariance one dataset at a time, but a
+    :class:`~harv.models.extensions.MultiSurveyJitter`'s ``instrument_index`` spans
+    the rows of the *stacked* data.  For a dataset named after one of the
+    extension's instruments, the index is replaced by that instrument's index
+    repeated ``n_obs`` times.  A dataset whose length already matches the index
+    (e.g. the stacked ``RVData`` itself) is left alone.
+    """
+    if not any(isinstance(e, MultiSurveyJitter) for e in model.extensions):
+        return model
+
+    new_exts = []
+    for ext in model.extensions:
+        if isinstance(ext, MultiSurveyJitter):
+            if instr_name in ext.instrument_names:
+                j = ext.instrument_names.index(instr_name)
+                ext = eqx.tree_at(  # noqa: PLW2901
+                    lambda e: e.instrument_index,
+                    ext,
+                    jnp.full((n_obs,), j, dtype=ext.instrument_index.dtype),
+                )
+            elif ext.instrument_index.shape[0] != n_obs:
+                msg = (
+                    f"Cannot plot dataset {instr_name!r} with a MultiSurveyJitter "
+                    f"over instruments {ext.instrument_names}: the name is not one "
+                    f"of them and its {n_obs} observations do not match the "
+                    f"extension's {ext.instrument_index.shape[0]}. Name the datasets "
+                    "as in the extension or pass the stacked data."
+                )
+                raise ValueError(msg)
+        new_exts.append(ext)
+    return eqx.tree_at(lambda m: m.extensions, model, tuple(new_exts))
+
+
 # These are the main public API plotting functions:
 
 
@@ -382,7 +419,9 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
       :class:`~harv.models.extensions.MonomialTrend`).
     - Error bars are widened using
       :meth:`~harv.models.component.AbstractComponentModel._full_obs_err`
-      (jitter, GP diagonal).
+      (jitter, GP diagonal).  When *data* holds one dataset per instrument, a
+      :class:`~harv.models.extensions.MultiSurveyJitter` is narrowed to each
+      dataset (matched by name), so each instrument's bars show its own jitter.
     - GP structured noise is overlaid via
       :meth:`~harv.models.extensions.GP.conditional_mean`.
 
@@ -591,7 +630,11 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
     extra_err_per_dataset: dict[str, Any] = {}
     if rv_datasets:
         for ds_name, ds in rv_datasets.items():
-            comp_model = _component_model_for(ds_name)
+            # A MultiSurveyJitter indexes the stacked rows; narrow it to this
+            # dataset's rows so the covariance matches ds.
+            comp_model = _restrict_multi_survey_jitter(
+                _component_model_for(ds_name), ds_name, ds.n_obs
+            )
             if not comp_model.extensions:
                 continue
             ds_err = jnp.asarray(ustrip(rv_unit, ds.rv_err))
