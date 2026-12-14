@@ -166,7 +166,6 @@ methods:
 ```python
 # conftest.py
 from jaxtyping import install_import_hook
-
 install_import_hook("harv.kepler", "beartype.beartype")
 ```
 
@@ -374,9 +373,9 @@ All concrete `AbstractData` subclasses (`RVData`, `GaiaAstrometryData`) support
 integer and slice indexing to extract a subset of observations:
 
 ```python
-data[0]  # first observation — returns a length-1 RVData (1-d shape preserved)
-data[:10]  # first 10 observations
-data[mask]  # boolean mask
+data[0]      # first observation — returns a length-1 RVData (1-d shape preserved)
+data[:10]    # first 10 observations
+data[mask]   # boolean mask
 ```
 
 Fields whose shape matches the observation count are sliced; scalar fields (`time_ref`)
@@ -431,8 +430,8 @@ data = SystemData(
     primary=RVData(time_1, rv_1, rv_err_1),
     secondary=RVData(time_2, rv_2, rv_err_2),
 )
-data["primary"]  # → RVData
-len(data)  # → 2
+data["primary"]   # → RVData
+len(data)         # → 2
 ```
 
 Components are passed as keyword arguments; the number and names are
@@ -1158,7 +1157,6 @@ of the covariance via `modify_covariance`. Works on both 1-d (diagonal) and
 
 ```python
 from harv.models.extensions import Jitter
-
 ext = Jitter(obs_unit="km/s")
 ```
 
@@ -1181,7 +1179,6 @@ columns. Each column corresponds to a non-reference instrument.
 
 ```python
 from harv.models.extensions import MultiSurveyOffset
-
 ext = MultiSurveyOffset(indicator_matrix, ("espresso", "keck"), "km/s")
 ```
 
@@ -1227,11 +1224,8 @@ compatibility with the linear marginalization framework.
 
 ```python
 from harv.models.extensions import GP, ParamInfo
-
 gp = GP(
-    kernel_builder=lambda hp: (
-        hp["gp_amp"] ** 2 * tinygp.kernels.ExpSquared(hp["gp_scale"])
-    ),
+    kernel_builder=lambda hp: hp["gp_amp"] ** 2 * tinygp.kernels.ExpSquared(hp["gp_scale"]),
     hyperparams=(
         ParamInfo("gp_amp", "km/s"),
         ParamInfo("gp_scale", "day"),
@@ -1354,9 +1348,7 @@ A linear prior may be given as a callable, so that the prior on a linear paramet
 can depend on the values of the nonlinear parameters. The contract is:
 
 ```python
-LinearPriorCallable = Callable[
-    [dict[str, Any]], QuantityDistribution | dist.Distribution
-]
+LinearPriorCallable = Callable[[dict[str, Any]], QuantityDistribution | dist.Distribution]
 ```
 
 The callable receives a **plain dict** keyed by bare parameter name and must return a
@@ -1536,9 +1528,7 @@ conditional delta prior and is declared like any other linear prior, in
 linear_priors = {
     **astrom_linear_priors,
     "rv.v_sys": QD(dist.Normal(0, 10), "km/s"),
-    "rv.rv_semiamp": tied(
-        "astrom.semi_major_axis", scale=rv_semiamp_per_semi_major_axis
-    ),
+    "rv.rv_semiamp": tied("astrom.semi_major_axis", scale=rv_semiamp_per_semi_major_axis),
 }
 ```
 
@@ -1692,12 +1682,8 @@ The null model runs through the existing samplers:
 
 ```python
 null, null_prior = hm.null_model(model, prior)
-kw = dict(
-    key=key,
-    n_prior_samples=1_000_000,
-    max_posterior_samples=256,
-    return_evidence_stats=True,
-)
+kw = dict(key=key, n_prior_samples=1_000_000, max_posterior_samples=256,
+          return_evidence_stats=True)
 with_companion = RejectionSampler(prior, model).run(data, **kw)
 without = RejectionSampler(null_prior, null).run(data, **kw)
 ln_bf = with_companion.metadata["ln_Z_int"] - without.metadata["ln_Z_int"]
@@ -3077,9 +3063,9 @@ that reassembles `<name>` + `<name>_unit` pairs into `Q` instances on the
 fly and hides the `_unit` companions from iteration:
 
 ```python
-samples.meta["time_ref"]  # Q(0.0, "day")
-samples.meta["num_chains"]  # 1 (no _unit companion -> bare value)
-list(samples.meta)  # ["time_ref", "num_chains"] (no "time_ref_unit")
+samples.meta["time_ref"]      # Q(0.0, "day")
+samples.meta["num_chains"] # 1 (no _unit companion -> bare value)
+list(samples.meta)         # ["time_ref", "num_chains"] (no "time_ref_unit")
 ```
 
 Drop down to `samples.metadata` for raw dict access (e.g. when you need
@@ -3113,9 +3099,9 @@ Integer, slice, or array keys return a new `Samples` with all parameter arrays
 sliced along the *leading* axis:
 
 ```python
-samples[0]  # first sample — returns Samples with shape (1,) arrays
-samples[:100]  # first 100 samples
-samples[mask]  # boolean mask
+samples[0]       # first sample — returns Samples with shape (1,) arrays
+samples[:100]    # first 100 samples
+samples[mask]    # boolean mask
 ```
 
 Integer keys are promoted to length-1 slices so all arrays remain at least 1-d.
@@ -4266,7 +4252,7 @@ ______________________________________________________________________
 from harv.io import save_sampler, load_sampler
 
 save_sampler(path, sampler)  # -> None
-load_sampler(path)  # -> sampler
+load_sampler(path)           # -> sampler
 ```
 
 Persist a fully-constructed sampler (prior, parameterization, extensions) to
@@ -4543,12 +4529,8 @@ samples = sampler.run(
 
 # --- Evidence for a companion: Bayes factor against the null model ---
 null, null_prior = hm.null_model(RVModel(), prior)  # constant v_sys, same v_sys prior
-kw = dict(
-    key=jax.random.key(0),
-    n_prior_samples=500_000,
-    max_posterior_samples=128,
-    return_evidence_stats=True,
-)
+kw = dict(key=jax.random.key(0), n_prior_samples=500_000, max_posterior_samples=128,
+          return_evidence_stats=True)
 ln_bf = (
     RejectionSampler(prior, RVModel()).run(data, **kw).metadata["ln_Z_int"]
     - RejectionSampler(null_prior, null).run(data, **kw).metadata["ln_Z_int"]
@@ -4556,7 +4538,6 @@ ln_bf = (
 
 # --- RV with custom extensions and parameterization ---
 from harv.models.parameterizations.rv import SqrtEccRV
-
 sampler = RejectionSampler(
     prior,
     RVModel(parameterization=SqrtEccRV(), extensions=(Jitter(obs_unit="km/s"),)),
@@ -4577,9 +4558,7 @@ result = hp.periodogram(
     data, prior=fourier_prior, period_min=Q(2, "day"), period_max=Q(2000, "day")
 )
 prior = hm.StandardRV().default_prior(
-    period=hp.tempered_period_prior(
-        result, beta=1.0, floor=0.1
-    ),  # or peak_period_prior
+    period=hp.tempered_period_prior(result, beta=1.0, floor=0.1),  # or peak_period_prior
     sigma_K0=Q(30, "km/s"),
     sigma_v0=Q(10, "km/s"),
 )
@@ -4616,31 +4595,26 @@ sampler = RejectionSampler(joint_prior, joint)
 samples = sampler.run(
     SourceData(rv=rv_data, astro=gaia_data),
     key=jax.random.key(0),
-    n_prior_samples=1_000_000,
+    n_prior_samples=1_000_000
 )
 
 # --- MCMC continuation ---
 mcmc_sampler = NumpyroSampler(prior, RVModel())
 mcmc_samples = mcmc_sampler.run(
-    data,
-    init_samples=samples.wrap_angles(),
-    num_chains=4,
-    num_warmup=500,
-    num_samples=2000,
-    key=jax.random.key(42),
+    data, init_samples=samples.wrap_angles(), num_chains=4, num_warmup=500,
+    num_samples=2000, key=jax.random.key(42),
 )
 
 # --- Post-sampling analysis ---
-mcmc_samples["period"]  # Quantity in data time units
-mcmc_samples["eccentricity"]  # dimensionless array
-mcmc_samples.median("rv_semiamp")  # median semi-amplitude
-mcmc_samples.summary()  # dict of all statistics
-mcmc_samples.plot_corner()  # arviz corner plot
-harv.plot.plot_rv(mcmc_samples, data)  # RV curve with data overlay
+mcmc_samples["period"]          # Quantity in data time units
+mcmc_samples["eccentricity"]    # dimensionless array
+mcmc_samples.median("rv_semiamp")        # median semi-amplitude
+mcmc_samples.summary()          # dict of all statistics
+mcmc_samples.plot_corner()                  # arviz corner plot
+harv.plot.plot_rv(mcmc_samples, data)       # RV curve with data overlay
 harv.plot.plot_gaia_astrometry(mcmc_samples.map_sample(), gaia_data)  # single sample
 
-from harv.io import save_sampler  # `harv.io` is not imported by `harv`
-
-save_sampler("sampler.pkl", sampler)  # persist sampler
-mcmc_samples.to_hdf5("out.h5")  # persistence
+from harv.io import save_sampler            # `harv.io` is not imported by `harv`
+save_sampler("sampler.pkl", sampler)        # persist sampler
+mcmc_samples.to_hdf5("out.h5")             # persistence
 ```
