@@ -31,6 +31,7 @@ __all__ = (
     "GP",
     "Jitter",
     "MonomialTrend",
+    "MultiSurveyJitter",
     "MultiSurveyOffset",
     "ParamInfo",
     # Samplers
@@ -75,6 +76,7 @@ from harv.models.extensions import (
     AbstractExtension,
     GP,
     Jitter,
+    MultiSurveyJitter,
     MultiSurveyOffset,
     ParamInfo,
     MonomialTrend,
