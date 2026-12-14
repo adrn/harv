@@ -97,6 +97,53 @@ class MultiSurveyJitter(AbstractExtension):
             msg = f"instrument_names must be unique, got {self.instrument_names}"
             raise ValueError(msg)
 
+    @classmethod
+    def from_source_data(
+        cls,
+        data: "AbstractDatasetContainer",
+        data_type: "type[AbstractData]",
+        obs_unit: str = "",
+        *,
+        prefix: str = "jitter_",
+    ) -> "MultiSurveyJitter":
+        """Build the extension from every dataset of one type in a container.
+
+        Observations are indexed in the order of
+        ``data.stacked_by_type(data_type)`` (the same order as
+        :meth:`~harv.SourceData.indicator_data_by_type`), so pass that stacked
+        data to the sampler.
+
+        Parameters
+        ----------
+        data
+            A :class:`~harv.SourceData` (or other dataset container).
+        data_type
+            Data class (e.g. :class:`~harv.RVData`) whose datasets are the
+            instruments.
+        obs_unit
+            Physical unit string for the jitter parameters (e.g. ``"km/s"``).
+        prefix
+            Prefix for the parameter names (default ``"jitter_"``).
+
+        Examples
+        --------
+        >>> from unxt import Q
+        >>> from harv import RVData, SourceData
+        >>> from harv.models.extensions import MultiSurveyJitter
+        >>> def rv(time):
+        ...     return RVData(time=Q(time, "day"), rv=Q([1.0] * len(time), "km/s"),
+        ...                   rv_err=Q([0.1] * len(time), "km/s"))
+        >>> data = SourceData(keck=rv([0.0, 10.0]), hires=rv([5.0, 20.0, 30.0]))
+        >>> ext = MultiSurveyJitter.from_source_data(data, RVData, "km/s")
+        >>> ext.instrument_names
+        ('keck', 'hires')
+        >>> ext.instrument_index.tolist()
+        [0, 0, 1, 1, 1]
+        """
+        _, index, names = data.instrument_index_by_type(data_type)
+        return cls(index, names, obs_unit, prefix)
+
+
     def modify_covariance(
         self,
         cov: jax.Array,
