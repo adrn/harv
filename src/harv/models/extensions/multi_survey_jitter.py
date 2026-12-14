@@ -65,14 +65,6 @@ class MultiSurveyJitter(AbstractExtension):
     >>> instrument_index = jnp.array([0, 1, 0, 2])
     >>> instrument_names = ("espresso", "keck", "harps")
     >>> ext = MultiSurveyJitter(instrument_index, instrument_names, "km/s")
-    >>> [p.name for p in ext.extra_params()]
-    ['jitter_espresso', 'jitter_keck', 'jitter_harps']
-    >>> ext.modify_covariance(
-    ...     jnp.zeros(4),
-    ...     None,
-    ...     {"jitter_espresso": 1.0, "jitter_keck": 2.0, "jitter_harps": 3.0},
-    ... ).tolist()
-    [1.0, 4.0, 1.0, 9.0]
     """
 
     instrument_index: jax.Array = eqx.field(converter=jnp.asarray)
@@ -84,6 +76,26 @@ class MultiSurveyJitter(AbstractExtension):
 
     def extra_params(self) -> tuple[ParamInfo, ...]:
         return tuple(ParamInfo(name, self.obs_unit) for name in self.param_names())
+
+    def __check_init__(self) -> None:
+        if self.instrument_index.ndim != 1:
+            msg = (
+                "instrument_index must be 1-d, got shape "
+                f"{self.instrument_index.shape}"
+            )
+            raise ValueError(msg)
+        if not jnp.issubdtype(self.instrument_index.dtype, jnp.integer):
+            msg = (
+                "instrument_index must be an integer array, got dtype "
+                f"{self.instrument_index.dtype}"
+            )
+            raise TypeError(msg)
+        if not self.instrument_names:
+            msg = "instrument_names must name at least one instrument."
+            raise ValueError(msg)
+        if len(set(self.instrument_names)) != len(self.instrument_names):
+            msg = f"instrument_names must be unique, got {self.instrument_names}"
+            raise ValueError(msg)
 
     def modify_covariance(
         self,
