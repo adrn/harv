@@ -230,8 +230,7 @@ def build_indicator_matrix[DT: AbstractData](
 def build_instrument_index[DT: AbstractData](
     datasets: dict[str, DT],
 ) -> tuple[DT, jax.Array, tuple[str, ...]]:
-    """Build a per-observation instrument index for multi-survey data of one type
-    (for :class:`~harv.models.extensions.MultiSurveyJitter`).
+    """Build a per-observation instrument index for multi-survey data of one type.
 
     Parameters
     ----------

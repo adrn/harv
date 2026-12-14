@@ -20,8 +20,7 @@ if TYPE_CHECKING:
 
 @final
 class MultiSurveyJitter(AbstractExtension):
-    """An extension for adding individual jitter parameters for each instrument in
-    a multi-survey dataset.
+    """An extension for adding individual jitter for each instrument.
 
     This is useful for modeling additional noise that is not captured by the formal
     uncertainties of the observations, which can vary between instruments. Using a
@@ -49,7 +48,8 @@ class MultiSurveyJitter(AbstractExtension):
         <harv.SourceData.instrument_index_by_type>`, or use
         :meth:`from_source_data`.
     instrument_names
-        Ordered names of the instruments (same order as the unique values in ``instrument_index``).
+        Ordered names of the instruments (same order as the unique values
+        in ``instrument_index``).
     obs_unit
         Physical unit string for the jitter parameters (must match the observation
         unit of the model, e.g. ``"km/s"``).
@@ -73,9 +73,11 @@ class MultiSurveyJitter(AbstractExtension):
     prefix: str = eqx.field(static=True, default="jitter_")
 
     def param_names(self):
+        """Names of the nonlinear parameters introduced by this extension."""
         return tuple(f"{self.prefix}{n}" for n in self.instrument_names)
 
     def extra_params(self) -> tuple[ParamInfo, ...]:
+        """Parameters introduced by this extension."""
         return tuple(ParamInfo(name, self.obs_unit) for name in self.param_names())
 
     def __check_init__(self) -> None:
@@ -204,6 +206,7 @@ class MultiSurveyJitter(AbstractExtension):
         data: Any,  # noqa: ARG002
         nonlinear_values: dict[str, Any],
     ) -> jax.Array:
+        """Add the matching jitter to the diagonal covariance."""
         jitter = jnp.stack([nonlinear_values[n] for n in self.param_names()])
         jitter2 = (jitter**2)[self.instrument_index]
         if cov.ndim == 1:

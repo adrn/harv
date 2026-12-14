@@ -207,9 +207,11 @@ class AbstractDatasetContainer(eqx.Module):
         >>> from harv import RVData
         >>> from harv.data.containers import SourceData
         >>> source_data = SourceData(
-        ...     keck=RVData(time=Q([0.0, 10.0], "day"), rv=Q([1.0, 2.0], "km/s"),
+        ...     keck=RVData(time=Q([0.0, 10.0], "day"),
+        ...                 rv=Q([1.0, 2.0], "km/s"),
         ...                 rv_err=Q([0.1, 0.1], "km/s")),
-        ...     hires=RVData(time=Q([5.0, 20.0, 30.0], "day"), rv=Q([1.0, 2.0, 3.0], "km/s"),
+        ...     hires=RVData(time=Q([5.0, 20.0, 30.0], "day"),
+        ...                  rv=Q([1.0, 2.0, 3.0], "km/s"),
         ...                  rv_err=Q([0.1, 0.1, 0.1], "km/s")),
         ... )
         >>> stacked, index, names = source_data.instrument_index_by_type(RVData)
