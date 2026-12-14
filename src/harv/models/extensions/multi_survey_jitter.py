@@ -143,6 +143,60 @@ class MultiSurveyJitter(AbstractExtension):
         _, index, names = data.instrument_index_by_type(data_type)
         return cls(index, names, obs_unit, prefix)
 
+    def priors(
+        self,
+        default: "PriorDist | None" = None,
+        **per_instrument: "PriorDist",
+    ) -> dict[str, "PriorDist"]:
+        """Map every jitter parameter name to a prior.
+
+        The result can be passed as ``**kwargs`` to a parameterization's
+        ``default_prior`` (or merged into ``HarvPrior.extension_priors``).
+
+        Parameters
+        ----------
+        default
+            Prior used for every instrument not given in ``per_instrument``.
+        **per_instrument
+            Priors keyed by instrument name (not parameter name), overriding
+            ``default`` for those instruments.
+
+        Raises
+        ------
+        ValueError
+            If ``per_instrument`` names an unknown instrument, or an instrument has
+            no prior because ``default`` is ``None``.
+
+        Examples
+        --------
+        >>> import jax.numpy as jnp
+        >>> import numpyro.distributions as dist
+        >>> from harv import QD
+        >>> from harv.models.extensions import MultiSurveyJitter
+        >>> ext = MultiSurveyJitter(jnp.array([0, 1]), ("keck", "apf"), "km/s")
+        >>> priors = ext.priors(
+        ...     QD(dist.HalfNormal(1.0), "km/s"), apf=QD(dist.HalfNormal(5.0), "km/s")
+        ... )
+        >>> list(priors)
+        ['jitter_keck', 'jitter_apf']
+        """
+        unknown = set(per_instrument) - set(self.instrument_names)
+        if unknown:
+            msg = (
+                f"Unknown instrument(s) {sorted(unknown)}; expected names from "
+                f"{self.instrument_names}."
+            )
+            raise ValueError(msg)
+        missing = [n for n in self.instrument_names if n not in per_instrument]
+        if default is None and missing:
+            msg = f"No prior given for instrument(s) {missing} and no default."
+            raise ValueError(msg)
+        return {
+            param: per_instrument.get(name, default)
+            for name, param in zip(
+                self.instrument_names, self.param_names(), strict=True
+            )
+        }
 
     def modify_covariance(
         self,
