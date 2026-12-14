@@ -379,15 +379,16 @@ class TestRejectionSampler:
             )
 
 
-class TestNumpyroSampler:
-    @pytest.fixture(scope="class")
-    def init(self):
-        data = _rv(16, seed=5)
-        s = RejectionSampler(_prior(), _outlier_model()).run(
-            data, key=jr.key(0), n_prior_samples=2**15, top_k=4
-        )
-        return data, s
+@pytest.fixture(scope="class")
+def init():
+    data = _rv(16, seed=5)
+    s = RejectionSampler(_prior(), _outlier_model()).run(
+        data, key=jr.key(0), n_prior_samples=2**15, top_k=4
+    )
+    return data, s
 
+
+class TestNumpyroSampler:
     def test_marginalized_run_and_optimize_raise(self, init):
         data, s = init
         sampler = NumpyroSampler(_prior(), _outlier_model())
