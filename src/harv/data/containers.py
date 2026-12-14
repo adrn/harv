@@ -26,6 +26,7 @@ from harv.data.datasets import (
 from harv.data.helpers import (
     _synchronize_time_refs,
     build_indicator_matrix,
+    build_instrument_index,
     stack_datasets,
 )
 
@@ -172,6 +173,53 @@ class AbstractDatasetContainer(eqx.Module):
         datasets = self._require_datasets_by_type(data_type)
         stacked, indicator, names = build_indicator_matrix(datasets, reference)
         return stacked, indicator, names
+
+    def instrument_index_by_type(
+        self,
+        data_type: type[_DT],
+    ) -> tuple[_DT, jax.Array, tuple[str, ...]]:
+        """Return stacked data and a per-observation instrument index for one type.
+
+        This is a convenience wrapper around get_datasets_by_type +
+        build_instrument_index for use in extensions that need to know which
+        instrument each observation came from, with no reference instrument (e.g.
+        :class:`~harv.models.extensions.MultiSurveyJitter`).
+
+        Parameters
+        ----------
+        data_type
+            Concrete data class (e.g. RVData, GaiaAstrometryData) to filter by before
+            stacking.
+
+        Returns
+        -------
+        stacked : _DT
+            Stacked dataset containing all observations of ``data_type``.
+        instrument_index : jax.Array
+            Integer array of shape ``(n_obs_total,)``; ``instrument_index[i] == j``
+            when observation ``i`` belongs to ``instrument_names[j]``.
+        instrument_names : tuple[str, ...]
+            Names of all datasets of ``data_type``, in index order.
+
+        Examples
+        --------
+        >>> from unxt import Q
+        >>> from harv import RVData
+        >>> from harv.data.containers import SourceData
+        >>> source_data = SourceData(
+        ...     keck=RVData(time=Q([0.0, 10.0], "day"), rv=Q([1.0, 2.0], "km/s"),
+        ...                 rv_err=Q([0.1, 0.1], "km/s")),
+        ...     hires=RVData(time=Q([5.0, 20.0, 30.0], "day"), rv=Q([1.0, 2.0, 3.0], "km/s"),
+        ...                  rv_err=Q([0.1, 0.1, 0.1], "km/s")),
+        ... )
+        >>> stacked, index, names = source_data.instrument_index_by_type(RVData)
+        >>> names
+        ('keck', 'hires')
+        >>> index.tolist()
+        [0, 0, 1, 1, 1]
+        """
+        datasets = self._require_datasets_by_type(data_type)
+        return build_instrument_index(datasets)
 
     def plot(
         self,
