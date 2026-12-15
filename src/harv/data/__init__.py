@@ -11,6 +11,7 @@ __all__ = (
     "SourceData",
     "SystemData",
     "build_indicator_matrix",
+    "build_instrument_index",
     "stack_datasets",
 )
 
@@ -22,4 +23,4 @@ from .datasets import (
     GaiaAstrometryData,
     RVData,
 )
-from .helpers import build_indicator_matrix, stack_datasets
+from .helpers import build_indicator_matrix, build_instrument_index, stack_datasets

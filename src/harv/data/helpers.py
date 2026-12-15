@@ -2,6 +2,7 @@
 
 __all__ = (
     "build_indicator_matrix",
+    "build_instrument_index",
     "stack_datasets",
 )
 
@@ -224,3 +225,62 @@ def build_indicator_matrix[DT: AbstractData](
         jnp.concatenate(rows, axis=0),
         tuple(non_ref_names),
     )
+
+
+def build_instrument_index[DT: AbstractData](
+    datasets: dict[str, DT],
+) -> tuple[DT, jax.Array, tuple[str, ...]]:
+    """Build a per-observation instrument index for multi-survey data of one type.
+
+    Parameters
+    ----------
+    datasets
+        Ordered mapping of instrument name -> dataset.  Dict order determines both
+        the row order of the stacked dataset and the integer assigned to each
+        instrument.
+
+    Returns
+    -------
+    stacked : DT
+        Stacked dataset containing all observations (see :func:`stack_datasets`).
+    instrument_index : jax.Array
+        Integer array of shape ``(n_obs_total,)``.  ``instrument_index[i] == j``
+        when observation ``i`` belongs to ``instrument_names[j]``.
+    instrument_names : tuple[str, ...]
+        Names of all instruments, in index order (i.e. dict order).
+
+    Examples
+    --------
+    >>> from unxt import Q
+    >>> from harv.data import RVData
+    >>> from harv.data.helpers import build_instrument_index
+    >>> rv1 = RVData(
+    ...     time=Q([0.0, 50.0], "day"),
+    ...     rv=Q([1.0, -2.0], "km/s"),
+    ...     rv_err=Q([0.5, 0.5], "km/s"),
+    ... )
+    >>> rv2 = RVData(
+    ...     time=Q([10.0, 60.0, 70.0], "day"),
+    ...     rv=Q([0.5, -1.5, 0.0], "km/s"),
+    ...     rv_err=Q([0.3, 0.3, 0.3], "km/s"),
+    ... )
+    >>> stacked, index, names = build_instrument_index({"survey1": rv1, "survey2": rv2})
+    >>> stacked.n_obs
+    5
+    >>> names
+    ('survey1', 'survey2')
+    >>> index.tolist()
+    [0, 0, 1, 1, 1]
+    """
+    if not datasets:
+        msg = "build_instrument_index requires at least one dataset."
+        raise ValueError(msg)
+
+    instrument_names = tuple(datasets)
+    instrument_index = jnp.concatenate(
+        [
+            jnp.full((len(ds.time),), j, dtype=jnp.int32)
+            for j, ds in enumerate(datasets.values())
+        ]
+    )
+    return stack_datasets(datasets), instrument_index, instrument_names

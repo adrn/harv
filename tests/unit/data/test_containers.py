@@ -13,7 +13,11 @@ except ImportError:
     HAS_MPL = False
 
 from harv.data import GaiaAstrometryData, RVData, SourceData, SystemData
-from harv.data.helpers import build_indicator_matrix, stack_datasets
+from harv.data.helpers import (
+    build_indicator_matrix,
+    build_instrument_index,
+    stack_datasets,
+)
 
 
 def _make_rv_data(
@@ -405,3 +409,68 @@ class TestTimeSpan:
         stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *sources)
         spans = jax.vmap(lambda d: d.time_span)(stacked)
         assert jnp.allclose(spans.to("day").value, jnp.array([60.0, 150.0]))
+
+
+class TestInstrumentIndex:
+    def test_build_instrument_index(self):
+        datasets = {
+            "keck": _make_rv_data(0.0),
+            "apf": RVData(
+                time=Q(jnp.array([5.0, 15.0, 25.0]), "day"),
+                rv=Q(jnp.array([1.0, 2.0, 3.0]), "km/s"),
+                rv_err=Q(jnp.array([0.1, 0.1, 0.1]), "km/s"),
+            ),
+        }
+        stacked, index, names = build_instrument_index(datasets)
+        expected = stack_datasets(datasets)
+
+        assert names == ("keck", "apf")
+        assert index.tolist() == [0, 0, 1, 1, 1]
+        assert jnp.issubdtype(index.dtype, jnp.integer)
+        assert stacked.n_obs == expected.n_obs
+        assert jnp.allclose(stacked.time.value, expected.time.value)
+        assert jnp.allclose(stacked.rv.value, expected.rv.value)
+
+    def test_build_instrument_index_follows_dict_order(self):
+        a, b = _make_rv_data(0.0, errs=(0.1, 0.1)), _make_rv_data(10.0, errs=(0.9, 0.9))
+        stacked, index, names = build_instrument_index({"b": b, "a": a})
+        assert names == ("b", "a")
+        # Row i carries the errors of instrument names[index[i]].
+        expected_err = jnp.where(index == 0, 0.9, 0.1)
+        assert jnp.allclose(stacked.rv_err.value, expected_err)
+
+    def test_build_instrument_index_single_dataset(self):
+        _, index, names = build_instrument_index({"keck": _make_rv_data(0.0)})
+        assert names == ("keck",)
+        assert index.tolist() == [0, 0]
+
+    def test_build_instrument_index_empty_raises(self):
+        with pytest.raises(ValueError, match="at least one dataset"):
+            build_instrument_index({})
+
+    def test_instrument_index_by_type_matches_helper(self):
+        source = SourceData(
+            keck=_make_rv_data(0.0),
+            gaia=_make_astrometry_data(),
+            espresso=_make_rv_data(10.0),
+        )
+        stacked, index, names = source.instrument_index_by_type(RVData)
+        expected_stacked, expected_index, expected_names = build_instrument_index(
+            source.get_datasets_by_type(RVData)
+        )
+        assert isinstance(stacked, RVData)
+        assert names == expected_names == ("keck", "espresso")
+        assert jnp.array_equal(index, expected_index)
+        assert jnp.allclose(stacked.time.value, expected_stacked.time.value)
+
+    def test_instrument_index_by_type_matches_stacked_by_type(self):
+        source = SourceData(keck=_make_rv_data(0.0), espresso=_make_rv_data(10.0))
+        stacked, _, _ = source.instrument_index_by_type(RVData)
+        assert jnp.allclose(
+            stacked.time.value, source.stacked_by_type(RVData).time.value
+        )
+
+    def test_instrument_index_by_type_raises_when_type_absent(self):
+        source = SourceData(keck=_make_rv_data(0.0))
+        with pytest.raises(ValueError, match="No datasets of type"):
+            source.instrument_index_by_type(GaiaAstrometryData)
