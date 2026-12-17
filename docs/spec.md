@@ -3712,7 +3712,16 @@ delta_ln_likelihood(f) = ln L(f) − ln L_base
 the base model, **under exactly the priors supplied** by the required `prior`
 argument. Because the base columns appear in *both* models, their power cancels
 in Δ — for Gaia this is what suppresses scan-law / parallax / proper-motion
-signal (no spurious peaks at one year or the scan-law periods).
+*signal* (the base model by itself produces no peaks at one year or at the
+scan-law periods). It does **not** remove *aliases*: a real orbit at `f₀`
+convolved with the sidelobes `f_s` of the source's astrometric spectral window
+(which sit near the scan-law frequencies) still produces peaks at `|f₀ ± f_s|`,
+and at moderate S/N an alias can outrank the true period. More harmonics
+(`n_terms ≥ 2`, the default) often demote the alias for eccentric orbits but do
+not guarantee it. Treat the periodogram as a period-finder for the interim prior,
+not a final answer. Its log-uniform floor keeps prior support at the true period,
+and the posterior samples then carry both modes with their relative weights. See
+Ramirez Delgado et al. (in prep.) for the Gaia DR4 analysis.
 
 `eccentricity = 0` is adopted inside the periodogram: the Fourier trial model
 has no eccentricity, but `e = 0` is passed alongside `period` so that
