@@ -552,7 +552,7 @@ class AbstractComponentModel(eqx.Module):
             Parameter values.  In auto mode this may contain explicit
             linear parameter values alongside the nonlinear ones.
         data
-            Runtime observation data (RVData / GaiaAstrometryData / SystemData).
+            Runtime observation data (RVData / AlongScanAstrometryData / SystemData).
         linear_priors
             Per-parameter priors for analytic marginalization. Required for
             auto and manual-marginalization modes.
@@ -855,7 +855,7 @@ class AbstractComponentModel(eqx.Module):
             :class:`~numpyro.distributions.distribution.Distribution` or
             :class:`~harv.distributions.QuantityDistribution`.
         data
-            Runtime observation data (RVData / GaiaAstrometryData).
+            Runtime observation data (RVData / AlongScanAstrometryData).
         linear_priors
             Per-parameter priors for the linear parameters. Required when
             any marginalization happens (``marginalized=True`` or full

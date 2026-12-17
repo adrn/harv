@@ -36,6 +36,13 @@ __all__ = ("SampleColumns", "Samples", "pad_and_stack_samples")
 # :meth:`Samples.to_columns`; no parameter may use them.
 _LOGPROB_COLUMNS = ("ln_likelihood", "ln_prior")
 
+# Back-compat (2026-12 rename): Samples saved or built before GaiaAstrometryModel
+# became AlongScanAstrometryModel carry the old class name in ``model_type``. The
+# ``model_type`` field converter maps it to the new name, so warm starts (matched on
+# the class name) and stacking with new Samples keep working. Drop this and the
+# converter together with the GaiaAstrometryModel alias.
+_LEGACY_MODEL_TYPES = {"GaiaAstrometryModel": "AlongScanAstrometryModel"}
+
 # Default minimum evidence effective sample size (ln_Z_int_ess) below which a
 # rejection run is reported as under-resolved: the marginal-likelihood integral
 # is then dominated by a handful of prior draws, so max_ln_likelihood may not
@@ -408,8 +415,8 @@ class Samples(eqx.Module):
         (e.g. ``"km/s"`` for RV).
     model_type
         Informational label identifying the model that produced these samples (e.g.
-        ``"RVModel"``, ``"GaiaAstrometryModel"``, ``"JointModel"``). Stored in HDF5 for
-        round-tripping.
+        ``"RVModel"``, ``"AlongScanAstrometryModel"``, ``"JointModel"``). Stored in
+        HDF5 for round-tripping.
     metadata
         Additional metadata (``time_ref``, ``num_chains``, acceptance rate, etc.).
     linear_extension_names
@@ -450,7 +457,9 @@ class Samples(eqx.Module):
     linear: dict[str, Q]
 
     # Static fields -- not JAX leaves
-    model_type: str = eqx.field(static=True, default="")
+    model_type: str = eqx.field(
+        static=True, default="", converter=lambda s: _LEGACY_MODEL_TYPES.get(s, s)
+    )
     metadata: dict[str, Any] = eqx.field(static=True, default_factory=dict)
     # Names of linear params introduced by extensions (offsets, trends, etc.).
     linear_extension_names: tuple[str, ...] = eqx.field(static=True, default=())
@@ -1073,7 +1082,7 @@ class Samples(eqx.Module):
         ...         "arg_peri": Q([1.0], "rad"), "lon_asc_node": Q([4.0], "rad")
         ...     },
         ...     linear={"semi_major_axis": Q([0.3], "mas")},
-        ...     model_type="GaiaAstrometryModel",
+        ...     model_type="AlongScanAstrometryModel",
         ... )
         >>> both = s.with_astrometric_mirror()
         >>> both.n_samples
@@ -1667,7 +1676,7 @@ class Samples(eqx.Module):
             The data the samples were fit to.
         model
             The component model used for the fit (``RVModel`` or
-            ``GaiaAstrometryModel``); provides the prediction and noise model.
+            ``AlongScanAstrometryModel``); provides the prediction and noise model.
 
         Returns
         -------

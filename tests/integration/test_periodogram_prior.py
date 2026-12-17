@@ -19,7 +19,7 @@ import harv.periodogram as hp
 from harv.data import SourceData
 from harv.distributions import QD
 from harv.models import (
-    GaiaAstrometryModel,
+    AlongScanAstrometryModel,
     HarvPrior,
     JointModel,
     RVModel,
@@ -132,7 +132,7 @@ class TestGaiaAcceptance:
             period=hp.tempered_period_prior(result, beta=1.0, floor=0.1), **scales
         )
 
-        model = GaiaAstrometryModel(parameterization=param)
+        model = AlongScanAstrometryModel(parameterization=param)
         n_prior = 100_000
         s_base = RejectionSampler(base, model).run(
             data, n_prior_samples=n_prior, key=jax.random.key(1)
@@ -197,7 +197,7 @@ class TestJointEndToEnd:
             },
         )
         joint = JointModel.for_rv_and_gaia(
-            components={"astro": GaiaAstrometryModel(), "rv": RVModel()}
+            components={"astro": AlongScanAstrometryModel(), "rv": RVModel()}
         )
         samples = RejectionSampler(prior, joint).run(
             source,

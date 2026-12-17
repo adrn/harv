@@ -19,7 +19,7 @@ from unxt.quantity import AllowValue
 
 from harv._optional_deps import get_mpl
 from harv.custom_types import BatchQTime, NQAny, NTime, ScalarQTime
-from harv.data import GaiaAstrometryData, RVData, SourceData, SystemData
+from harv.data import AlongScanAstrometryData, RVData, SourceData, SystemData
 from harv.models.extensions.multi_survey import MultiSurveyOffset
 from harv.models.extensions.multi_survey_jitter import MultiSurveyJitter
 from harv.samplers import Samples
@@ -201,7 +201,7 @@ def get_time_grid(
 
 
 def _default_gaia_model(model: Any) -> Any:
-    """Fall back to a bare ``GaiaAstrometryModel()`` when the caller passes none.
+    """Fall back to a bare ``AlongScanAstrometryModel()`` when the caller passes none.
 
     Imported lazily to keep :mod:`harv.plot` importable without pulling in the
     models layer (and to avoid the import cycle through
@@ -209,9 +209,9 @@ def _default_gaia_model(model: Any) -> Any:
     """
     if model is not None:
         return model
-    from harv.models.astrometry import GaiaAstrometryModel  # noqa: PLC0415
+    from harv.models.astrometry import AlongScanAstrometryModel  # noqa: PLC0415
 
-    return GaiaAstrometryModel()
+    return AlongScanAstrometryModel()
 
 
 # Posterior draws evaluated per vectorized chunk in plot_rv: bounds peak memory
@@ -1003,7 +1003,7 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
 
 def plot_gaia_sky_orbit(
     samples: Samples,
-    data: GaiaAstrometryData | None = None,
+    data: AlongScanAstrometryData | None = None,
     model: Any = None,
     *,
     n_grid: int = 500,
@@ -1022,14 +1022,14 @@ def plot_gaia_sky_orbit(
     measurement uncertainty (scaled by *errorbar_scale*).
 
     The orbit-only sky path (no PM, no parallax) is constructed by delegating
-    to :meth:`~harv.models.GaiaAstrometryModel.predict_orbit_sky`, so this
+    to :meth:`~harv.models.AlongScanAstrometryModel.predict_orbit_sky`, so this
     function automatically supports both Standard and Thiele-Innes
     parameterizations.
 
     Parameters
     ----------
     model
-        The :class:`~harv.models.GaiaAstrometryModel` whose parameterization
+        The :class:`~harv.models.AlongScanAstrometryModel` whose parameterization
         defines the orbit.
     samples
         Posterior samples containing exactly one sample.  Select beforehand
@@ -1182,7 +1182,7 @@ def plot_gaia_sky_orbit(
 
 def plot_gaia_astrometry(
     samples: Samples,
-    data: GaiaAstrometryData,
+    data: AlongScanAstrometryData,
     model: Any = None,
     *,
     data_plot_kwargs: dict[str, Any] | None = None,
@@ -1201,7 +1201,7 @@ def plot_gaia_astrometry(
     - **Panel 2 (right)**: along-scan position residual vs time — the observed
       ``al_position`` minus the *full* predicted model for the sample.  The
       prediction is built by delegating to the model
-      (:meth:`~harv.models.GaiaAstrometryModel.predict`), which folds in every
+      (:meth:`~harv.models.AlongScanAstrometryModel.predict`), which folds in every
       design-matrix extension (e.g.
       :class:`~harv.models.extensions.MonomialTrend` (astrometry=True),
       :class:`~harv.models.extensions.MultiSurveyOffset`).  Covariance-only
@@ -1221,9 +1221,9 @@ def plot_gaia_astrometry(
     data
         The data conditioned on by the model.  Required.
     model
-        The :class:`~harv.models.GaiaAstrometryModel` whose extensions and
+        The :class:`~harv.models.AlongScanAstrometryModel` whose extensions and
         parameterization define the prediction.  When ``None`` (default), a
-        bare ``GaiaAstrometryModel()`` is used — equivalent to the previous
+        bare ``AlongScanAstrometryModel()`` is used — equivalent to the previous
         no-extension behavior.
     data_plot_kwargs
         Style overrides for the panel-2 residual error bars.

@@ -58,7 +58,7 @@ def test_rv_maps_to_constant_velocity(parameterization):
     [hm.StandardGaiaAstrometry(), hm.FourierGaiaAstrometry(n_terms=2)],
 )
 def test_gaia_maps_to_five_parameter_solution(parameterization):
-    model = hm.GaiaAstrometryModel(
+    model = hm.AlongScanAstrometryModel(
         parameterization=parameterization, pm_time_unit="day"
     )
     prior = _gaia_prior()

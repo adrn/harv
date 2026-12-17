@@ -25,7 +25,7 @@ from unxt import Q
 import harv.models as hm
 from harv.data import RVData
 from harv.distributions import QD
-from harv.models import GaiaAstrometryModel, JointModel, RVModel
+from harv.models import AlongScanAstrometryModel, JointModel, RVModel
 from harv.models.extensions import Jitter
 from harv.models.priors import HarvPrior, default_sb2_prior
 from harv.samplers import RejectionSampler, Samples, make_prior_cache
@@ -118,7 +118,7 @@ class TestHarvPriorSample:
             sigma_pos=Q(100.0, "mas"),
             sigma_vtan=Q(50.0, "km/s"),
         )
-        samples = prior.sample(24, key=jr.key(0), model=GaiaAstrometryModel())
+        samples = prior.sample(24, key=jr.key(0), model=AlongScanAstrometryModel())
         assert "parallax" in samples.linear
         assert samples.linear["parallax"].shape == (24,)
         assert str(samples.linear["parallax"].unit) == "mas"

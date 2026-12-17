@@ -8,6 +8,7 @@ Keplerian orbit frameworks for single and multi-body systems.
 
 __all__ = (
     # Data containers
+    "AlongScanAstrometryData",
     "GaiaAstrometryData",
     "RVData",
     "SourceData",
@@ -18,6 +19,7 @@ __all__ = (
     "joint",
     # Models API
     "AbstractComponentModel",
+    "AlongScanAstrometryModel",
     "GaiaAstrometryModel",
     "JointModel",
     "RVModel",
@@ -70,7 +72,7 @@ if not jax.config.read("jax_enable_x64") and "JAX_ENABLE_X64" not in os.environ:
         stacklevel=2,
     )
 
-from harv.data import GaiaAstrometryData, RVData, SourceData
+from harv.data import AlongScanAstrometryData, GaiaAstrometryData, RVData, SourceData
 from harv.distributions import QD, JointPrior, QuantityDistribution, joint
 from harv.models.extensions import (
     AbstractExtension,
@@ -85,6 +87,7 @@ from harv.models import (
     AbstractComponentModel,
     AbstractParameterization,
     SqrtEccRV,
+    AlongScanAstrometryModel,
     GaiaAstrometryModel,
     JointModel,
     RVModel,

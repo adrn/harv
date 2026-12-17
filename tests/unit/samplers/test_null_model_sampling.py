@@ -155,7 +155,7 @@ class TestGaiaNull:
             sigma_vtan=Q(50.0, "km/s"),
             **prior_kwargs,
         )
-        null, null_prior = hm.null_model(hm.GaiaAstrometryModel(), prior)
+        null, null_prior = hm.null_model(hm.AlongScanAstrometryModel(), prior)
         return data, null, null_prior
 
     def test_sampled_parallax(self):

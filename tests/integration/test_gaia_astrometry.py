@@ -16,7 +16,7 @@ from unxt import ustrip as _ustrip
 
 import harv.models as hm
 from harv.distributions import QD
-from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.astrometry import AlongScanAstrometryModel
 from harv.samplers.rejection import RejectionSampler
 from harv.simulate.astrometry import simulate_gaia_epoch_astrometry
 
@@ -32,8 +32,8 @@ def _linear_prior():
     }
 
 
-class TestGaiaAstrometryModel:
-    """Unit-style tests for GaiaAstrometryModel."""
+class TestAlongScanAstrometryModel:
+    """Unit-style tests for AlongScanAstrometryModel."""
 
     @pytest.fixture
     def astro_data(self):
@@ -51,7 +51,7 @@ class TestGaiaAstrometryModel:
     def test_log_prob_finite(self, astro_data):
         """Model returns a finite scalar at arbitrary parameters."""
         data, _ = astro_data
-        model = GaiaAstrometryModel()
+        model = AlongScanAstrometryModel()
         nl = {
             "period": Q(1.5, "yr"),
             "eccentricity": 0.3,
@@ -66,7 +66,7 @@ class TestGaiaAstrometryModel:
     def test_vmap_batch(self, astro_data):
         """Vmap over a batch of parameter samples works correctly."""
         data, _ = astro_data
-        model = GaiaAstrometryModel()
+        model = AlongScanAstrometryModel()
         lp = _linear_prior()
         n = 8
         nl_batch = {
@@ -87,7 +87,7 @@ class TestGaiaAstrometryModel:
     def test_true_params_have_higher_loglik(self, astro_data):
         """True parameters should give a higher log-likelihood than random ones."""
         data, true = astro_data
-        model = GaiaAstrometryModel()
+        model = AlongScanAstrometryModel()
         lp = _linear_prior()
 
         cos_i_true = float(np.cos(float(true["inclination"].value)))
@@ -142,7 +142,9 @@ class TestGaiaAstrometryRejectionSampler:
             sigma_vtan=Q(200.0, "km/s"),
             **kwargs,
         )
-        return RejectionSampler(prior, GaiaAstrometryModel(), batch_size=10_000), data
+        return RejectionSampler(
+            prior, AlongScanAstrometryModel(), batch_size=10_000
+        ), data
 
     def test_sampler_runs_and_returns_samples(self, sim_data):
         """Rejection sampler completes and returns a valid Samples object."""
@@ -151,7 +153,7 @@ class TestGaiaAstrometryRejectionSampler:
         samples = sampler.run(data, n_prior_samples=50_000, key=jax.random.key(42))
 
         assert samples.n_samples > 0
-        assert samples.model_type == "GaiaAstrometryModel"
+        assert samples.model_type == "AlongScanAstrometryModel"
 
     def test_samples_have_correct_keys(self, sim_data):
         """Samples object has all expected parameter keys."""

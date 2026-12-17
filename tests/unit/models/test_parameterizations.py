@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import pytest
 from unxt import Q
 
-from harv.data import GaiaAstrometryData
+from harv.data import AlongScanAstrometryData
 from harv.kepler.orbits import thiele_innes_unit
 from harv.models.extensions.base import ParamInfo
 from harv.models.parameterizations.gaia import (
@@ -363,7 +363,7 @@ class TestThieleInnesGaiaAstrometry:
     def test_from_data(self):
         """from_data sets a_floor = Med(sigma_AL)/sqrt(N) correctly."""
         errs = jnp.array([0.04, 0.05, 0.06, 0.03])
-        data = GaiaAstrometryData(
+        data = AlongScanAstrometryData(
             time=Q(jnp.zeros(4), "day"),
             al_position=Q(jnp.zeros(4), "mas"),
             al_position_err=Q(errs, "mas"),
@@ -468,7 +468,7 @@ class TestThieleInnesGaiaAstrometry:
 
     def test_from_data_disabled_skips_a_floor(self):
         """from_data(..., apply_jacobian_correction=False) needs no a_floor."""
-        data = GaiaAstrometryData(
+        data = AlongScanAstrometryData(
             time=Q(jnp.zeros(4), "day"),
             al_position=Q(jnp.zeros(4), "mas"),
             al_position_err=Q(jnp.array([0.04, 0.05, 0.06, 0.03]), "mas"),

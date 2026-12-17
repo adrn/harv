@@ -61,7 +61,7 @@ GAIA_TRUTH: dict[str, Any] = {
 # Number of observations.
 #
 # For RV this is the number of spectra; for Gaia it is the number of along-scan
-# epochs (one row per field-of-view transit, per ``GaiaAstrometryData``). Gaia DR4
+# epochs (one row per field-of-view transit, per ``AlongScanAstrometryData``). Gaia DR4
 # sources land in the 60-250 range, so the top of this ladder is the realistic
 # regime, not an extrapolation.
 N_OBS_VALUES: tuple[int, ...] = (8, 16, 32, 64, 128, 256)
@@ -278,7 +278,7 @@ def build_prior_and_model(parameterization: str) -> tuple[Any, Any]:
     (and therefore JAX) is imported.
     """
     import harv.models as hm
-    from harv.models.astrometry import GaiaAstrometryModel
+    from harv.models.astrometry import AlongScanAstrometryModel
     from harv.models.parameterizations import ThieleInnesGaiaAstrometry
     from harv.models.rv import RVModel
 
@@ -315,7 +315,7 @@ def build_prior_and_model(parameterization: str) -> tuple[Any, Any]:
         case "StandardGaiaAstrometry":
             param = hm.StandardGaiaAstrometry()
             prior = param.default_prior(**gaia_period_bounds, **gaia_scales)
-            return prior, GaiaAstrometryModel(parameterization=param)
+            return prior, AlongScanAstrometryModel(parameterization=param)
 
         case "ThieleInnesGaiaAstrometry":
             # `from_data` is the documented constructor, but it derives
@@ -327,7 +327,7 @@ def build_prior_and_model(parameterization: str) -> tuple[Any, Any]:
                 a_floor=0.01, apply_jacobian_correction=True
             )
             prior = param.default_prior(**gaia_period_bounds, **gaia_scales)
-            return prior, GaiaAstrometryModel(parameterization=param)
+            return prior, AlongScanAstrometryModel(parameterization=param)
 
         case "FourierGaiaAstrometry":
             param = hm.FourierGaiaAstrometry(n_terms=2)
@@ -338,7 +338,7 @@ def build_prior_and_model(parameterization: str) -> tuple[Any, Any]:
                 sigma_pm=Q(100.0, "mas/yr"),
                 sigma_parallax=Q(100.0, "mas"),
             )
-            return prior, GaiaAstrometryModel(parameterization=param)
+            return prior, AlongScanAstrometryModel(parameterization=param)
 
         case _:  # pragma: no cover - guarded by PARAMETERIZATIONS
             msg = f"unknown parameterization {parameterization!r}"

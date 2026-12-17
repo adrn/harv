@@ -899,7 +899,7 @@ class TestScaleParallaxDefaultPrior:
         prior = parameterization.default_prior(
             **_DEFAULT_ASTRO_KWARGS, scale_parallax=Q(2.16, "mas")
         )
-        model = hm.GaiaAstrometryModel(parameterization=parameterization)
+        model = hm.AlongScanAstrometryModel(parameterization=parameterization)
         assert pinned_linear_names(prior.linear_priors) == frozenset()
         assert "parallax" in model.marginalized_params(prior.linear_priors)
         assert "parallax" not in model.explicit_params(prior.linear_priors)
@@ -910,7 +910,7 @@ class TestScaleParallaxDefaultPrior:
 
     def test_default_still_pins_parallax(self, parameterization):
         prior = parameterization.default_prior(**_DEFAULT_ASTRO_KWARGS)
-        model = hm.GaiaAstrometryModel(parameterization=parameterization)
+        model = hm.AlongScanAstrometryModel(parameterization=parameterization)
         assert pinned_linear_names(prior.linear_priors) == frozenset({"parallax"})
         assert "parallax" in model.explicit_params(prior.linear_priors)
 

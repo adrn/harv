@@ -7,7 +7,7 @@ import pytest
 from unxt import Q
 
 import harv.models as hm
-from harv.data import GaiaAstrometryData, RVData, SourceData
+from harv.data import AlongScanAstrometryData, RVData, SourceData
 from harv.distributions import QuantityDistribution as QD
 from harv.models import RVModel
 from harv.models.extensions import (
@@ -272,7 +272,7 @@ class TestFromSourceData:
         assert ext.obs_unit == "km/s"
 
     def test_ignores_other_data_types(self):
-        gaia = GaiaAstrometryData(
+        gaia = AlongScanAstrometryData(
             time=Q(jnp.array([0.0, 100.0]), "day"),
             al_position=Q(jnp.array([0.1, -0.2]), "mas"),
             al_position_err=Q(jnp.array([0.01, 0.01]), "mas"),

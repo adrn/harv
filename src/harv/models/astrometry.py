@@ -1,11 +1,11 @@
 """Concrete Gaia epoch-astrometry component model.
 
-:class:`GaiaAstrometryModel` is a *template* carrying a parameterization
+:class:`AlongScanAstrometryModel` is a *template* carrying a parameterization
 (default :class:`~harv.models.parameterizations.gaia.StandardGaiaAstrometry`)
 and extensions. Data and linear priors are passed at evaluation time.
 """
 
-__all__ = ("GaiaAstrometryModel",)
+__all__ = ("AlongScanAstrometryModel", "GaiaAstrometryModel")
 
 from dataclasses import KW_ONLY
 from typing import Any, final
@@ -14,7 +14,7 @@ import jax
 import quaxed.numpy as jnp
 from unxt.quantity import AllowValue, ustrip
 
-from harv.data import GaiaAstrometryData
+from harv.data import AlongScanAstrometryData
 from harv.kepler.orbits import mean_anomaly, true_anomaly_from_mean
 from harv.models.component import AbstractComponentModel
 from harv.models.extensions.base import AbstractExtension, ParamInfo
@@ -26,8 +26,10 @@ from harv.models.parameterizations.gaia import (
 
 
 @final
-class GaiaAstrometryModel(AbstractComponentModel):
-    """Gaia epoch astrometry component model (template).
+class AlongScanAstrometryModel(AbstractComponentModel):
+    """Along-scan epoch astrometry component model (template).
+
+    Also available as ``GaiaAstrometryModel``, its former name.
 
     Carries a parameterization and extensions. Data and the linear prior are
     passed at evaluation time so the same model instance can be reused across
@@ -45,8 +47,8 @@ class GaiaAstrometryModel(AbstractComponentModel):
 
     Examples
     --------
-    >>> from harv.models.astrometry import GaiaAstrometryModel
-    >>> model = GaiaAstrometryModel()
+    >>> from harv.models.astrometry import AlongScanAstrometryModel
+    >>> model = AlongScanAstrometryModel()
     >>> sorted(model._all_nonlinear_names())
     ['arg_peri', 'cos_i', 'eccentricity', 'lon_asc_node', 'period', 'phase_peri']
     """
@@ -65,10 +67,10 @@ class GaiaAstrometryModel(AbstractComponentModel):
             ext_params = (*ext_params, *ext.extra_params())
         return (*base, *ext_params)
 
-    def _obs_unit(self, data: GaiaAstrometryData) -> str:
+    def _obs_unit(self, data: AlongScanAstrometryData) -> str:
         return str(data.al_position.unit)
 
-    def _linear_param_units(self, data: GaiaAstrometryData) -> dict[str, str]:
+    def _linear_param_units(self, data: AlongScanAstrometryData) -> dict[str, str]:
         """Astrometric linear params have different units (mas vs mas/yr)."""
         u = self._obs_unit(data)
         pm_unit = f"{u}/{self.pm_time_unit}"
@@ -86,14 +88,14 @@ class GaiaAstrometryModel(AbstractComponentModel):
                 units[pi.name] = u
         return units
 
-    def _strip_obs(self, data: GaiaAstrometryData) -> tuple[jax.Array, jax.Array]:
+    def _strip_obs(self, data: AlongScanAstrometryData) -> tuple[jax.Array, jax.Array]:
         obs_unit = self._obs_unit(data)
         arr_obs = jnp.array(ustrip(obs_unit, data.al_position))
         arr_obs_err = jnp.array(ustrip(obs_unit, data.al_position_err))
         return arr_obs, arr_obs_err
 
     def _solve_kepler(
-        self, nonlinear_values: dict[str, Any], data: GaiaAstrometryData
+        self, nonlinear_values: dict[str, Any], data: AlongScanAstrometryData
     ) -> tuple[jax.Array, jax.Array]:
         """Solve Kepler's equation from nonlinear parameter values."""
         period = nonlinear_values["period"]
@@ -107,7 +109,7 @@ class GaiaAstrometryModel(AbstractComponentModel):
         return ustrip(AllowValue, "", sin_f), ustrip(AllowValue, "", cos_f)
 
     def _mean_longitude(
-        self, nonlinear_values: dict[str, Any], data: GaiaAstrometryData
+        self, nonlinear_values: dict[str, Any], data: AlongScanAstrometryData
     ) -> tuple[jax.Array, jax.Array]:
         """(sin M, cos M) of the mean longitude ``M = 2*pi*(t - time_ref)/P``.
 
@@ -124,7 +126,7 @@ class GaiaAstrometryModel(AbstractComponentModel):
         return jnp.sin(m_rad), jnp.cos(m_rad)
 
     def _base_design_matrix(
-        self, nonlinear_values: dict[str, Any], data: GaiaAstrometryData
+        self, nonlinear_values: dict[str, Any], data: AlongScanAstrometryData
     ) -> jax.Array:
         # Fourier parameterizations are Kepler-free: their basis is the mean
         # longitude, not the true anomaly (trace-time dispatch, no runtime cost).
@@ -191,3 +193,10 @@ class GaiaAstrometryModel(AbstractComponentModel):
         return self.parameterization.sky_orbit(  # ty: ignore[unresolved-attribute]
             nonlinear_values, linear_values, times
         )
+
+
+# Back-compat (2026-12 rename): former name, kept so existing code keeps working.
+# Drop it, and its exports in harv/__init__.py and harv/models/__init__.py, after a
+# deprecation period. Remove together with GaiaAstrometryData and
+# _LEGACY_MODEL_TYPES in harv/samplers/samples.py.
+GaiaAstrometryModel = AlongScanAstrometryModel

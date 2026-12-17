@@ -37,7 +37,7 @@ def _gaia4_data() -> Any:
     import harv
 
     tbl = at.QTable.read(DATA)
-    return harv.GaiaAstrometryData(
+    return harv.AlongScanAstrometryData(
         time=Q(tbl["relative_time"].to_value("day"), "day"),
         al_position=Q(tbl["pos_al"].to_value("mas"), "mas"),
         al_position_err=Q(tbl["pos_al_err"].to_value("mas"), "mas"),
@@ -69,7 +69,7 @@ def _sampler(parameterization: str, data: Any) -> Any:
         orbit_names = ("ti_A", "ti_B", "ti_F", "ti_G")
     return harv.RejectionSampler(
         param.default_prior(**prior_kwargs),
-        harv.GaiaAstrometryModel(parameterization=param, extensions=jitter),
+        harv.AlongScanAstrometryModel(parameterization=param, extensions=jitter),
         marginalized_names=("ra0", "dec0", "pmra", "pmdec", *orbit_names),
     )
 

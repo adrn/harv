@@ -17,14 +17,14 @@ import pytest
 from unxt import Q, ustrip
 
 import harv.models as hm
-from harv.data import GaiaAstrometryData, RVData, SourceData, SystemData
+from harv.data import AlongScanAstrometryData, RVData, SourceData, SystemData
 from harv.distributions import QD
 from harv.kepler.orbits import (
     astrometric_orbit_at_times,
     rv_at_times,
     thiele_innes_unit,
 )
-from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.extensions import Jitter, MonomialTrend
 from harv.models.extensions.base import ParamInfo
 from harv.models.extensions.gp import GP
@@ -92,7 +92,7 @@ def astro_samples() -> Samples:
     return Samples(
         nonlinear=nonlinear,
         linear=linear,
-        model_type="GaiaAstrometryModel",
+        model_type="AlongScanAstrometryModel",
         metadata={"time_ref": 0.0},
     )
 
@@ -631,10 +631,10 @@ class TestNumpyroSamplerNonGaussianLinear:
 
     @pytest.fixture
     def astro_sampler_and_data(self):
-        """NumpyroSampler + GaiaAstrometryData with HalfNormal parallax."""
+        """NumpyroSampler + AlongScanAstrometryData with HalfNormal parallax."""
         n_obs = 15
         times = Q(jnp.linspace(0.0, 600.0, n_obs), "day")
-        data = GaiaAstrometryData(
+        data = AlongScanAstrometryData(
             time=times,
             al_position=Q(jnp.zeros(n_obs), "mas"),
             al_position_err=Q(jnp.ones(n_obs) * 0.1, "mas"),
@@ -649,7 +649,7 @@ class TestNumpyroSamplerNonGaussianLinear:
             sigma_pos=Q(100.0, "mas"),
             sigma_vtan=Q(50.0, "km/s"),
         )
-        return NumpyroSampler(prior, GaiaAstrometryModel()), data
+        return NumpyroSampler(prior, AlongScanAstrometryModel()), data
 
     def test_run_marginalized_with_halfnormal_parallax(
         self, astro_samples, astro_sampler_and_data
@@ -709,7 +709,7 @@ class TestNumpyroSamplerCombinedWithJitter:
         # Minimal astrometry data
         n_ast = 15
         times_ast = Q(jnp.linspace(0.0, 1000.0, n_ast), "day")
-        astro_data = GaiaAstrometryData(
+        astro_data = AlongScanAstrometryData(
             time=times_ast,
             al_position=Q(jnp.zeros(n_ast), "mas"),
             al_position_err=Q(jnp.ones(n_ast) * 0.1, "mas"),
@@ -740,7 +740,7 @@ class TestNumpyroSamplerCombinedWithJitter:
             "rv.v_sys": QD(ndist.Normal(0.0, 30.0), "km/s"),
         }
 
-        astro_model = GaiaAstrometryModel()
+        astro_model = AlongScanAstrometryModel()
         rv_model_inst = RVModel(extensions=(Jitter(obs_unit="km/s"),))
 
         joint = JointModel.for_rv_and_gaia(
@@ -1453,10 +1453,10 @@ class TestPlotRV:
 
 
 @pytest.fixture
-def gaia_data() -> GaiaAstrometryData:
-    """Minimal GaiaAstrometryData spanning a few orbital periods."""
+def gaia_data() -> AlongScanAstrometryData:
+    """Minimal AlongScanAstrometryData spanning a few orbital periods."""
     n_obs = 24
-    return GaiaAstrometryData(
+    return AlongScanAstrometryData(
         time=Q(jnp.linspace(0.0, 800.0, n_obs), "day"),
         al_position=Q(jnp.zeros(n_obs), "mas"),
         al_position_err=Q(jnp.ones(n_obs) * 0.1, "mas"),
@@ -1606,7 +1606,7 @@ class TestPlotGaiaAstrometry:
         fig_trend = plot_gaia_astrometry(
             sample_with_trend,
             data=gaia_data,
-            model=GaiaAstrometryModel(extensions=(trend,)),
+            model=AlongScanAstrometryModel(extensions=(trend,)),
         )
         y_plain = self._resid_y(fig_plain)
         y_trend = self._resid_y(fig_trend)
@@ -1628,7 +1628,7 @@ class TestPlotGaiaAstrometry:
         fig_jitter = plot_gaia_astrometry(
             sample_with_jitter,
             data=gaia_data,
-            model=GaiaAstrometryModel(extensions=(jitter,)),
+            model=AlongScanAstrometryModel(extensions=(jitter,)),
         )
         yerr_plain = self._resid_yerr(fig_plain)
         yerr_jitter = self._resid_yerr(fig_jitter)
@@ -1642,7 +1642,7 @@ class TestPlotGaiaSkyOrbit:
     """Tests for harv.plot.plot_gaia_sky_orbit."""
 
     def _model(self):
-        return GaiaAstrometryModel()
+        return AlongScanAstrometryModel()
 
     def test_returns_figure_no_data(self, astro_samples):
         """Without data, only the orbit ellipse is drawn."""
@@ -1721,7 +1721,7 @@ def ti_samples() -> Samples:
     return Samples(
         nonlinear=nonlinear,
         linear=linear,
-        model_type="GaiaAstrometryModel",
+        model_type="AlongScanAstrometryModel",
         metadata={"time_ref": 0.0},
     )
 
@@ -1797,7 +1797,7 @@ class TestThieleInnesToCampbell:
                 "ti_A": Q(jnp.zeros(3), "mas"),
                 "ti_B": Q(jnp.zeros(3), "mas"),
             },
-            model_type="GaiaAstrometryModel",
+            model_type="AlongScanAstrometryModel",
         )
         with pytest.raises(RuntimeError, match="ti_"):
             samples.thiele_innes_to_campbell()

@@ -101,20 +101,20 @@ class AbstractDatasetContainer(eqx.Module):
         Parameters
         ----------
         data_type
-            Concrete data class (e.g. RVData, GaiaAstrometryData) to filter by.
+            Concrete data class (e.g. RVData, AlongScanAstrometryData) to filter by.
 
         Examples
         --------
-        >>> from harv.data.datasets import RVData, GaiaAstrometryData
+        >>> from harv.data.datasets import RVData, AlongScanAstrometryData
         >>> from harv.data.containers import SourceData
         >>> source_data = SourceData(  # doctest: +SKIP
         ...     keck_rv=RVData(...),
-        ...     gaia=GaiaAstrometryData(...),
+        ...     gaia=AlongScanAstrometryData(...),
         ... )
         >>> source_data.get_datasets_by_type(RVData)  # doctest: +SKIP
         {'keck_rv': RVData(...)}
-        >>> source_data.get_datasets_by_type(GaiaAstrometryData)  # doctest: +SKIP
-        {'gaia': GaiaAstrometryData(...)}
+        >>> source_data.get_datasets_by_type(AlongScanAstrometryData)  # doctest: +SKIP
+        {'gaia': AlongScanAstrometryData(...)}
         """
         return {k: v for k, v in self._datasets.items() if isinstance(v, data_type)}
 
@@ -132,17 +132,17 @@ class AbstractDatasetContainer(eqx.Module):
         Parameters
         ----------
         data_type
-            Concrete data class (e.g. RVData, GaiaAstrometryData) to filter by before
-            stacking.
+            Concrete data class (e.g. RVData, AlongScanAstrometryData) to filter by
+            before stacking.
 
         Examples
         --------
-        >>> from harv.data.datasets import RVData, GaiaAstrometryData
+        >>> from harv.data.datasets import RVData, AlongScanAstrometryData
         >>> from harv.data.containers import SourceData
         >>> source_data = SourceData(  # doctest: +SKIP
         ...     keck_rv=RVData(...),
         ...     wiyn_rv=RVData(...),
-        ...     gaia=GaiaAstrometryData(...),
+        ...     gaia=AlongScanAstrometryData(...),
         ... )
         >>> source_data.stacked_by_type(RVData)  # doctest: +SKIP
         RVData(...)
@@ -163,8 +163,8 @@ class AbstractDatasetContainer(eqx.Module):
         Parameters
         ----------
         data_type
-            Concrete data class (e.g. RVData, GaiaAstrometryData) to filter by before
-            stacking.
+            Concrete data class (e.g. RVData, AlongScanAstrometryData) to filter by
+            before stacking.
         reference
             Name of the reference dataset to use for time coordinates and metadata. Must
             be one of the keys in the returned dict from
@@ -188,8 +188,8 @@ class AbstractDatasetContainer(eqx.Module):
         Parameters
         ----------
         data_type
-            Concrete data class (e.g. RVData, GaiaAstrometryData) to filter by before
-            stacking.
+            Concrete data class (e.g. RVData, AlongScanAstrometryData) to filter by
+            before stacking.
 
         Returns
         -------
@@ -349,7 +349,7 @@ class SystemData(AbstractDatasetContainer):
             if not isinstance(ds, AbstractData):
                 raise TypeError(
                     f"Component '{name}' must be an AbstractData subclass "
-                    f"(RVData, GaiaAstrometryData, ...), got {type(ds).__name__}"
+                    f"(RVData, AlongScanAstrometryData, ...), got {type(ds).__name__}"
                 )
             type_map[name] = type(ds).__name__
 
