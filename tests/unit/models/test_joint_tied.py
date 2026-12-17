@@ -14,7 +14,13 @@ import pytest
 from jax.scipy.stats import multivariate_normal
 from unxt import Q, ustrip
 
-from harv import GaiaAstrometryData, GaiaAstrometryModel, JointModel, RVData, RVModel
+from harv import (
+    AlongScanAstrometryData,
+    AlongScanAstrometryModel,
+    JointModel,
+    RVData,
+    RVModel,
+)
 from harv.data import SourceData
 from harv.distributions import QD
 from harv.models import (
@@ -56,7 +62,7 @@ FREE_K = QD(ndist.Normal(0.0, 30.0), "km/s")
 def _data() -> SourceData:
     rng = np.random.default_rng(42)
     n_ast, n_rv = 30, 12
-    astro = GaiaAstrometryData(
+    astro = AlongScanAstrometryData(
         time=Q(jnp.linspace(0.0, 1500.0, n_ast), "day"),
         al_position=Q(jnp.asarray(rng.normal(0.0, 0.3, n_ast)), "mas"),
         al_position_err=Q(jnp.full(n_ast, 0.1), "mas"),
@@ -98,7 +104,7 @@ def _values(cos_i: float = 0.4) -> dict:
 
 def _model() -> JointModel:
     return JointModel.for_rv_and_gaia(
-        components={"rv": RVModel(), "astro": GaiaAstrometryModel()}
+        components={"rv": RVModel(), "astro": AlongScanAstrometryModel()}
     )
 
 
@@ -186,7 +192,7 @@ def test_explicit_tie_matches_default():
 def test_user_prior_frees_rv_semiamp():
     """A prior on rv.rv_semiamp replaces the default tie (the untied model)."""
     untied = JointModel(
-        components={"rv": RVModel(), "astro": GaiaAstrometryModel()},
+        components={"rv": RVModel(), "astro": AlongScanAstrometryModel()},
         shared_params=("period", "eccentricity", "phase_peri", "arg_peri"),
     )
     priors = {**_linear_priors(), "rv.rv_semiamp": FREE_K}
@@ -358,7 +364,7 @@ def test_rejects_tie_in_single_component_model():
     [
         {
             "rv": RVModel(),
-            "astro": GaiaAstrometryModel(
+            "astro": AlongScanAstrometryModel(
                 parameterization=ThieleInnesGaiaAstrometry(
                     apply_jacobian_correction=False
                 )
@@ -366,7 +372,7 @@ def test_rejects_tie_in_single_component_model():
         },
         {
             "rv": RVModel(parameterization=SqrtEccRV()),
-            "astro": GaiaAstrometryModel(),
+            "astro": AlongScanAstrometryModel(),
         },
     ],
 )
@@ -438,7 +444,10 @@ def test_joint_path_applies_parameterization_prior_correction():
     """A tie forces the joint path, which must keep e.g. the Thiele-Innes Jacobian."""
     ti = ThieleInnesGaiaAstrometry(a_floor=0.01, apply_jacobian_correction=True)
     model = JointModel(
-        components={"rv": RVModel(), "astro": GaiaAstrometryModel(parameterization=ti)},
+        components={
+            "rv": RVModel(),
+            "astro": AlongScanAstrometryModel(parameterization=ti),
+        },
         shared_params=("period", "eccentricity", "phase_peri"),
     )
     unit_ratio = Q(1.0, "km/(s mas)")
@@ -477,7 +486,10 @@ def test_rejects_tie_into_a_prior_corrected_component():
     """The Thiele-Innes Jacobian assumes four independent constants."""
     ti = ThieleInnesGaiaAstrometry(a_floor=0.01, apply_jacobian_correction=True)
     model = JointModel(
-        components={"rv": RVModel(), "astro": GaiaAstrometryModel(parameterization=ti)},
+        components={
+            "rv": RVModel(),
+            "astro": AlongScanAstrometryModel(parameterization=ti),
+        },
         shared_params=("period", "eccentricity", "phase_peri"),
     )
     priors = {
@@ -497,7 +509,9 @@ def test_tie_allowed_into_thiele_innes_without_correction():
     model = JointModel(
         components={
             "rv": RVModel(),
-            "astro": GaiaAstrometryModel(parameterization=ThieleInnesGaiaAstrometry()),
+            "astro": AlongScanAstrometryModel(
+                parameterization=ThieleInnesGaiaAstrometry()
+            ),
         },
         shared_params=("period", "eccentricity", "phase_peri"),
     )
@@ -602,7 +616,7 @@ def test_component_fit_warm_starts_joint_extension_sites():
     joint = JointModel.for_rv_and_gaia(
         components={
             "rv": RVModel(extensions=(Jitter(obs_unit="km/s"),)),
-            "astro": GaiaAstrometryModel(extensions=(Jitter(obs_unit="mas"),)),
+            "astro": AlongScanAstrometryModel(extensions=(Jitter(obs_unit="mas"),)),
         }
     )
     prior = HarvPrior(
@@ -616,7 +630,7 @@ def test_component_fit_warm_starts_joint_extension_sites():
     astro_fit = Samples(
         nonlinear={"period": Q([300.0], "day"), "jitter": Q([0.02], "mas")},
         linear={"parallax": Q([PARALLAX], "mas")},
-        model_type="GaiaAstrometryModel",
+        model_type="AlongScanAstrometryModel",
     )
     init = NumpyroSampler(prior, joint)._build_init_params(
         joint,
@@ -634,7 +648,7 @@ def test_component_fit_warm_starts_joint_extension_sites():
 
 def test_no_default_tie_without_a_shared_orbit():
     model = JointModel.for_rv_and_gaia(
-        components={"rv": RVModel(), "astro": GaiaAstrometryModel()},
+        components={"rv": RVModel(), "astro": AlongScanAstrometryModel()},
         shared_params=("period",),
     )
     assert model.default_linear_priors == {}
@@ -683,7 +697,7 @@ def test_component_fit_warm_starts_qualified_base_sites():
     astro_fit = Samples(
         nonlinear={"period": Q([300.0], "day"), "cos_i": Q([0.4], "")},
         linear={},
-        model_type="GaiaAstrometryModel",
+        model_type="AlongScanAstrometryModel",
     )
     init = NumpyroSampler(prior, joint)._build_init_params(
         joint,

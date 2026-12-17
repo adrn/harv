@@ -46,9 +46,9 @@ from unxt import Q, ustrip
 
 from harv.custom_types import NFloatArray, NFrequency, NTime, ScalarQTime
 from harv.data.containers import AbstractDatasetContainer
-from harv.data.datasets import AbstractData, GaiaAstrometryData, RVData
+from harv.data.datasets import AbstractData, AlongScanAstrometryData, RVData
 from harv.models._helpers import _is_callable_prior
-from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.extensions.base import AbstractExtension
 from harv.models.parameterizations.fourier import FourierGaiaAstrometry, FourierRV
 from harv.models.priors import HarvPrior
@@ -65,7 +65,7 @@ if TYPE_CHECKING:
 # Dataset type -> (Fourier parameterization class, model class)
 _FOURIER_DISPATCH: dict[type, tuple[type, type]] = {
     RVData: (FourierRV, RVModel),
-    GaiaAstrometryData: (FourierGaiaAstrometry, GaiaAstrometryModel),
+    AlongScanAstrometryData: (FourierGaiaAstrometry, AlongScanAstrometryModel),
 }
 
 
@@ -482,7 +482,7 @@ def periodogram(
     Parameters
     ----------
     data
-        `~harv.data.RVData`, `~harv.data.GaiaAstrometryData`, or a dataset
+        `~harv.data.RVData`, `~harv.data.AlongScanAstrometryData`, or a dataset
         container holding them.
     grid
         Explicit frequency grid, as built by :func:`frequency_grid`. Mutually

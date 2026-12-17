@@ -12,7 +12,7 @@ try:
 except ImportError:
     HAS_MPL = False
 
-from harv.data import GaiaAstrometryData, RVData, SourceData, SystemData
+from harv.data import AlongScanAstrometryData, RVData, SourceData, SystemData
 from harv.data.helpers import (
     build_indicator_matrix,
     build_instrument_index,
@@ -32,8 +32,8 @@ def _make_rv_data(
     )
 
 
-def _make_astrometry_data(start: float = 0.0) -> GaiaAstrometryData:
-    return GaiaAstrometryData(
+def _make_astrometry_data(start: float = 0.0) -> AlongScanAstrometryData:
+    return AlongScanAstrometryData(
         time=Q(jnp.array([start, start + 100.0]), "day"),
         al_position=Q(jnp.array([0.1, -0.2]), "mas"),
         al_position_err=Q(jnp.array([0.01, 0.01]), "mas"),
@@ -223,7 +223,7 @@ class TestSourceData:
             survey2=_make_rv_data(10.0),
         )
         with pytest.raises(ValueError, match="No datasets of type"):
-            source.stacked_by_type(GaiaAstrometryData)
+            source.stacked_by_type(AlongScanAstrometryData)
 
     @pytest.mark.skipif(not HAS_MPL, reason="matplotlib is required for plotting")
     def test_plot_homogeneous_delegates_to_super(self):
@@ -473,4 +473,4 @@ class TestInstrumentIndex:
     def test_instrument_index_by_type_raises_when_type_absent(self):
         source = SourceData(keck=_make_rv_data(0.0))
         with pytest.raises(ValueError, match="No datasets of type"):
-            source.instrument_index_by_type(GaiaAstrometryData)
+            source.instrument_index_by_type(AlongScanAstrometryData)

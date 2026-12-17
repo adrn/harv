@@ -7,7 +7,7 @@ import pytest
 from unxt import Q
 
 import harv.models as hm
-from harv.data import GaiaAstrometryData, RVData
+from harv.data import AlongScanAstrometryData, RVData
 from harv.distributions import QuantityDistribution as QD
 from harv.models import RVModel
 from harv.models.extensions import (
@@ -176,7 +176,7 @@ class TestMonomialTrend:
 
     def test_modify_design_matrix_astrometry(self):
         """Astrometry trend uses dt^(k+1) with sin/cos scan angle."""
-        data = GaiaAstrometryData(
+        data = AlongScanAstrometryData(
             time=Q([0.0, 365.25, 730.5], "day"),
             al_position=Q([0.1, -0.2, 0.05], "mas"),
             al_position_err=Q([0.01, 0.01, 0.01], "mas"),

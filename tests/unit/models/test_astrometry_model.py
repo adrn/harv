@@ -1,4 +1,4 @@
-"""Unit tests for GaiaAstrometryModel."""
+"""Unit tests for AlongScanAstrometryModel."""
 
 from typing import Any
 
@@ -10,15 +10,15 @@ from numpyro import handlers
 from unxt import Q, ustrip
 
 import harv.models as hm
-from harv.data import GaiaAstrometryData
+from harv.data import AlongScanAstrometryData
 from harv.kepler.orbits import thiele_innes_unit
-from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
 from harv.simulate.astrometry import simulate_gaia_epoch_astrometry
 
 
 def _make_astro_data(n_obs=50):
-    return GaiaAstrometryData(
+    return AlongScanAstrometryData(
         time=Q(jnp.linspace(0, 1000, n_obs), "day"),
         al_position=Q(jnp.zeros(n_obs), "mas"),
         al_position_err=Q(jnp.ones(n_obs) * 0.1, "mas"),
@@ -50,13 +50,13 @@ def _nl_values():
     }
 
 
-class TestGaiaAstrometryModelBasic:
+class TestAlongScanAstrometryModelBasic:
     def test_construction(self):
-        model = GaiaAstrometryModel()
+        model = AlongScanAstrometryModel()
         assert model.parameterization is not None
 
     def test_param_names(self):
-        model = GaiaAstrometryModel()
+        model = AlongScanAstrometryModel()
         assert set(model._all_nonlinear_names()) == {
             "period",
             "eccentricity",
@@ -75,26 +75,26 @@ class TestGaiaAstrometryModelBasic:
         }
 
     def test_obs_unit(self):
-        model = GaiaAstrometryModel()
+        model = AlongScanAstrometryModel()
         assert model._obs_unit(_make_astro_data()) == "mas"
 
     def test_design_matrix_shape(self):
         data = _make_astro_data(n_obs=15)
-        model = GaiaAstrometryModel()
+        model = AlongScanAstrometryModel()
         X = model._base_design_matrix(_nl_values(), data)
         assert X.shape == (15, 6)
 
 
-class TestGaiaAstrometryModelMarginalized:
+class TestAlongScanAstrometryModelMarginalized:
     def test_marginalized_is_finite(self):
         data = _make_astro_data()
-        model = GaiaAstrometryModel()
+        model = AlongScanAstrometryModel()
         ll = model.log_prob(_nl_values(), data, linear_priors=_astro_prior())
         assert jnp.isfinite(ll)
 
     def test_marginalized_jit(self):
         data = _make_astro_data()
-        model = GaiaAstrometryModel()
+        model = AlongScanAstrometryModel()
         nl = _nl_values()
 
         @jax.jit
@@ -105,10 +105,10 @@ class TestGaiaAstrometryModelMarginalized:
         assert jnp.isfinite(ll)
 
 
-class TestGaiaAstrometryModelSampleConditional:
+class TestAlongScanAstrometryModelSampleConditional:
     def test_sample_returns_all_linear(self):
         data = _make_astro_data()
-        model = GaiaAstrometryModel()
+        model = AlongScanAstrometryModel()
         key = jax.random.key(42)
         samples = model.sample_conditional_linear(
             _nl_values(), data, key=key, linear_priors=_astro_prior()
@@ -118,7 +118,7 @@ class TestGaiaAstrometryModelSampleConditional:
 
     def test_sample_values_finite(self):
         data = _make_astro_data()
-        model = GaiaAstrometryModel()
+        model = AlongScanAstrometryModel()
         key = jax.random.key(0)
         samples = model.sample_conditional_linear(
             _nl_values(), data, key=key, linear_priors=_astro_prior()
@@ -127,8 +127,8 @@ class TestGaiaAstrometryModelSampleConditional:
             assert jnp.isfinite(val), f"{name} is not finite"
 
 
-class TestGaiaAstrometryModelThieleInnes:
-    """Tests for GaiaAstrometryModel with ThieleInnesGaiaAstrometry."""
+class TestAlongScanAstrometryModelThieleInnes:
+    """Tests for AlongScanAstrometryModel with ThieleInnesGaiaAstrometry."""
 
     def _ti_prior(self):
         return {
@@ -152,11 +152,11 @@ class TestGaiaAstrometryModelThieleInnes:
 
     def test_construction(self):
         p = ThieleInnesGaiaAstrometry()
-        model = GaiaAstrometryModel(parameterization=p)
+        model = AlongScanAstrometryModel(parameterization=p)
         assert isinstance(model.parameterization, ThieleInnesGaiaAstrometry)
 
     def test_param_names(self):
-        model = GaiaAstrometryModel(parameterization=ThieleInnesGaiaAstrometry())
+        model = AlongScanAstrometryModel(parameterization=ThieleInnesGaiaAstrometry())
         assert set(model._all_nonlinear_names()) == {
             "period",
             "eccentricity",
@@ -176,13 +176,13 @@ class TestGaiaAstrometryModelThieleInnes:
 
     def test_design_matrix_shape(self):
         data = _make_astro_data(n_obs=20)
-        model = GaiaAstrometryModel(parameterization=ThieleInnesGaiaAstrometry())
+        model = AlongScanAstrometryModel(parameterization=ThieleInnesGaiaAstrometry())
         X = model._base_design_matrix(self._ti_nl_values(), data=data)
         assert X.shape == (20, 9)
 
     def test_linear_param_units(self):
         data = _make_astro_data()
-        model = GaiaAstrometryModel(parameterization=ThieleInnesGaiaAstrometry())
+        model = AlongScanAstrometryModel(parameterization=ThieleInnesGaiaAstrometry())
         units = model._linear_param_units(data)
         assert units["pmra"] == "mas/yr"
         assert units["ti_A"] == "mas"
@@ -192,7 +192,7 @@ class TestGaiaAstrometryModelThieleInnes:
 
     def test_log_prob_finite(self):
         data = _make_astro_data()
-        model = GaiaAstrometryModel(
+        model = AlongScanAstrometryModel(
             parameterization=ThieleInnesGaiaAstrometry(),
         )
         ll = model.log_prob(
@@ -202,7 +202,7 @@ class TestGaiaAstrometryModelThieleInnes:
 
     def test_log_prob_jit(self):
         data = _make_astro_data()
-        model = GaiaAstrometryModel(
+        model = AlongScanAstrometryModel(
             parameterization=ThieleInnesGaiaAstrometry(),
         )
         nl = self._ti_nl_values()
@@ -242,8 +242,8 @@ class TestGaiaAstrometryModelThieleInnes:
             "phase_peri": 0.0,
         }
 
-        model_std = GaiaAstrometryModel()
-        model_ti = GaiaAstrometryModel(
+        model_std = AlongScanAstrometryModel()
+        model_ti = AlongScanAstrometryModel(
             parameterization=ThieleInnesGaiaAstrometry(),
         )
 
@@ -290,13 +290,13 @@ class TestFullNumpyroModelWithTheGaiaDefaults:
     def test_every_linear_param_is_its_own_sample_site(self):
         data = _make_astro_data()
         prior = self._default_prior()
-        model_fn = GaiaAstrometryModel().numpyro_model(
+        model_fn = AlongScanAstrometryModel().numpyro_model(
             prior.nonlinear_priors, data, prior.linear_priors, marginalized=False
         )
         with handlers.seed(rng_seed=0):
             trace = handlers.trace(model_fn).get_trace()
 
-        for name in GaiaAstrometryModel()._all_linear_names():
+        for name in AlongScanAstrometryModel()._all_linear_names():
             assert trace[name]["type"] == "sample", name
         assert "_linear" not in trace
         assert jnp.isfinite(trace["ln_lik"]["fn"].log_prob(trace["ln_lik"]["value"]))
@@ -305,7 +305,7 @@ class TestFullNumpyroModelWithTheGaiaDefaults:
         """`parallax` must be drawn before the priors that scale with it."""
         data = _make_astro_data()
         prior = self._default_prior()
-        model_fn = GaiaAstrometryModel().numpyro_model(
+        model_fn = AlongScanAstrometryModel().numpyro_model(
             prior.nonlinear_priors, data, prior.linear_priors, marginalized=False
         )
         with handlers.seed(rng_seed=3):
@@ -329,7 +329,7 @@ class TestFullNumpyroModelWithTheGaiaDefaults:
         """
         data = _make_astro_data()
         prior = self._default_prior()
-        model_fn = GaiaAstrometryModel().numpyro_model(
+        model_fn = AlongScanAstrometryModel().numpyro_model(
             prior.nonlinear_priors,
             data,
             prior.linear_priors,
@@ -355,10 +355,10 @@ class TestMarginalizedLikelihoodMatchesDenseOracle:
     PARALLAX = 3.0
 
     @staticmethod
-    def _data() -> GaiaAstrometryData:
+    def _data() -> AlongScanAstrometryData:
         n = 40
         k1, k2, k3 = jax.random.split(jax.random.key(7), 3)
-        return GaiaAstrometryData(
+        return AlongScanAstrometryData(
             time=Q(jnp.sort(jax.random.uniform(k1, (n,), maxval=1500.0)), "day"),
             al_position=Q(2.0 * jax.random.normal(k2, (n,)), "mas"),
             al_position_err=Q(jnp.linspace(0.05, 0.2, n), "mas"),
@@ -392,7 +392,7 @@ class TestMarginalizedLikelihoodMatchesDenseOracle:
 
     def _check(self, param, nl, prior, marg):
         data = self._data()
-        model = GaiaAstrometryModel(
+        model = AlongScanAstrometryModel(
             parameterization=param, extensions=(hm.Jitter(obs_unit="mas"),)
         )
         nl = {**nl, "jitter": self.JITTER}
@@ -473,7 +473,7 @@ class TestScaleParallaxMarginalizesParallaxExactly:
             parallax=Q(5.0, "mas"),
             al_error=Q(0.5, "mas"),
         )
-        model = GaiaAstrometryModel(parameterization=param)
+        model = AlongScanAstrometryModel(parameterization=param)
         lp = self._prior(param).linear_priors
         assert "parallax" in model.marginalized_params(lp)
 

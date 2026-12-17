@@ -16,9 +16,9 @@ import pytest
 from unxt import Q
 
 import harv.models as hm
-from harv.data import GaiaAstrometryData
+from harv.data import AlongScanAstrometryData
 from harv.distributions import QD
-from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.extensions import Jitter
 from harv.models.joint import JointModel
 from harv.models.priors import HarvPrior, default_sb2_prior
@@ -114,7 +114,7 @@ class TestRVSummary:
 
 class TestGaiaSummary:
     def test_nongaussian_parallax_is_sampled(self):
-        text = RejectionSampler(_gaia_prior(), GaiaAstrometryModel()).summary()
+        text = RejectionSampler(_gaia_prior(), AlongScanAstrometryModel()).summary()
 
         parallax_line = _row(text, "parallax")
         # HalfNormal parallax *can* be marginalized; it stays explicit only
@@ -127,7 +127,7 @@ class TestGaiaSummary:
 
     def test_no_warning_emitted(self):
         """Introspection must be side-effect-free even with non-Gaussian priors."""
-        sampler = RejectionSampler(_gaia_prior(), GaiaAstrometryModel())
+        sampler = RejectionSampler(_gaia_prior(), AlongScanAstrometryModel())
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             text = sampler.summary()
@@ -174,7 +174,7 @@ class TestPinnedVersusUnmarginalizable:
             sigma_vtan=Q(50.0, "km/s"),
             parallax=QD(dist.Gamma(2.0, 1.0), "mas"),
         )
-        text = RejectionSampler(prior, GaiaAstrometryModel()).summary()
+        text = RejectionSampler(prior, AlongScanAstrometryModel()).summary()
         line = _row(text, "parallax")
         # Still pinned by the callables, but dropping that dependency would not
         # make a Gamma marginalizable, so the pinned label would misdirect.
@@ -184,14 +184,16 @@ class TestPinnedVersusUnmarginalizable:
     def test_verbose_warning_distinguishes_the_two(self):
         rng = np.random.default_rng(0)
         n = 30
-        data = GaiaAstrometryData(
+        data = AlongScanAstrometryData(
             Q(np.sort(rng.uniform(0.0, 1000.0, n)), "day"),
             Q(rng.normal(0.0, 0.1, n), "mas"),
             Q(np.full(n, 0.1), "mas"),
             Q(rng.uniform(0.0, 2 * np.pi, n), "rad"),
             rng.uniform(-1.0, 1.0, n),
         )
-        sampler = RejectionSampler(_gaia_prior(), GaiaAstrometryModel(), verbose=True)
+        sampler = RejectionSampler(
+            _gaia_prior(), AlongScanAstrometryModel(), verbose=True
+        )
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             sampler.run(data, key=jax.random.key(0), n_prior_samples=64)
@@ -211,7 +213,7 @@ class TestPinnedNameInMarginalizedNames:
 
     def test_raises_before_tracing(self):
         sampler = RejectionSampler(
-            _gaia_prior(), GaiaAstrometryModel(), marginalized_names=self.NAMES
+            _gaia_prior(), AlongScanAstrometryModel(), marginalized_names=self.NAMES
         )
         with pytest.raises(ValueError, match=r"\['parallax'\].*scale_parallax"):
             sampler.summary()
@@ -227,7 +229,7 @@ class TestPinnedNameInMarginalizedNames:
             scale_parallax=Q(2.0, "mas"),
         )
         text = RejectionSampler(
-            prior, GaiaAstrometryModel(), marginalized_names=self.NAMES
+            prior, AlongScanAstrometryModel(), marginalized_names=self.NAMES
         ).summary()
         assert "marginalized" in _row(text, "parallax")
 
@@ -247,6 +249,6 @@ class TestPinnedNameInMarginalizedNames:
             parallax=parallax_prior,
         )
         text = RejectionSampler(
-            prior, GaiaAstrometryModel(), marginalized_names=self.NAMES
+            prior, AlongScanAstrometryModel(), marginalized_names=self.NAMES
         ).summary()
         assert "parallax" in text

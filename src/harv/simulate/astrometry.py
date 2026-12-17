@@ -26,7 +26,7 @@ from harv.custom_types import (
     ScalarQAngularSpeed,
     ScalarQTime,
 )
-from harv.data import GaiaAstrometryData
+from harv.data import AlongScanAstrometryData
 from harv.kepler.orbits import astrometric_orbit_at_times, thiele_innes_unit
 
 __all__ = ("simulate_gaia_epoch_astrometry", "fake_parallax_factor")
@@ -103,7 +103,7 @@ def simulate_gaia_epoch_astrometry(  # noqa: C901
     # Reference time
     time_ref: ScalarQTime | None = None,
     seed: int = 42,
-) -> tuple[GaiaAstrometryData, dict[str, Any]]:
+) -> tuple[AlongScanAstrometryData, dict[str, Any]]:
     """Simulate Gaia-like along-scan epoch astrometry.
 
     This function generates synthetic Gaia astrometry data including both
@@ -320,7 +320,7 @@ def simulate_gaia_epoch_astrometry(  # noqa: C901
         "inclination": inclination,
     }
 
-    data = GaiaAstrometryData(
+    data = AlongScanAstrometryData(
         time=times,
         al_position=Q["angle"].from_(y_al),  # ty: ignore[unresolved-reference]
         al_position_err=al_error,

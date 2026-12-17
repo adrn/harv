@@ -136,7 +136,7 @@ class TestDesignMatrix:
 
     def test_gaia_columns_match_explicit_trig(self):
         data = _gaia_data()
-        model = hm.GaiaAstrometryModel(
+        model = hm.AlongScanAstrometryModel(
             parameterization=hm.FourierGaiaAstrometry(n_terms=2)
         )
         P = Q(100.0, "day")
@@ -183,7 +183,7 @@ class TestDesignMatrix:
             model = hm.RVModel(parameterization=p)
         else:
             data, p, scales = _gaia_data(), hm.FourierGaiaAstrometry(0), GAIA_SCALES
-            model = hm.GaiaAstrometryModel(parameterization=p)
+            model = hm.AlongScanAstrometryModel(parameterization=p)
         lp = p.default_prior(**scales).linear_priors
         X = model._base_design_matrix({}, data)
         assert X.shape == (data.time.shape[0], len(p.linear_params()))

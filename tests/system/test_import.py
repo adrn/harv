@@ -74,3 +74,12 @@ def test_plotting_and_io_are_not_top_level():
     from harv.io import load_sampler, save_sampler  # noqa: F401, PLC0415
 
     assert callable(harv.plot.plot_rv)
+
+
+# Back-compat (2026-12 rename): drop this test with the GaiaAstrometry* aliases.
+def test_former_astrometry_names_are_aliases():
+    """The pre-rename Gaia names still resolve to the along-scan classes."""
+    assert harv.GaiaAstrometryData is harv.AlongScanAstrometryData
+    assert harv.GaiaAstrometryModel is harv.AlongScanAstrometryModel
+    assert harv.data.GaiaAstrometryData is harv.AlongScanAstrometryData
+    assert harv.models.GaiaAstrometryModel is harv.AlongScanAstrometryModel

@@ -923,7 +923,7 @@ class RejectionSampler(AbstractSampler):
         data
             Observed data: an :class:`~harv.data.AbstractData` subclass
             (e.g. :class:`~harv.data.RVData`,
-            :class:`~harv.data.GaiaAstrometryData`) for single-component
+            :class:`~harv.data.AlongScanAstrometryData`) for single-component
             models, or an :class:`~harv.data.AbstractDatasetContainer`
             (e.g. :class:`~harv.data.SystemData`,
             :class:`~harv.data.SourceData`) for :class:`~harv.JointModel`.

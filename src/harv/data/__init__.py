@@ -4,6 +4,7 @@ __all__ = (
     "AbstractAstrometryData",
     "AbstractData",
     "DatasetType",
+    "AlongScanAstrometryData",
     "GaiaAstrometryData",
     # "AbsoluteAstrometryData",
     "InputData",
@@ -20,6 +21,7 @@ from .datasets import (
     AbstractAstrometryData,
     AbstractData,
     DatasetType,
+    AlongScanAstrometryData,
     GaiaAstrometryData,
     RVData,
 )

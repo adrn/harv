@@ -44,7 +44,7 @@ from harv.stats import PeriodicUniform
 from harv.stats.eccentricity import HALF_NORMAL_ECC
 
 if TYPE_CHECKING:
-    from harv.data.datasets import GaiaAstrometryData
+    from harv.data.datasets import AlongScanAstrometryData
 
 
 @final
@@ -484,7 +484,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
     @classmethod
     def from_data(
         cls,
-        data: "GaiaAstrometryData",
+        data: "AlongScanAstrometryData",
         *,
         sin2i_floor: float | None = None,
         log_uniform_in_a: bool | None = None,
@@ -494,7 +494,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
 
         Parameters
         ----------
-        data : GaiaAstrometryData
+        data : AlongScanAstrometryData
             Along-scan epoch astrometry data.
         sin2i_floor : float or None, optional
             Floor on :math:`\sin^2 i`.  Falls back to ``0.01`` when ``None``.
@@ -514,9 +514,9 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
         --------
         >>> import jax.numpy as jnp
         >>> from unxt import Q
-        >>> from harv.data import GaiaAstrometryData
+        >>> from harv.data import AlongScanAstrometryData
         >>> from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
-        >>> data = GaiaAstrometryData(
+        >>> data = AlongScanAstrometryData(
         ...     time=Q([0.0, 100.0, 200.0], "day"),
         ...     al_position=Q([0.1, -0.2, 0.05], "mas"),
         ...     al_position_err=Q([0.05, 0.06, 0.04], "mas"),

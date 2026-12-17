@@ -37,7 +37,7 @@ def _validate_data(
     elif not isinstance(data, AbstractData):
         raise TypeError(
             f"Single-component models require an AbstractData "
-            f"(e.g. RVData, GaiaAstrometryData); got {type(data).__name__}."
+            f"(e.g. RVData, AlongScanAstrometryData); got {type(data).__name__}."
         )
 
 

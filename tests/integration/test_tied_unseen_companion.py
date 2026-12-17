@@ -15,7 +15,13 @@ import pytest
 from unxt import Q, ustrip
 
 import harv.models as hm
-from harv import GaiaAstrometryData, GaiaAstrometryModel, JointModel, RVData, RVModel
+from harv import (
+    AlongScanAstrometryData,
+    AlongScanAstrometryModel,
+    JointModel,
+    RVData,
+    RVModel,
+)
 from harv.data import SourceData
 from harv.distributions import QD
 from harv.models import HarvPrior
@@ -54,7 +60,7 @@ def data() -> SourceData:
     rng = np.random.default_rng(7)
     time_ref = Q(0.0, "day")
     n_ast, n_rv = 60, 25
-    astro = GaiaAstrometryData(
+    astro = AlongScanAstrometryData(
         time=Q(jnp.sort(jnp.asarray(rng.uniform(-900, 900, n_ast))), "day"),
         al_position=Q(jnp.zeros(n_ast), "mas"),
         al_position_err=Q(jnp.full(n_ast, 0.05), "mas"),
@@ -73,9 +79,9 @@ def data() -> SourceData:
     }
     astro_linear = {k: jnp.asarray(v) for k, v in ASTRO_LINEAR.items()}
     rv_linear = {"rv_semiamp": jnp.asarray(_rv_semiamp()), "v_sys": jnp.asarray(4.0)}
-    al = GaiaAstrometryModel().predict(TRUTH, astro_linear, astro)
+    al = AlongScanAstrometryModel().predict(TRUTH, astro_linear, astro)
     v = RVModel().predict(rv_shared, rv_linear, rv)
-    astro = GaiaAstrometryData(
+    astro = AlongScanAstrometryData(
         time=astro.time,
         al_position=Q(al + rng.normal(0.0, 0.05, n_ast), "mas"),
         al_position_err=astro.al_position_err,
@@ -117,13 +123,13 @@ def test_tied_fit_recovers_injected_orbit(data):
     )
     # No "rv.rv_semiamp" prior: the default unseen-companion tie applies.
     joint = JointModel.for_rv_and_gaia(
-        components={"rv": RVModel(), "astro": GaiaAstrometryModel()}
+        components={"rv": RVModel(), "astro": AlongScanAstrometryModel()}
     )
     assert "tied to astro.semi_major_axis" in RejectionSampler(prior, joint).summary()
 
     # Warm start (spec §Tied linear parameters): fit the astrometry alone, then
     # let the joint model choose between that orbit and its astrometric mirror.
-    astro_fit = RejectionSampler(astro_prior, GaiaAstrometryModel()).run(
+    astro_fit = RejectionSampler(astro_prior, AlongScanAstrometryModel()).run(
         data["astro"], key=jax.random.key(0), n_prior_samples=200_000, top_k=32
     )
     joint_sampler = NumpyroSampler(prior, joint)

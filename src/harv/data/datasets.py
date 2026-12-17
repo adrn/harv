@@ -4,6 +4,7 @@ __all__ = (
     "AbstractAstrometryData",
     "AbstractData",
     "DatasetType",
+    "AlongScanAstrometryData",
     "GaiaAstrometryData",
     # "AbsoluteAstrometryData",
     "RVData",
@@ -128,15 +129,20 @@ class AbstractAstrometryData(AbstractData):
     """Abstract base class for astrometric data."""
 
 
-class GaiaAstrometryData(AbstractAstrometryData):
-    """Gaia epoch astrometry (along-scan measurements).
+class AlongScanAstrometryData(AbstractAstrometryData):
+    """Along-scan epoch astrometry, with ``scan_angle`` in the Gaia convention.
+
+    Data from other missions must be converted to that convention first (for
+    Hipparcos intermediate data, ``scan_angle = pi/2 - psi_Hip``).
+
+    Also available as ``GaiaAstrometryData``, its former name.
 
     Examples
     --------
     >>> import jax.numpy as jnp
     >>> from unxt import Q
-    >>> from harv import GaiaAstrometryData
-    >>> data = GaiaAstrometryData(
+    >>> from harv import AlongScanAstrometryData
+    >>> data = AlongScanAstrometryData(
     ...     time=Q([0.0, 100.0, 200.0], "day"),
     ...     al_position=Q([0.1, -0.2, 0.05], "mas"),
     ...     al_position_err=Q([0.01, 0.01, 0.01], "mas"),
@@ -197,8 +203,8 @@ class GaiaAstrometryData(AbstractAstrometryData):
         >>> import jax.numpy as jnp
         >>> import matplotlib.pyplot as plt
         >>> from unxt import Q
-        >>> from harv import GaiaAstrometryData
-        >>> data = GaiaAstrometryData(
+        >>> from harv import AlongScanAstrometryData
+        >>> data = AlongScanAstrometryData(
         ...     time=Q([0.0, 100.0, 200.0], "day"),
         ...     al_position=Q([0.1, -0.2, 0.05], "mas"),
         ...     al_position_err=Q([0.01, 0.01, 0.01], "mas"),
@@ -244,6 +250,13 @@ class GaiaAstrometryData(AbstractAstrometryData):
 
 #     dec_err: NAngle
 #     """Dec uncertainty."""
+
+
+# Back-compat (2026-12 rename): former name, kept so existing code keeps working.
+# Drop it, and its exports in harv/__init__.py and harv/data/__init__.py, after a
+# deprecation period. Remove together with GaiaAstrometryModel and
+# _LEGACY_MODEL_TYPES in harv/samplers/samples.py.
+GaiaAstrometryData = AlongScanAstrometryData
 
 
 class RVData(AbstractData):

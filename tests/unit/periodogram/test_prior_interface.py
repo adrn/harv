@@ -16,7 +16,7 @@ import harv.models as hm
 import harv.periodogram as hp
 from harv.data import SourceData
 from harv.distributions import QuantityDistribution as QD
-from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.priors.callables import (
     PeriodDependentKPrior,
     PeriodDependentSemiMajorAxisPrior,
@@ -266,7 +266,7 @@ class TestPriorParams:
         reclassify ``parallax`` as an explicit, *fixed* column -- a different
         model, silently, and invisible to any peak-location assertion.
         """
-        model = GaiaAstrometryModel(
+        model = AlongScanAstrometryModel(
             parameterization=hm.FourierGaiaAstrometry(n_terms=1)
         )
         flat = hm.FourierGaiaAstrometry(n_terms=1).default_prior(**GAIA_KW)

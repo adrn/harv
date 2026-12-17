@@ -217,7 +217,7 @@ src/harv/
 ├── _optional_deps.py        # get_mpl, get_arviz -- lazy optional-dependency imports
 ├── data/                    # Observation data classes + stack/indicator helpers
 │   ├── datasets.py          # AbstractData, AbstractAstrometryData,
-│   │                        #   GaiaAstrometryData, RVData
+│   │                        #   AlongScanAstrometryData, RVData
 │   ├── containers.py        # AbstractDatasetContainer, SystemData, SourceData
 │   └── helpers.py           # stack_datasets, build_indicator_matrix
 ├── kepler/                  # Orbit mechanics (JAX)
@@ -249,7 +249,7 @@ src/harv/
 │   │   └── gp.py            # GP (Gaussian Process covariance)
 │   ├── component.py         # AbstractComponentModel (marginalization, numpyro)
 │   ├── rv.py                # RVModel (final)
-│   ├── astrometry.py        # GaiaAstrometryModel (final)
+│   ├── astrometry.py        # AlongScanAstrometryModel (final)
 │   ├── joint.py             # JointModel (composition of components)
 │   ├── null.py              # null_model (no-companion model + prior)
 │   └── _helpers.py          # PriorDist, LinearPriorCallable, _needs_explicit_sampling
@@ -301,17 +301,22 @@ observed quantities and their uncertainties. Declares abstract class variables
 `Quantity` in the unit of `time`). `time_span` is jit/vmap-safe, including under
 `jax.vmap` over stacked datasets.
 
-### `GaiaAstrometryData`
+### `AlongScanAstrometryData`
 
-`GaiaAstrometryData` (via `AbstractAstrometryData`) stores the Gaia epoch astrometry
-for a single source:
+`AlongScanAstrometryData` (via `AbstractAstrometryData`) stores along-scan epoch
+astrometry for a single source. The model is not tied to one mission, but `scan_angle`
+uses the Gaia convention (the measurement is `sin θ · Δα* + cos θ · Δδ`). Other missions
+must be converted to it first: Hipparcos intermediate astrometric data gives
+`cos ψ · Δα* + sin ψ · Δδ`, so `θ = π/2 − ψ_Hip`. The class was formerly named
+`GaiaAstrometryData`, and that name remains as an alias
+(`GaiaAstrometryData is AlongScanAstrometryData`), exported from `harv` and `harv.data`:
 
 | Field             | Units         | Description                             |
 | ----------------- | ------------- | --------------------------------------- |
 | `time`            | time          | Barycentric observation times           |
 | `al_position`     | angle (mas)   | Along-scan position residuals           |
 | `al_position_err` | angle (mas)   | Per-observation 1σ uncertainties        |
-| `scan_angle`      | angle (rad)   | Scan angle ψ of Gaia's field of view    |
+| `scan_angle`      | angle (rad)   | Scan angle θ (Gaia convention)          |
 | `parallax_factor` | dimensionless | AL parallax factor H_ϖ(t)               |
 | `time_ref`           | time          | Reference epoch (defaults to mean time) |
 
@@ -334,7 +339,7 @@ X = (1 − e²) cos(f) / (1 + e cos(f))      [= cos(E) − e]
 Y = (1 − e²) sin(f) / (1 + e cos(f))      [= √(1−e²) sin(E)]
 ```
 
-`GaiaAstrometryData` has a `plot(ax, **kwargs)` method that renders the observations
+`AlongScanAstrometryData` has a `plot(ax, **kwargs)` method that renders the observations
 as error-bars on the given matplotlib `Axes`. Default style: black markers with grey
 error bars; all keyword arguments are forwarded to `ax.errorbar()` and override the
 defaults.
@@ -369,7 +374,7 @@ arguments are forwarded to `ax.errorbar()` and override the defaults.
 
 ### Indexing data objects
 
-All concrete `AbstractData` subclasses (`RVData`, `GaiaAstrometryData`) support
+All concrete `AbstractData` subclasses (`RVData`, `AlongScanAstrometryData`) support
 integer and slice indexing to extract a subset of observations:
 
 ```python
@@ -389,7 +394,7 @@ container for multi-instrument observations and for combined astrometry + RV ana
 
 ```python
 data = SourceData(
-    gaia=GaiaAstrometryData(...),
+    gaia=AlongScanAstrometryData(...),
     keck=RVData(...),
     espresso=RVData(...),
 )
@@ -422,7 +427,7 @@ the same order, so their outputs can be combined.
 
 `SystemData(eqx.Module)` is a generic named-component container for multi-body
 systems. Each component holds a `DatasetType` (e.g. `RVData`,
-`GaiaAstrometryData`) representing observations of a distinct physical body or
+`AlongScanAstrometryData`) representing observations of a distinct physical body or
 photocenter in a gravitationally bound system.
 
 ```python
@@ -452,7 +457,7 @@ already enforces one), plus:
 physical bodies (e.g. anti-phase RV motion in an SB2), not the same source through
 different instruments. Eventually `SystemData` and `SourceData` will compose:
 per-component spectroscopy in a `SystemData` alongside unresolved photocenter
-astrometry in `SourceData` or a standalone `GaiaAstrometryData`.
+astrometry in `SourceData` or a standalone `AlongScanAstrometryData`.
 
 ### Shared reference epoch (`time_ref`)
 
@@ -913,7 +918,7 @@ coefficients are all *linear*. The only nonlinear parameter is `period` (none
 at `n_terms = 0`): the periastron phase is absorbed into each `(cos, sin)`
 amplitude pair, and eccentricity distortion of the orbit shape is absorbed by
 the higher harmonics. **No Kepler solve occurs** — `RVModel` /
-`GaiaAstrometryModel` dispatch (at trace time, on the parameterization type) to
+`AlongScanAstrometryModel` dispatch (at trace time, on the parameterization type) to
 a mean-longitude branch instead of `_solve_kepler`.
 
 `n_terms: int` is a **static** field; the parameter list is computed from it
@@ -1429,7 +1434,7 @@ in that order:
 - `RVModel.predict_at_times(nonlinear_values, linear_values, times, *,
   time_ref, obs_unit="km/s")` -- the RV model on an arbitrary time grid, with
   no observed-data object required. Backs the orbit curves in `plot_rv`.
-- `GaiaAstrometryModel.predict_orbit_sky(nonlinear_values, linear_values,
+- `AlongScanAstrometryModel.predict_orbit_sky(nonlinear_values, linear_values,
   times)` -- sky-plane orbital offsets `(dRA, dDec)`, the *orbit only* (no
   proper motion, parallax, or zero-point). Delegates to
   `parameterization.sky_orbit(nonlinear_values, linear_values, times)`, so it
@@ -1455,13 +1460,20 @@ no data or linear prior are stored as fields. Both are passed at call time.
 | `parameterization` | `StandardRV \| SqrtEccRV` | `StandardRV()` |
 | `extensions`       | `tuple`                      | `()`           |
 
-### `GaiaAstrometryModel`
+### `AlongScanAstrometryModel`
 
-`@final` concrete model for Gaia epoch astrometry. Models are **pure templates**.
+`@final` concrete model for along-scan epoch astrometry. Models are **pure templates**.
+Formerly named `GaiaAstrometryModel`; that name remains as an alias, exported from
+`harv` and `harv.models`. `Samples.from_hdf5` (via `from_columns`) reads a stored
+`model_type` of `"GaiaAstrometryModel"` as `"AlongScanAstrometryModel"`, so samples
+saved before the rename still warm-start joint fits and stack with new samples. Both
+aliases and this mapping are temporary back-compat, to be dropped after a deprecation
+period. Every piece of it, tests included, carries the comment tag
+`Back-compat (2026-12 rename)`.
 
 | Field              | Type                       | Default                    |
 | ------------------ | -------------------------- | -------------------------- |
-| `data`             | `GaiaAstrometryData`       | (required)                 |
+| `data`             | `AlongScanAstrometryData`       | (required)                 |
 | `parameterization` | `AbstractParameterization` | `StandardGaiaAstrometry()` |
 | `linear_priors`     | `dict \| None`             | `None`                     |
 | `extensions`       | `tuple`                    | `()`                       |
@@ -1599,7 +1611,7 @@ parallax in `c` would not just misjudge a prior width, it would put the error of
 parallax straight into `K / a`.
 
 `JointModel.for_rv_and_gaia` requires every component to be an `RVModel` with
-`StandardRV` or a `GaiaAstrometryModel` with `StandardGaiaAstrometry` (`TypeError`
+`StandardRV` or a `AlongScanAstrometryModel` with `StandardGaiaAstrometry` (`TypeError`
 otherwise, pointing to `Samples.thiele_innes_to_campbell()` for Thiele-Innes fits),
 and with one of each, and the orbit (`period`, `eccentricity`, `phase_peri`,
 `arg_peri`) shared, sets the default
@@ -1644,7 +1656,7 @@ the null posterior, e.g. to simulate null data sets for a false-alarm
 probability.
 
 - An `RVModel` maps to an `RVModel` with `FourierRV(n_terms=0)` (a constant
-  `v_sys`), and a `GaiaAstrometryModel` to one with
+  `v_sys`), and a `AlongScanAstrometryModel` to one with
   `FourierGaiaAstrometry(n_terms=0)` (the 5-parameter astrometric solution).
   Every other field is kept, so the extensions and `pm_time_unit` are the same.
 - The null prior has no nonlinear priors and keeps exactly the linear and
@@ -2415,7 +2427,7 @@ sampler.run(
 
 `data` is the first positional argument and is passed through to `model.log_prob`
 at each evaluation. It is validated at the entry point: a single-component model
-requires an `AbstractData` subclass (`RVData`, `GaiaAstrometryData`); a `JointModel`
+requires an `AbstractData` subclass (`RVData`, `AlongScanAstrometryData`); a `JointModel`
 requires an `AbstractDatasetContainer` (`SystemData`, `SourceData`) keyed by
 component name (e.g. `SourceData(rv=rv_data, astro=astro_data)`). Passing a bare
 `dict` or any other object raises `TypeError`.
@@ -3025,7 +3037,7 @@ Stores the posterior samples returned by `RejectionSampler.run()` or
 | `linear`                 | `dict[str, Q]`             | Linear parameter samples with units                          |
 | `metadata`               | `dict[str, Any]` (static)  | JSON-friendly scalars only — see invariant below             |
 | `linear_extension_names` | `tuple[str, ...]` (static) | Linear extension param names (offsets, trends, etc.)         |
-| `model_type`              | `str` (static)             | Model class name (e.g. `"RVModel"`, `"GaiaAstrometryModel"`) |
+| `model_type`              | `str` (static)             | Model class name (e.g. `"RVModel"`, `"AlongScanAstrometryModel"`) |
 | `ln_likelihood`          | `jax.Array \| None`        | Per-sample marginal log-likelihood (see `return_logprobs`)   |
 | `ln_prior`               | `jax.Array \| None`        | Per-sample nonlinear-prior log-density (see `return_logprobs`) |
 
@@ -3862,7 +3874,7 @@ because `n_grid` is then an output *shape*.
 
 ```python
 periodogram(
-    data,                     # RVData | GaiaAstrometryData | container
+    data,                     # RVData | AlongScanAstrometryData | container
     frequency_grid=None,      # explicit grid; exclusive with every grid kwarg
                               #   (period_min/period_max/samples_per_peak/n_grid)
     *,
@@ -4243,9 +4255,9 @@ model-predicted photocenter offset, with half-length equal to
 
 - `samples` -- a `Samples` containing **exactly one** sample; any other count
   raises `ValueError`. Select one with `samples[i]` or `samples.map_sample()`.
-- `data` -- `GaiaAstrometryData` or `None`.
-- `model` -- `GaiaAstrometryModel` or `None`; `None` uses a bare
-  `GaiaAstrometryModel()`. The orbit path is obtained from
+- `data` -- `AlongScanAstrometryData` or `None`.
+- `model` -- `AlongScanAstrometryModel` or `None`; `None` uses a bare
+  `AlongScanAstrometryModel()`. The orbit path is obtained from
   `model.predict_orbit_sky(...)`, so both Standard and Thiele-Innes
   parameterizations work.
 
@@ -4299,7 +4311,7 @@ names to their offset (or `None` for the reference instrument). Returns
 
 ### `simulate_gaia_epoch_astrometry`
 
-Generates a synthetic `GaiaAstrometryData` with 5-parameter astrometry plus
+Generates a synthetic `AlongScanAstrometryData` with 5-parameter astrometry plus
 Keplerian orbital motion. Includes a simplified (sinusoidal) parallax factor model via
 `fake_parallax_factor`. For real Gaia data, the parallax factors come from the Gaia
 epoch astrometry tables directly. Returns `(data, true_params)`.
@@ -4452,7 +4464,7 @@ properly, on GPU for the first.
 ### Periodogram for 2-d astrometry
 
 `harv.periodogram.periodogram` currently supports `RVData` and
-`GaiaAstrometryData` (both 1-d observables). Absolute and relative astrometry
+`AlongScanAstrometryData` (both 1-d observables). Absolute and relative astrometry
 (2-d position time series) will need a 2-d periodogram variant once those data
 and model types exist.
 
@@ -4464,7 +4476,7 @@ Future data and model types:
 - **Relative astrometry** (separation and position angle from direct imaging)
 
 These will require new parameterization and component model implementations following
-the same abstract-final pattern as `RVModel` and `GaiaAstrometryModel`.
+the same abstract-final pattern as `RVModel` and `AlongScanAstrometryModel`.
 
 ### Source motion models (`harv.simulate.source`)
 
@@ -4513,7 +4525,7 @@ import numpyro.distributions as dist
 from unxt import Q
 from harv.data import RVData
 from harv.distributions import QD
-from harv.models import RVModel, GaiaAstrometryModel, JointModel
+from harv.models import RVModel, AlongScanAstrometryModel, JointModel
 from harv.models.extensions import Jitter, MultiSurveyOffset
 from harv.models import HarvPrior
 from harv.samplers import NumpyroSampler, RejectionSampler
@@ -4587,7 +4599,7 @@ prior = hm.StandardGaiaAstrometry().default_prior(
     sigma_pos=Q(1e3, "mas"),
     sigma_vtan=Q(200, "km/s"),
 )
-sampler = RejectionSampler(prior, GaiaAstrometryModel())
+sampler = RejectionSampler(prior, AlongScanAstrometryModel())
 samples = sampler.run(gaia_data, key=jax.random.key(0), n_prior_samples=1_000_000)
 
 # --- Joint astrometry + RV ---
@@ -4595,7 +4607,7 @@ samples = sampler.run(gaia_data, key=jax.random.key(0), n_prior_samples=1_000_00
 joint = JointModel.for_rv_and_gaia(
     components={
         "rv": RVModel(extensions=(Jitter(obs_unit="km/s"),)),
-        "astro": GaiaAstrometryModel(),
+        "astro": AlongScanAstrometryModel(),
     },
 )
 # No "rv.rv_semiamp" prior: K is tied to the astrometric orbit (unseen companion).

@@ -35,7 +35,7 @@ from harv.models._helpers import (
     classify_linear_prior,
     pinned_linear_names,
 )
-from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.component import (
     AbstractComponentModel,
     _MargBuildingBlocks,
@@ -156,7 +156,7 @@ class JointModel(eqx.Module):
         ------
         TypeError
             If a component is not an ``RVModel`` with ``StandardRV`` or a
-            ``GaiaAstrometryModel`` with ``StandardGaiaAstrometry``.
+            ``AlongScanAstrometryModel`` with ``StandardGaiaAstrometry``.
         """
         rv_names, astrom_names = [], []
         for name, comp in components.items():
@@ -164,14 +164,15 @@ class JointModel(eqx.Module):
                 comp.parameterization, StandardRV
             ):
                 rv_names.append(name)
-            elif isinstance(comp, GaiaAstrometryModel) and isinstance(
+            elif isinstance(comp, AlongScanAstrometryModel) and isinstance(
                 comp.parameterization, StandardGaiaAstrometry
             ):
                 astrom_names.append(name)
             else:
                 msg = (
                     "for_rv_and_gaia needs RVModel(StandardRV) and "
-                    "GaiaAstrometryModel(StandardGaiaAstrometry) components so that "
+                    "AlongScanAstrometryModel(StandardGaiaAstrometry) components "
+                    "so that "
                     f"they share one orbit; {name!r} is "
                     f"{type(comp).__name__}({type(comp.parameterization).__name__})."
                 )

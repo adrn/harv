@@ -10,8 +10,8 @@ import numpy as np
 from unxt import Q
 
 import harv.models as hm
-from harv.data import GaiaAstrometryData
-from harv.models import GaiaAstrometryModel
+from harv.data import AlongScanAstrometryData
+from harv.models import AlongScanAstrometryModel
 from harv.samplers.rejection import RejectionSampler
 
 # Common kwargs for default_gaia_astrometry throughout tests
@@ -25,7 +25,9 @@ _ASTRO_KWARGS = {
 }
 
 
-def simulate_gaia_data_simple(seed: int = 42, n_obs: int = 50) -> GaiaAstrometryData:
+def simulate_gaia_data_simple(
+    seed: int = 42, n_obs: int = 50
+) -> AlongScanAstrometryData:
     """Create simple simulated Gaia astrometry data for testing.
 
     This is a minimal simulation utility for testing purposes.
@@ -76,7 +78,7 @@ def simulate_gaia_data_simple(seed: int = 42, n_obs: int = 50) -> GaiaAstrometry
     noise = rng.normal(size=n_obs)
     y_al = Q(y_astro + y_orbit + al_error.to_value("mas") * noise, "mas")
 
-    return GaiaAstrometryData(
+    return AlongScanAstrometryData(
         time=times,
         al_position=y_al,
         al_position_err=al_error,
@@ -93,11 +95,11 @@ class TestBasicAPI:
         """Test the simplest API pattern: default prior and basic run."""
         data = simulate_gaia_data_simple(seed=42, n_obs=30)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
         samples = sampler.run(data, n_prior_samples=10_000, key=jax.random.key(42))
 
         assert samples.n_samples > 0
-        assert samples.model_type == "GaiaAstrometryModel"
+        assert samples.model_type == "AlongScanAstrometryModel"
 
         period = samples["period"]
         assert period.unit == "day"
@@ -110,7 +112,7 @@ class TestBasicAPI:
         """Test limiting the number of posterior samples returned."""
         data = simulate_gaia_data_simple(seed=43, n_obs=30)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
 
         max_samples = 64
         samples = sampler.run(
@@ -133,7 +135,7 @@ class TestBasicAPI:
         )
 
         data = simulate_gaia_data_simple(seed=44, n_obs=30)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
         samples = sampler.run(data, n_prior_samples=5_000, key=jax.random.key(44))
 
         period = samples["period"]
@@ -144,7 +146,7 @@ class TestBasicAPI:
         """Test that using the same seed produces identical results."""
         data = simulate_gaia_data_simple(seed=45, n_obs=30)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
 
         samples1 = sampler.run(data, n_prior_samples=5_000, key=jax.random.key(100))
         samples2 = sampler.run(data, n_prior_samples=5_000, key=jax.random.key(100))
@@ -158,7 +160,7 @@ class TestBasicAPI:
         """Test that different seeds produce different samples."""
         data = simulate_gaia_data_simple(seed=46, n_obs=30)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
 
         samples1 = sampler.run(data, n_prior_samples=5_000, key=jax.random.key(200))
         samples2 = sampler.run(data, n_prior_samples=5_000, key=jax.random.key(201))
@@ -173,7 +175,7 @@ class TestSamplesContainer:
         """Test dict-like access to parameters."""
         data = simulate_gaia_data_simple(seed=50, n_obs=30)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
         samples = sampler.run(data, n_prior_samples=10_000, key=jax.random.key(50))
 
         # Test nonlinear parameter access
@@ -204,7 +206,7 @@ class TestSamplesContainer:
         """Test that units are properly restored when accessing parameters."""
         data = simulate_gaia_data_simple(seed=51, n_obs=30)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
         samples = sampler.run(data, n_prior_samples=10_000, key=jax.random.key(51))
 
         # Angles should have radian units
@@ -231,7 +233,7 @@ class TestSamplesContainer:
         """Test that dimensionless parameters are plain arrays or dimensionless."""
         data = simulate_gaia_data_simple(seed=52, n_obs=30)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
         samples = sampler.run(data, n_prior_samples=10_000, key=jax.random.key(52))
 
         # These should be dimensionless (plain arrays or Q with unit='')
@@ -248,7 +250,7 @@ class TestSamplesContainer:
         """Test len() and n_samples property."""
         data = simulate_gaia_data_simple(seed=53, n_obs=30)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
         samples = sampler.run(data, n_prior_samples=10_000, key=jax.random.key(53))
 
         assert len(samples) == samples.n_samples
@@ -258,13 +260,13 @@ class TestSamplesContainer:
         """Test string representation."""
         data = simulate_gaia_data_simple(seed=54, n_obs=30)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
         samples = sampler.run(data, n_prior_samples=10_000, key=jax.random.key(54))
 
         repr_str = repr(samples)
         assert "Samples(" in repr_str
         assert "n_samples=" in repr_str
-        assert "model_type='GaiaAstrometryModel'" in repr_str
+        assert "model_type='AlongScanAstrometryModel'" in repr_str
         assert "parameters=" in repr_str
 
 
@@ -275,7 +277,7 @@ class TestEdgeCases:
         """Test that providing wrong data type raises an error."""
         data = simulate_gaia_data_simple(seed=60, n_obs=30)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
 
         samples = sampler.run(data, n_prior_samples=5_000, key=jax.random.key(60))
         assert samples.n_samples >= 0
@@ -285,7 +287,7 @@ class TestEdgeCases:
         data = simulate_gaia_data_simple(seed=61, n_obs=30)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
 
-        sampler = RejectionSampler(prior, GaiaAstrometryModel(), batch_size=1000)
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel(), batch_size=1000)
 
         samples = sampler.run(data, n_prior_samples=5_000, key=jax.random.key(61))
         assert samples.n_samples >= 0
@@ -294,12 +296,12 @@ class TestEdgeCases:
         """Test handling when no samples are accepted (very unlikely but possible)."""
         data = simulate_gaia_data_simple(seed=62, n_obs=30)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
 
         samples = sampler.run(data, n_prior_samples=10, key=jax.random.key(62))
 
         assert samples.n_samples >= 0
-        assert samples.model_type == "GaiaAstrometryModel"
+        assert samples.model_type == "AlongScanAstrometryModel"
 
 
 class TestAcceptanceRate:
@@ -309,7 +311,7 @@ class TestAcceptanceRate:
         """Test that we get a reasonable acceptance rate."""
         data = simulate_gaia_data_simple(seed=70, n_obs=50)
         prior = hm.StandardGaiaAstrometry().default_prior(**_ASTRO_KWARGS)
-        sampler = RejectionSampler(prior, GaiaAstrometryModel())
+        sampler = RejectionSampler(prior, AlongScanAstrometryModel())
 
         n_prior = 50_000
         samples = sampler.run(data, n_prior_samples=n_prior, key=jax.random.key(70))

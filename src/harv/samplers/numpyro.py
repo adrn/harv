@@ -603,7 +603,7 @@ class NumpyroSampler(AbstractSampler):
         ----------
         data
             Observed data (:class:`~harv.data.RVData`,
-            :class:`~harv.data.GaiaAstrometryData`, or
+            :class:`~harv.data.AlongScanAstrometryData`, or
             :class:`~harv.data.SystemData` for joint models).
         init_samples
             Posterior samples produced by rejection sampling, used to set the
