@@ -183,6 +183,24 @@ def test_fields_units_and_reference(tmp_path):
     np.testing.assert_allclose(np.cos(theta), np.sin(psi), atol=1e-12)
 
 
+def test_rounded_direction_cosines_add_no_residual(tmp_path):
+    """Regression: 4-decimal CPSI/SPSI are normalized before adding back motion.
+
+    With RES = 0 the data must equal the model the fit evaluates, which uses the
+    normalized sin/cos of the scan angle.
+    """
+    epoch, psi, parf = _scans(n=30)
+    cpsi, spsi = np.round(np.cos(psi), 4), np.round(np.sin(psi), 4)
+    rows = np.column_stack([np.arange(30), epoch, parf, cpsi, spsi,
+                            np.zeros(30), np.ones(30)])  # fmt: skip
+    sol = {"pm_RA": 10_000.0, "pm_DE": -3_000.0}
+    data = read_hipparcos_iad(_write_iad(tmp_path / "h.d", rows, solution=sol))
+
+    theta = ustrip("rad", data.scan_angle)
+    model = (np.sin(theta) * 10_000.0 - np.cos(theta) * 3_000.0) * epoch
+    np.testing.assert_allclose(ustrip("mas", data.al_position), model, atol=1e-9)
+
+
 @pytest.mark.parametrize("isol_n", [7, 9, 17])
 def test_adds_back_acceleration_terms(tmp_path, isol_n):
     """7/9-parameter solutions: the catalog's acceleration (and jerk) are added back.

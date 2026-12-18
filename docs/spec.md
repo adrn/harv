@@ -365,8 +365,9 @@ the plane: local north at the new point is turned by the meridian convergence
 new point seen from the old one and `PA₂₁` the reverse. Ignoring the rotation costs
 ~0.2-1 mas even for points 1″ apart away from the equator. An along-scan value is a dot
 product, so a common rotation of position and scan direction leaves it unchanged, and
-the transform below. If the new point equals the current one, the data are returned
-unchanged (both position angles are undefined there). The transform is:
+the transform below. If the new point equals the current one after conversion to
+radians, the observations are returned unchanged with the new `reference` (both
+position angles are undefined there). The transform is:
 
 ```
 θ_new = θ + φ
@@ -4372,7 +4373,9 @@ y = RES + cos ψ · (μ_α* t + g_α* t²/2 + ġ_α* t³/6)
 ```
 
 with `t = EPOCH` in years, and the acceleration terms `g` (`dpm`) and `ġ` (`ddpm`) only
-for 7- and 9-parameter solutions. It returns an `AlongScanAstrometryData` with:
+for 7- and 9-parameter solutions. `CPSI` and `SPSI` are rounded to four decimals, so
+the reader first normalizes them to unit length; the added-back motion then uses the
+same direction as the model's `sin θ`, `cos θ`. It returns an `AlongScanAstrometryData` with:
 
 - `time`: `J1991.25 + EPOCH`, as JD in days. These are TT; harv treats times as TCB,
   and the difference (under a minute) is negligible for orbits.

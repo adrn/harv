@@ -101,6 +101,16 @@ def test_with_reference_to_the_same_point_changes_nothing():
     np.testing.assert_array_equal(same.al_position.value, data.al_position.value)
 
 
+def test_with_reference_to_the_same_point_in_radians_changes_nothing():
+    """Regression: degrees that differ but give identical radians also flipped."""
+    data = _data(np.array([1.0, -2.0, 3.0]), np.array([0.1, 1.2, 2.3]), (120.0, 65.0))
+    assert np.radians(119.99999999999999) == np.radians(120.0)
+    same = data.with_reference(119.99999999999999, 65.0)
+    np.testing.assert_array_equal(same.scan_angle.value, data.scan_angle.value)
+    np.testing.assert_array_equal(same.al_position.value, data.al_position.value)
+    assert same.reference == (119.99999999999999, 65.0)
+
+
 def test_with_reference_requires_a_reference():
     with pytest.raises(ValueError, match="reference"):
         _simple(None).with_reference(10.0, 20.0)

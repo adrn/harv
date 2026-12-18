@@ -303,12 +303,13 @@ class AlongScanAstrometryData(AbstractAstrometryData):
             raise ValueError(msg)
         new = _angle_pair_in_degrees((ra, dec))
         assert new is not None  # noqa: S101 -- (ra, dec) is never None
-        if new == self.reference:
-            # Same point: nothing moves (and both position angles would be
-            # atan2(0, 0), giving a spurious 180-degree rotation).
-            return self
         a1, d1 = np.radians(self.reference)
         a2, d2 = np.radians(new)
+        if a1 == a2 and d1 == d2:
+            # Same point (compared in radians, as used below): nothing moves, and
+            # both position angles would be atan2(0, 0), a spurious 180-degree
+            # rotation.
+            return dataclasses.replace(self, reference=new)
         xi, eta = _gnomonic_mas(a1, d1, a2, d2)
         phi = _position_angle(a2, d2, a1, d1) + np.pi - _position_angle(a1, d1, a2, d2)
         phi = float(np.arctan2(np.sin(phi), np.cos(phi)))  # small, not ~2*pi

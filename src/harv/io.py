@@ -155,6 +155,10 @@ def read_hipparcos_iad(
     ).reshape(-1, 7)
     records = records[records[:, 6] > 0]  # SRES <= 0 marks a rejected record
     _, epoch, parf, cos_psi, sin_psi, res, sres = records.T
+    # CPSI/SPSI are rounded to 4 decimals; normalize them so the motion added back
+    # uses the same direction as the model's sin/cos of the scan angle.
+    norm = np.hypot(cos_psi, sin_psi)
+    cos_psi, sin_psi = cos_psi / norm, sin_psi / norm
     dof = sres.size - solution_type
     if dof <= 0:
         msg = (
