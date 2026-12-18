@@ -1,7 +1,7 @@
 """Tests for the along-scan reference point (spec §Reference point).
 
 Covers ``AlongScanAstrometryData.reference`` / ``with_reference`` and the
-shared-reference rules in ``SourceData``, ``SystemData`` and ``stack_datasets``.
+shared-reference rules in ``SourceData`` and ``stack_datasets`` (not ``SystemData``).
 """
 
 import numpy as np
@@ -128,14 +128,18 @@ def test_reference_survives_slicing():
     assert _simple((1.0, 2.0))[:2].reference == (1.0, 2.0)
 
 
-@pytest.mark.parametrize("container", [harv.SourceData, SystemData])
-def test_containers_require_one_reference(container):
-    container(a=_simple((1.0, 2.0)), b=_simple((1.0, 2.0)))
-    container(a=_simple(), b=_simple())
+def test_source_data_requires_one_reference():
+    harv.SourceData(a=_simple((1.0, 2.0)), b=_simple((1.0, 2.0)))
+    harv.SourceData(a=_simple(), b=_simple())
     with pytest.raises(ValueError, match="reference"):
-        container(a=_simple((1.0, 2.0)), b=_simple((1.0, 2.1)))
+        harv.SourceData(a=_simple((1.0, 2.0)), b=_simple((1.0, 2.1)))
     with pytest.raises(ValueError, match="reference"):
-        container(a=_simple((1.0, 2.0)), b=_simple(None))
+        harv.SourceData(a=_simple((1.0, 2.0)), b=_simple(None))
+
+
+def test_system_data_allows_one_reference_per_body():
+    data = SystemData(a=_simple((1.0, 2.0)), b=_simple((1.0, 2.1)))
+    assert data["b"].reference == (1.0, 2.1)
 
 
 def test_source_data_allows_rv_alongside_referenced_astrometry():

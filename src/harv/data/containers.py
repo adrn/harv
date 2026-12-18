@@ -24,6 +24,7 @@ from harv.data.datasets import (
     RVData,
 )
 from harv.data.helpers import (
+    _check_shared_static,
     _synchronize_time_refs,
     build_indicator_matrix,
     build_instrument_index,
@@ -434,6 +435,8 @@ class SourceData(AbstractDatasetContainer):
                     f"Dataset '{name}' must be AbstractAstrometryData or "
                     f"RVData, got {type(ds).__name__}"
                 )
+        # One source: its along-scan datasets must share one reference point.
+        _check_shared_static(cast("dict[str, AbstractData]", datasets), "reference")
         datasets = cast(
             "dict[str, DatasetType]",
             _synchronize_time_refs(cast("dict[str, AbstractData]", datasets), time_ref),

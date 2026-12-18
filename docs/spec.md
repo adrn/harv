@@ -436,8 +436,8 @@ Changing `time_ref` afterwards multiplies a dataset by `1 + μ_r (T_new − T_ol
 is harmless for one dataset (the linear parameters absorb it), but datasets corrected
 about different epochs and fit with shared parameters disagree by about
 `μ_r ΔT |y|`, as large as the effect being removed. So `SourceData`, `SystemData` and
-`stack_datasets` require one `perspective_epoch` across along-scan datasets, as they do
-for `reference` (§Shared reference epoch): give every dataset the same explicit
+`stack_datasets` require one `perspective_epoch` across along-scan datasets
+(§Shared reference epoch): give every dataset the same explicit
 `time_ref` before correcting it.
 
 What the correction leaves out:
@@ -598,13 +598,17 @@ A container holding a single dataset follows the same rules; only an explicit
 unit, and the selection uses `jnp.where`, so construction does not concretize
 tracers.
 
-**Shared reference point.** Along-scan datasets in one container must also agree on
-`reference` (§Reference point): either every one has `reference=None`, or every one
-has the same point. A mix of `None` and a point, or two different points, raises
-`ValueError` naming the datasets; use `with_reference` to move them onto one point
-first. The containers never shift data themselves. `reference` is static, so this check
-runs at construction without touching traced values. The same rule applies to
-`perspective_epoch` (§Tangent-plane coordinates and perspective acceleration).
+**Shared reference point.** The along-scan datasets of one `SourceData` (one source)
+must also agree on `reference` (§Reference point): either every one has
+`reference=None`, or every one has the same point. A mix of `None` and a point, or two
+different points, raises `ValueError` naming the datasets; use `with_reference` to
+move them onto one point first. `SystemData` does not check `reference`: its
+components are distinct bodies (e.g. the two stars of a wide binary), each naturally
+measured from its own point, and a model that shares positions between them must put
+them on one point itself. The containers never shift data themselves. `reference` is
+static, so this check runs at construction without touching traced values.
+`SourceData`, `SystemData` and `stack_datasets` all require one `perspective_epoch`
+(§Tangent-plane coordinates and perspective acceleration).
 
 ### Helper functions
 
@@ -1342,6 +1346,40 @@ Gaussian for each parameter (e.g. `linear_priors["hip.frame_pmra"]`). The
 Hipparcos-to-ICRS alignment is good to ±0.6 mas at J1991.25 and ±0.25 mas/yr per axis
 (Kovalevsky et al. 1997), a conservative choice.
 
+### `PerspectiveAcceleration`
+
+Fits the radial proper motion `μ_r = ϖ v_r / A` (§Tangent-plane coordinates and
+perspective acceleration) as one nonlinear parameter, `mu_r` (unit `1/time_unit`,
+default `1/yr`). The exact model is the linear one divided by `1 + μ_r (t − time_ref)`,
+so the extension divides every design-matrix row by that factor: the model stays
+linear in the linear parameters, and `ra0`, `dec0`, `pmra`, `pmdec` and `parallax` are
+the values at `time_ref`.
+
+```python
+from harv.models.extensions import PerspectiveAcceleration
+ext = PerspectiveAcceleration()  # mu_r in 1/yr
+```
+
+- It must be the model's last extension, so that it scales every column;
+  `AlongScanAstrometryModel` raises `ValueError` otherwise.
+- It raises `ValueError` on data already corrected with
+  `with_perspective_correction` (`perspective_epoch` set): fit `μ_r` or correct the data
+  with a fixed one, not both.
+- `mu_r` needs a prior in `extension_priors` (e.g. `QD(dist.Uniform(a, b), "1/yr")`).
+  The radial velocity is derived from the samples, `v_r = mu_r · 1 au / parallax`,
+  which keeps the model free of the bilinear `ϖ × v_r` term. The fitted `mu_r` is the
+  denominator's rate `c` (§Tangent-plane coordinates and perspective acceleration), so
+  this holds when the reference point is the source's position at `time_ref` (as for
+  Gaia data about its own `(ra0, dec0)`). Otherwise `v_r = (mu_r + ra0·pmra +
+  dec0·pmdec) · 1 au / (parallax (1 + ra0² + dec0²))`, with the offsets in radians.
+- Over a single mission the signal is the perspective acceleration `−2 μ μ_r t²`,
+  so the precision on `v_r` scales roughly as `1/(μ ϖ)`. Any other acceleration of
+  the source along its proper motion (a companion's pull, for instance) is degenerate
+  with it unless it is modelled.
+- To fit several sources at once (e.g. the two stars of a wide binary, which share
+  `v_r` to within their orbital motion), give each component its own
+  `PerspectiveAcceleration` and put `mu_r` in `JointModel.shared_params`.
+
 ### `MultiSurveyJitter`
 
 Per-instrument jitter, so that one noisy instrument does not inflate the errors of
@@ -1668,7 +1706,16 @@ Component-specific nonlinear params use `"component_name.param_name"` convention
 in `JointModel.shared_linear_params` are shared across all components: the
 prior under that name must match across components, and the parameter appears
 once at the top level of `sample_conditional_linear` and in flattened sample
-output (no component namespacing). For SB2, the default
+output (no component namespacing). Extension parameters follow the same rule: one
+listed in `shared_params` (nonlinear, e.g. `PerspectiveAcceleration`'s `mu_r`) or in
+`shared_linear_params` (linear) has one bare key, so its prior is given once (bare,
+in `extension_priors`), it is drawn once, and every component that declares it
+receives the same value. Extensions read the raw draw in the unit their `ParamInfo`
+declares, so the components must declare a shared extension parameter with one unit,
+and a `QD` prior on any nonlinear extension parameter must be in that unit
+(`ValueError` otherwise; extensions that declare no unit are not checked). The
+numpyro builders re-attach units only to base (orbit) parameters, never to extension
+parameters. For SB2, the default
 `shared_linear_params=("v_sys",)` ensures correct joint marginalization of the
 systemic velocity.
 
@@ -1797,13 +1844,13 @@ parameters). It becomes singular when `β = B` (the photocenter does not move wh
 `K` does); sharing a latent physical amplitude `a₁` between the components instead
 avoids that, and also expresses the SB2 mass-ratio tie `K₂ = −K₁ / q`.
 
-**Future: perspective acceleration.** With a reference `v_r` and `ϖ`, perspective
+**Perspective acceleration.** With a reference `v_r` and `ϖ`, perspective
 acceleration is removed exactly in the data (§Tangent-plane coordinates and
-perspective acceleration). Fitting it instead needs `μ_r = ϖ v_r / A` as a sampled
-nonlinear parameter: the model is then the linear one with each design-matrix row
-divided by `1 + μ_r (t − time_ref)`, still linear in the linear parameters. That also
-avoids the bilinear `pm × v_r` tie between the proper motions and the systemic
-velocity, since `μ_r` itself is the parameter.
+perspective acceleration); `PerspectiveAcceleration` fits `μ_r = ϖ v_r / A` instead,
+which avoids the bilinear `pm × v_r` tie between the proper motions and the systemic
+velocity, since `μ_r` itself is the parameter. **Future:** tying `μ_r` to an RV
+model's `v_sys` would need `parallax` sampled explicitly (`μ_r = ϖ v_sys / A` is
+bilinear in two linear parameters).
 
 ### Null models
 
