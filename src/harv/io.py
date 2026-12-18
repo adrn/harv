@@ -1,8 +1,9 @@
-"""Serialization helpers for harv sampler objects.
+"""Reading and writing harv objects and external data files.
 
 Provides :func:`save_sampler` and :func:`load_sampler` for persisting a
 configured sampler (prior + extensions) to disk so that the same setup can be
-reloaded without re-specifying all prior parameters.
+reloaded without re-specifying all prior parameters, and
+:func:`read_hipparcos_iad` for Hipparcos intermediate astrometric data.
 
 The format is a standard Python pickle file.  Equinox modules (``eqx.Module``
 subclasses) are picklable, so all prior distributions, extension objects, and
@@ -18,11 +19,23 @@ Save and reload a :class:`~harv.samplers.RejectionSampler`:
 >>> sampler2 = harv.load_sampler("sampler.pkl")  # doctest: +SKIP
 """
 
-__all__ = ("load_sampler", "save_sampler")
+__all__ = ("load_sampler", "read_hipparcos_iad", "save_sampler")
 
 import pickle
+import warnings
 from pathlib import Path
 from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+from unxt import Q
+
+from harv.custom_types import ScalarQTime
+from harv.data import AlongScanAstrometryData
+
+# Hipparcos catalog epoch J1991.25 (TT) as a Julian date, and Julian-year length.
+_J1991_25_JD = 2448349.0625
+_DAYS_PER_JULIAN_YEAR = 365.25
 
 
 def save_sampler(path: str | Path, sampler: Any) -> None:
@@ -68,3 +81,123 @@ def load_sampler(path: str | Path) -> Any:
     """
     with Path(path).open("rb") as f:
         return pickle.load(f)  # noqa: S301
+
+
+def _iad_header_values(lines: list[str], column: str, path: Path) -> dict[str, float]:
+    """Values of the ``#`` header line that names ``column``, keyed by column name."""
+    for i, line in enumerate(lines[:-1]):
+        names = line.lstrip("#").split()
+        if line.startswith("#") and column in names:
+            values = lines[i + 1].lstrip("#").split()
+            # Fields that a solution type doesn't use are written as "---".
+            floats = [np.nan if v == "---" else float(v) for v in values]
+            return dict(zip(names, floats, strict=False))
+    msg = f"{path}: no header line naming {column!r}; is this a Hip2 IAD file?"
+    raise ValueError(msg)
+
+
+def read_hipparcos_iad(
+    path: str | Path, *, time_ref: ScalarQTime | None = None
+) -> AlongScanAstrometryData:
+    """Read a Hipparcos 2007 ("Hip2") intermediate astrometric data file.
+
+    Adds the catalog solution back to the abscissa residuals, so ``al_position``
+    is measured from the catalog position (returned as ``reference``), and
+    converts the Hipparcos scan angle to harv's convention,
+    ``scan_angle = pi/2 - psi``. Rejected records (``SRES <= 0``) are dropped, and
+    the errors are scaled by the header's goodness of fit ``F2`` as the catalog's
+    are. See spec §`read_hipparcos_iad`.
+
+    Parameters
+    ----------
+    path
+        The IAD file (van Leeuwen 2007 format, e.g. ``H012345.d``).
+    time_ref
+        Reference epoch for the returned data; defaults to the mean time.
+
+    Returns
+    -------
+        Along-scan data with times as JD (TT, in days) and positions in mas.
+
+    Raises
+    ------
+    ValueError
+        If a header line is missing, the solution type is not 5, 7 or 9, or there
+        are no more accepted records than solution parameters.
+
+    Warns
+    -----
+    UserWarning
+        If the number of accepted records differs from the header's ``NOB``.
+
+    Examples
+    --------
+    >>> from harv.io import read_hipparcos_iad
+    >>> data = read_hipparcos_iad("H027321.d")  # doctest: +SKIP
+    >>> data.reference  # catalog (ra, dec) at J1991.25, degrees  # doctest: +SKIP
+    (86.82118073, -51.06671341)
+    """
+    path = Path(path)
+    lines = [line.strip() for line in path.read_text().splitlines() if line.strip()]
+    counts = _iad_header_values(lines, "isol_n", path)
+    solution_type = int(counts["isol_n"]) % 10
+    if solution_type not in (5, 7, 9):
+        msg = (
+            f"{path}: Hipparcos solution type {solution_type} is not supported; "
+            "read_hipparcos_iad handles 5-, 7- and 9-parameter solutions only."
+        )
+        raise ValueError(msg)
+    sol = _iad_header_values(lines, "RAdeg", path)
+    n_used = _iad_header_values(lines, "NOB", path)["NOB"]
+
+    records = np.array(
+        [[float(v) for v in line.split()] for line in lines if not line.startswith("#")]
+    ).reshape(-1, 7)
+    records = records[records[:, 6] > 0]  # SRES <= 0 marks a rejected record
+    _, epoch, parf, cos_psi, sin_psi, res, sres = records.T
+    dof = sres.size - solution_type
+    if dof <= 0:
+        msg = (
+            f"{path}: {sres.size} accepted records for a {solution_type}-parameter "
+            "solution; need more records than parameters."
+        )
+        raise ValueError(msg)
+    if sres.size != n_used:
+        warnings.warn(
+            f"{path}: {sres.size} accepted records but the header says the catalog "
+            f"solution used NOB = {n_used:.0f}. The file may hold rejected records "
+            "that are not marked with SRES <= 0 (see G. M. Brandt et al. 2021, "
+            "App. A); check the records before fitting.",
+            UserWarning,
+            stacklevel=2,
+        )
+    # Hip2 errors are scaled by the solution's goodness of fit F2 (Michalik et al.
+    # 2014, eq. B.4), as the catalog uncertainties are.
+    f2 = counts["F2"]
+    sres = sres * (f2 * np.sqrt(2 / (9 * dof)) + 1 - 2 / (9 * dof)) ** 1.5
+
+    # Catalog motion relative to its own position at J1991.25 (mas); the
+    # acceleration (7, 9) and jerk (9) terms only for those solution types.
+    def motion(pm: str, dpm: str, ddpm: str) -> np.ndarray:
+        offset = sol[pm] * epoch
+        if solution_type >= 7:
+            offset = offset + sol[dpm] * epoch**2 / 2
+        if solution_type == 9:
+            offset = offset + sol[ddpm] * epoch**3 / 6
+        return offset
+
+    al = (
+        res
+        + cos_psi * motion("pm_RA", "dpmRA", "ddpmRA")
+        + sin_psi * motion("pm_DE", "dpmDE", "ddpmDE")
+        + sol["Plx"] * parf
+    )
+    return AlongScanAstrometryData(
+        time=Q(_J1991_25_JD + epoch * _DAYS_PER_JULIAN_YEAR, "day"),
+        al_position=Q(al, "mas"),
+        al_position_err=Q(sres, "mas"),
+        scan_angle=Q(np.arctan2(cos_psi, sin_psi), "rad"),
+        parallax_factor=jnp.asarray(parf),
+        time_ref=time_ref,
+        reference=(sol["RAdeg"], sol["DEdeg"]),
+    )

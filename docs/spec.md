@@ -213,7 +213,7 @@ src/harv/
 ├── __init__.py              # Curated top level; see __all__. Does NOT import harv.io
 ├── custom_types.py          # Unit-dimension Literal aliases + Batch*/N*/Scalar* aliases
 ├── distributions.py         # QuantityDistribution (QD) unit-aware wrapper
-├── io.py                    # save_sampler / load_sampler (import harv.io explicitly)
+├── io.py                    # save_sampler, load_sampler, read_hipparcos_iad (import harv.io explicitly)
 ├── _optional_deps.py        # get_mpl, get_arviz -- lazy optional-dependency imports
 ├── data/                    # Observation data classes + stack/indicator helpers
 │   ├── datasets.py          # AbstractData, AbstractAstrometryData,
@@ -319,6 +319,7 @@ must be converted to it first: Hipparcos intermediate astrometric data gives
 | `scan_angle`      | angle (rad)   | Scan angle θ (Gaia convention)          |
 | `parallax_factor` | dimensionless | AL parallax factor H_ϖ(t)               |
 | `time_ref`           | time          | Reference epoch (defaults to mean time) |
+| `reference`       | (deg, deg)    | Sky point the offsets are measured from, or `None` |
 
 The along-scan model is (see §Gaia astrometry likelihood), following the Gaia local plane
 coordinate convention (Lindegren & Bastian, GAIA-C3-TN-LU-LL-061-08, Eqs. 4 & 6):
@@ -343,6 +344,43 @@ Y = (1 − e²) sin(f) / (1 + e cos(f))      [= √(1−e²) sin(E)]
 as error-bars on the given matplotlib `Axes`. Default style: black markers with grey
 error bars; all keyword arguments are forwarded to `ax.errorbar()` and override the
 defaults.
+
+#### Reference point (`reference`, `with_reference`)
+
+`al_position` is an offset from a fixed sky point, the *reference point*: `ra0` and
+`dec0` are the source's offsets from it at `time_ref` (`Δα* = Δα cos δ`, in the tangent
+plane at the reference point), while `pmra`, `pmdec` and `parallax` are absolute. The
+reference point is a convention, not a parameter.
+
+`reference` is an optional, keyword-only, static field: the reference point's ICRS
+`(ra, dec)`. It accepts a pair of angle `Quantity`s or plain floats in degrees, and is
+stored as a tuple of two floats in degrees. `None` (the default) means the reference
+point is not recorded, which is enough for a fit of one dataset, and was the only
+behaviour before this field existed.
+
+`with_reference(ra, dec) -> AlongScanAstrometryData` returns the same observations
+measured from a new reference point. Moving the tangent point both shifts and rotates
+the plane: local north at the new point is turned by the meridian convergence
+`φ = PA₂₁ + π − PA₁₂` (about `Δα sin δ`), where `PA₁₂` is the position angle of the
+new point seen from the old one and `PA₂₁` the reverse. Ignoring the rotation costs
+~0.2-1 mas even for points 1″ apart away from the equator. An along-scan value is a dot
+product, so a common rotation of position and scan direction leaves it unchanged, and
+the transform below. If the new point equals the current one, the data are returned
+unchanged (both position angles are undefined there). The transform is:
+
+```
+θ_new = θ + φ
+y_new = y + ξ sin θ_new + η cos θ_new
+```
+
+with `(ξ, η)` the old reference point projected (gnomonic, in mas) onto the tangent
+plane at the new one. The approximation drops terms of second order in the
+separation and in the source's distance from the reference points: about 10⁻³ mas
+at 30″ and 5×10⁻³ mas at 1′, at any declination. That's negligible for the
+arcsecond-scale offsets between one source's catalog positions. It raises
+`ValueError` if `reference` is `None`, since the transform needs the old point.
+
+Datasets fit jointly must use one reference point (see §Shared reference epoch).
 
 ### `RVData`
 
@@ -485,10 +523,19 @@ A container holding a single dataset follows the same rules; only an explicit
 unit, and the selection uses `jnp.where`, so construction does not concretize
 tracers.
 
+**Shared reference point.** Along-scan datasets in one container must also agree on
+`reference` (§Reference point): either every one has `reference=None`, or every one
+has the same point. A mix of `None` and a point, or two different points, raises
+`ValueError` naming the datasets; use `with_reference` to move them onto one point
+first. The containers never shift data themselves. `reference` is static, so this check
+runs at construction without touching traced values.
+
 ### Helper functions
 
 - `stack_datasets(datasets: dict[str, AbstractData]) -> AbstractData` — concatenates
-  multiple datasets of the same type into a single stacked dataset. The stacked
+  multiple datasets of the same type into a single stacked dataset. Static fields
+  (e.g. `reference`) are not concatenated: they must be equal across the datasets
+  (`ValueError` otherwise) and are passed through. The stacked
   `time_ref` follows rules 2-3 of §Shared reference epoch: datasets that share a
   `time_ref` (e.g. the datasets of one `SourceData`) keep it; otherwise it is the mean
   of the concatenated times.
@@ -4291,6 +4338,99 @@ save_sampler("sampler.pkl", sampler)
 sampler2 = load_sampler("sampler.pkl")
 samples = sampler2.run(data, key=jax.random.key(0))
 ```
+
+### `read_hipparcos_iad`
+
+```python
+from harv.io import read_hipparcos_iad
+
+read_hipparcos_iad(path, *, time_ref=None)  # -> AlongScanAstrometryData
+```
+
+Reads a Hipparcos intermediate astrometric data (IAD) file from the 2007
+re-reduction (van Leeuwen 2007; the "Hip2" format, as written by the Java tool and on
+the 2014 DVD's "resrec" files that Brandt et al. 2021 recommend). The 1997 format is
+not supported.
+
+**Format.** Header lines start with `#`. The reader finds three of them by column name
+rather than by position, each followed by a line of values: the line naming `isol_n`
+(`isol_n % 10` is the solution type; the same line gives `F2`), the line naming `NOB`,
+and the line naming `RAdeg` (followed by the
+catalog solution: `RAdeg DEdeg Plx pm_RA pm_DE …`, then for 7- and 9-parameter
+solutions `dpmRA dpmDE` and `ddpmRA ddpmDE`). Fields a solution type doesn't use
+are written as `---` and read as NaN. Every other line is a record
+`IORB EPOCH PARF CPSI SPSI RES SRES`: orbit number, epoch in Julian years from
+J1991.25, parallax factor, `cos ψ`, `sin ψ`, abscissa residual and its error (mas).
+
+**What it returns.** The residuals are relative to the catalog solution, so the reader
+adds it back, measuring positions from the catalog position (which becomes
+`reference`):
+
+```
+y = RES + cos ψ · (μ_α* t + g_α* t²/2 + ġ_α* t³/6)
+        + sin ψ · (μ_δ t + g_δ t²/2 + ġ_δ t³/6) + ϖ · PARF
+```
+
+with `t = EPOCH` in years, and the acceleration terms `g` (`dpm`) and `ġ` (`ddpm`) only
+for 7- and 9-parameter solutions. It returns an `AlongScanAstrometryData` with:
+
+- `time`: `J1991.25 + EPOCH`, as JD in days. These are TT; harv treats times as TCB,
+  and the difference (under a minute) is negligible for orbits.
+- `al_position = y` and `al_position_err = u · SRES` (mas), where
+  `u = (F2 √(2/9ν) + 1 − 2/9ν)^{3/2}` and `ν = N − n_par` (accepted records minus
+  solution parameters) is the Hip2 error scale from the header's goodness of fit `F2`
+  (Michalik et al. 2014, eq. B.4). The catalog uncertainties include it, so a
+  weighted fit to the returned data reproduces them.
+- `scan_angle = atan2(cos ψ, sin ψ)`, i.e. `θ = π/2 − ψ` (§`AlongScanAstrometryData`).
+- `parallax_factor = PARF`.
+- `reference = (RAdeg, DEdeg)`, the catalog position at J1991.25.
+- `time_ref` as given, or the default (the mean time).
+
+Records with `SRES ≤ 0` are rejected observations in this format and are dropped. If the
+number of accepted records differs from the header's `NOB` (observations used by the
+solution), the file may contain rejected records that are not marked, and the reader
+warns (`UserWarning`) without changing the data (G. M. Brandt et al. 2021, App. A).
+Solution types other than 5, 7 and 9 (stochastic, VIM, orbital) raise `ValueError`:
+their residuals are relative to models this reader does not add back. A file with no
+records left, with no more records than solution parameters, or without those header
+lines, also raises `ValueError`.
+
+#### Joint Hipparcos + Gaia epoch fits
+
+The Hipparcos and Gaia datasets measure the same photocenter, so all of the
+along-scan model's parameters are shared. This is a `JointModel` of two
+`AlongScanAstrometryModel`s sharing the orbit and every linear parameter:
+
+```python
+hip = read_hipparcos_iad("H012345.d").with_reference(ra_ref, dec_ref)
+gaia = AlongScanAstrometryData(..., reference=(ra_ref, dec_ref))
+data = SourceData(hip=hip, gaia=gaia)
+
+model = JointModel(
+    components={"hip": AlongScanAstrometryModel(), "gaia": AlongScanAstrometryModel()},
+    shared_params=("period", "eccentricity", "phase_peri", "arg_peri",
+                   "lon_asc_node", "cos_i"),
+    shared_linear_params=("ra0", "dec0", "pmra", "pmdec", "parallax",
+                          "semi_major_axis"),
+)
+```
+
+The default `StandardGaiaAstrometry` priors apply unchanged, keyed by bare names. The
+Gaia AL positions must be measured from a known point (e.g. the Gaia catalog
+position), which is then the shared `reference`. `SourceData` refuses datasets with
+different reference points (§Shared reference epoch).
+
+Known limitations, each planned for a later change:
+
+- **Curvature and perspective acceleration.** The model is uniform motion in one
+  tangent plane. Over the 25-yr Hipparcos-Gaia baseline the true path departs from
+  that by about `μ² Δt² tan δ` plus the perspective acceleration from the radial
+  velocity: about 1 mas for μ = 1″/yr, more than Gaia's errors.
+- **Frame offset.** The Hipparcos reference frame differs from Gaia's (bright-star)
+  frame by a spin of about 0.1 mas/yr. It will become a per-dataset linear nuisance,
+  marginalized analytically.
+- **Photocenters in different bands.** Hipparcos (Hp) and Gaia (G) see different
+  photocenters for a luminous companion (§Future: luminous companions).
 
 ______________________________________________________________________
 
