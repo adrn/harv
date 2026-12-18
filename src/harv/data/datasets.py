@@ -26,6 +26,7 @@ from harv.custom_types import (
     NSpeed,
     NTime,
     ScalarQAngle,
+    ScalarQAngularSpeed,
     ScalarQSpeed,
     ScalarQTime,
 )
@@ -328,18 +329,25 @@ class AlongScanAstrometryData(AbstractAstrometryData):
         )
 
     def with_perspective_correction(
-        self, radial_velocity: ScalarQSpeed, parallax: ScalarQAngle
+        self,
+        radial_velocity: ScalarQSpeed,
+        parallax: ScalarQAngle,
+        *,
+        offset: tuple[ScalarQAngle, ScalarQAngle] | None = None,
+        proper_motion: tuple[ScalarQAngularSpeed, ScalarQAngularSpeed] | None = None,
     ) -> "AlongScanAstrometryData":
         """Return the data with perspective acceleration removed exactly.
 
-        In the tangent plane, uniform 3-D motion with radial proper motion
-        ``mu_r = parallax * radial_velocity / 1 au`` follows
-        ``(xi0 + mu t) / (1 + mu_r t)``, so multiplying ``al_position`` and
-        ``al_position_err`` by ``1 + mu_r (time - time_ref)`` gives back the linear
-        model (spec §Tangent-plane coordinates and perspective acceleration). Apply it
-        after ``with_reference``. The epoch is recorded in ``perspective_epoch``;
-        datasets fit jointly must be corrected about the same one, which the
-        containers check.
+        In the tangent plane, uniform 3-D motion follows
+        ``(xi0 + mu t) / (1 + c t)``, so multiplying ``al_position`` and
+        ``al_position_err`` by ``1 + c (time - time_ref)`` gives back the linear model
+        (spec §Tangent-plane coordinates and perspective acceleration). For a source
+        at the reference point ``c = mu_r = parallax * radial_velocity / 1 au``; a
+        source offset from it by ``(xi0, eta0)`` with proper motion
+        ``(mu_xi, mu_eta)`` has ``c = mu_r (1 + xi0^2 + eta0^2) - (xi0 mu_xi +
+        eta0 mu_eta)`` (angles in radians). Apply it after ``with_reference``. The
+        epoch is recorded in ``perspective_epoch``; datasets fit jointly must be
+        corrected about the same one, which the containers check.
 
         Parameters
         ----------
@@ -347,6 +355,12 @@ class AlongScanAstrometryData(AbstractAstrometryData):
             Reference radial velocity of the source (positive receding).
         parallax
             Reference parallax of the source.
+        offset
+            The source's ``(ra0, dec0)`` offset from the reference point at
+            ``time_ref``. Omit it when the reference point is the source's position
+            at ``time_ref``.
+        proper_motion
+            The source's ``(pmra, pmdec)``; required with ``offset``.
 
         Returns
         -------
@@ -370,10 +384,21 @@ class AlongScanAstrometryData(AbstractAstrometryData):
         >>> [round(float(v), 4) for v in fixed.al_position.value]
         [0.0, 1000.5114]
         """
+        if self.perspective_epoch is not None:
+            msg = "with_perspective_correction: the data are already corrected."
+            raise ValueError(msg)
         t_ref = self.time_ref
         assert t_ref is not None  # noqa: S101 -- set in __post_init__
         mu_r = radial_velocity * ustrip("rad", parallax) / Q(1.0, "AU")
-        scale = 1.0 + ustrip("", mu_r * (self.time - t_ref))
+        rate = ustrip("1/yr", mu_r)
+        if offset is not None:
+            if proper_motion is None:
+                msg = "with_perspective_correction: offset needs proper_motion."
+                raise ValueError(msg)
+            xi, eta = (ustrip("rad", x) for x in offset)
+            mu_xi, mu_eta = (ustrip("rad/yr", m) for m in proper_motion)
+            rate = rate * (1.0 + xi**2 + eta**2) - (xi * mu_xi + eta * mu_eta)
+        scale = 1.0 + rate * ustrip("yr", self.time - t_ref)
         return dataclasses.replace(
             self,
             al_position=self.al_position * scale,

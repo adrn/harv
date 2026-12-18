@@ -405,12 +405,29 @@ velocity changes the distance, and the exact path becomes
 with `μ_r` the radial proper motion (the sixth astrometric parameter) and
 `A = 1 au`. Expanded, this is the familiar perspective acceleration `−2 μ μ_r t²`.
 
-`with_perspective_correction(radial_velocity, parallax)` removes it exactly, given
-`μ_r`: it multiplies `al_position` and `al_position_err` by `1 + μ_r (t − time_ref)`,
-which turns the data back into the linear model with the measurement noise scaled to
-match. `radial_velocity` is a velocity `Quantity` and `parallax` an angle `Quantity`
-(a reference value, e.g. from a catalog); a positive `v_r` (receding) gives a positive
-`μ_r`. It returns a copy, with the static field `perspective_epoch` set to the
+This form holds for a source at the reference point. In general the denominator's rate
+is `c = (p·v)/(p·r)` at `time_ref`, which for a source offset from the reference point
+by `(ξ₀, η₀)` (radians) with tangent-plane proper motion `(μ_ξ, μ_η)` is
+
+```
+c = μ_r (1 + ξ₀² + η₀²) − (ξ₀ μ_ξ + η₀ μ_η)
+```
+
+so transverse motion bends the path too, even with `v_r = 0`. The second term is about
+`|ξ₀| μ`: negligible when the reference point is the source's position at `time_ref`,
+but 0.5 mas over 26 yr for Barnard's star referred to its Hipparcos position.
+
+`with_perspective_correction(radial_velocity, parallax, *, offset=None,
+proper_motion=None)` removes it exactly, given these reference values: it multiplies
+`al_position` and `al_position_err` by `1 + c (t − time_ref)`, which turns the data
+back into the linear model with the measurement noise scaled to match.
+`radial_velocity` is a velocity `Quantity` and `parallax` an angle `Quantity`; `offset`
+is the source's `(ra0, dec0)` at `time_ref` and `proper_motion` its `(pmra, pmdec)`
+(angle and angular-speed `Quantity` pairs, e.g. from a catalog). Omitting `offset` means
+`(ξ₀, η₀) = 0`; `offset` without `proper_motion` raises, as does correcting data
+whose `perspective_epoch` is already set. A positive `v_r` (receding)
+gives a positive `μ_r`. The values enter only through `c`, so their errors matter at
+second order. It returns a copy, with the static field `perspective_epoch` set to the
 `time_ref` it used (JD, days; `None` on uncorrected data). Apply it after
 `with_reference`. The fitted `ra0`, `dec0`, `pmra`, `pmdec` and `parallax` are then the
 values at that epoch.
@@ -1299,19 +1316,23 @@ A local offset between one dataset's reference frame and the frame of the others
 e.g. Hipparcos relative to Gaia. Over a few arcseconds a small rotation and spin of
 the frame shift positions and proper motions uniformly, so it adds four linear
 parameters: `frame_ra`, `frame_dec` (mas) and `frame_pmra`, `frame_pmdec` (mas/yr).
-Their columns are `sin θ`, `cos θ`, `sin θ · Δt` and `cos θ · Δt`, where `Δt` is
-measured from the dataset's own mean time, so that the position offsets are at the
-mission's epoch and their priors are independent of the proper-motion priors.
+Their columns are `sin θ`, `cos θ`, `sin θ · Δt` and `cos θ · Δt`, with
+`Δt = time − epoch`. `epoch` (a time `Quantity` on the data's time axis) is required:
+it fixes what `frame_ra`, `frame_dec` mean, and should be the epoch at which the
+frame tie's position uncertainty is quoted (J1991.25 for Hipparcos), so that the
+position priors are independent of the proper-motion priors. It is a fixed field, not
+derived from the data, so a slice of the data predicts the same as the full dataset.
 
 ```python
+from astropy.time import Time
 from harv.models.extensions import FrameOffset
-ext = FrameOffset()  # time_unit="yr", which must match the model's pm_time_unit
+ext = FrameOffset(epoch=Q(Time("J1991.25").jd, "day"))  # time_unit="yr", must match pm_time_unit
 ```
 
 Its `ParamInfo` units are the dimension names `"angle"` and `"angular_speed"`, which
 `AlongScanAstrometryModel` maps to the data's unit and that unit per `pm_time_unit`, as
 for its own parameters (mas and mas/yr for data in mas). Other extensions' linear
-parameters take the observation unit.
+parameters, including those with the default unit `""`, take the observation unit.
 
 Put it on the component whose frame differs (Hipparcos; Gaia defines the frame). It
 does something only when that component shares `ra0`, `dec0`, `pmra` and `pmdec` with
@@ -4517,8 +4538,11 @@ Two further steps make the shared model match the data over the 25-yr baseline:
 - **Perspective acceleration.** Give every dataset the same explicit `time_ref`
   (e.g. `read_hipparcos_iad(path, time_ref=T)`), then apply
   `with_perspective_correction(v_r, ϖ)` to each with the same reference values
-  (§Tangent-plane coordinates and perspective acceleration). There is no curvature term to correct.
-- **Frame offset.** Add `FrameOffset()` to the Hipparcos component's extensions, with
+  (§Tangent-plane coordinates and perspective acceleration). If the shared reference
+  is not the source's position at `time_ref` (e.g. the Hipparcos catalog position with
+  a Gaia-epoch `time_ref`), also pass `offset` and `proper_motion`. There is no
+  curvature term to correct.
+- **Frame offset.** Add `FrameOffset(epoch=J1991.25)` to the Hipparcos component's extensions, with
   Gaussian priors on its four parameters (§`FrameOffset`).
 
 Sharing `pmra` and `pmdec` across missions also assumes that every companion whose
