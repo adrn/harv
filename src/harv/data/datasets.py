@@ -20,7 +20,14 @@ import quaxed.numpy as jnp
 from unxt import AbstractQuantity, Q
 from unxt.quantity import ustrip
 
-from harv.custom_types import NAngle, NFloatArray, NSpeed, NTime, ScalarQTime
+from harv.custom_types import (
+    NAngle,
+    NFloatArray,
+    NSpeed,
+    NTime,
+    ScalarQAngle,
+    ScalarQTime,
+)
 
 
 class AbstractData(eqx.Module):
@@ -129,6 +136,69 @@ class AbstractAstrometryData(AbstractData):
     """Abstract base class for astrometric data."""
 
 
+_MAS_PER_RAD = 180.0 / np.pi * 3.6e6
+
+
+def _angle_pair_in_degrees(
+    value: tuple[ScalarQAngle | float, ScalarQAngle | float] | None,
+) -> tuple[float, float] | None:
+    """Normalize a reference point to ``(ra, dec)`` floats in degrees.
+
+    Examples
+    --------
+    >>> from unxt import Q
+    >>> _angle_pair_in_degrees((Q(0.0, "rad"), 45.0))
+    (0.0, 45.0)
+    >>> _angle_pair_in_degrees(None) is None
+    True
+    """
+    if value is None:
+        return None
+    ra, dec = value
+    return tuple(  # ty: ignore[invalid-return-type]
+        float(ustrip("deg", v)) if isinstance(v, AbstractQuantity) else float(v)
+        for v in (ra, dec)
+    )
+
+
+def _gnomonic_mas(
+    ra: float, dec: float, ra0: float, dec0: float
+) -> tuple[float, float]:
+    """Gnomonic ``(xi, eta)`` in mas of ``(ra, dec)`` about ``(ra0, dec0)`` (radians).
+
+    Examples
+    --------
+    >>> xi, eta = _gnomonic_mas(0.0, np.radians(1 / 3600), 0.0, 0.0)
+    >>> round(xi, 6), round(eta, 6)
+    (0.0, 1000.0)
+    """
+    cos_c = np.sin(dec0) * np.sin(dec) + np.cos(dec0) * np.cos(dec) * np.cos(ra - ra0)
+    xi = np.cos(dec) * np.sin(ra - ra0) / cos_c
+    eta = (
+        np.cos(dec0) * np.sin(dec) - np.sin(dec0) * np.cos(dec) * np.cos(ra - ra0)
+    ) / cos_c
+    return float(xi * _MAS_PER_RAD), float(eta * _MAS_PER_RAD)
+
+
+def _position_angle(ra1: float, dec1: float, ra2: float, dec2: float) -> float:
+    """Position angle (east of north, radians) of point 2 seen from point 1.
+
+    Examples
+    --------
+    >>> round(_position_angle(0.0, 0.0, 0.0, 0.1), 12)  # due north
+    0.0
+    >>> round(_position_angle(0.0, 0.0, 0.1, 0.0), 12)  # due east
+    1.570796326795
+    """
+    dra = ra2 - ra1
+    return float(
+        np.arctan2(
+            np.sin(dra) * np.cos(dec2),
+            np.cos(dec1) * np.sin(dec2) - np.sin(dec1) * np.cos(dec2) * np.cos(dra),
+        )
+    )
+
+
 class AlongScanAstrometryData(AbstractAstrometryData):
     """Along-scan epoch astrometry, with ``scan_angle`` in the Gaia convention.
 
@@ -167,6 +237,92 @@ class AlongScanAstrometryData(AbstractAstrometryData):
 
     parallax_factor: NFloatArray
     """AL parallax factors."""
+
+    _: KW_ONLY
+
+    reference: tuple[float, float] | None = eqx.field(
+        static=True, default=None, converter=_angle_pair_in_degrees
+    )
+    """ICRS ``(ra, dec)`` in degrees of the sky point ``al_position`` is measured
+    from, or ``None`` if not recorded (spec §Reference point). Angle Quantities are
+    converted; plain floats are taken as degrees."""
+
+    def with_reference(
+        self, ra: ScalarQAngle | float, dec: ScalarQAngle | float
+    ) -> "AlongScanAstrometryData":
+        """Return the same observations measured from a new reference point.
+
+        Moving the tangent point shifts the plane and rotates local north by the
+        meridian convergence ``phi``, so ``scan_angle`` gains ``phi`` and
+        ``al_position`` gains the old point's offset projected on the rotated
+        scan direction (spec §Reference point). Accurate to about 1e-3 mas for
+        points 30 arcsec apart.
+
+        Parameters
+        ----------
+        ra, dec
+            The new reference point (ICRS): angle Quantities, or floats in degrees.
+
+        Returns
+        -------
+            A copy with ``al_position``, ``scan_angle`` and ``reference`` updated.
+
+        Raises
+        ------
+        ValueError
+            If this dataset's ``reference`` is ``None``.
+
+        Examples
+        --------
+        >>> import jax.numpy as jnp
+        >>> from unxt import Q
+        >>> from harv import AlongScanAstrometryData
+        >>> data = AlongScanAstrometryData(
+        ...     time=Q([0.0, 100.0], "day"),
+        ...     al_position=Q([0.0, 0.0], "mas"),
+        ...     al_position_err=Q([0.1, 0.1], "mas"),
+        ...     scan_angle=Q([0.0, jnp.pi / 2], "rad"),
+        ...     parallax_factor=jnp.array([0.0, 0.0]),
+        ...     reference=(10.0, 0.0),
+        ... )
+        >>> moved = data.with_reference(10.0, 1.0 / 3600)  # 1 arcsec north
+        >>> moved.reference
+        (10.0, 0.0002777777777777778)
+
+        The old point is 1000 mas south of the new one. A north-south scan
+        (``theta = 0``) sees all of it, an east-west scan none:
+
+        >>> [round(float(v), 6) + 0.0 for v in moved.al_position.value]
+        [-1000.0, 0.0]
+        """
+        if self.reference is None:
+            msg = (
+                "with_reference needs the dataset's current reference point, but "
+                "reference is None. Construct the data with reference=(ra, dec)."
+            )
+            raise ValueError(msg)
+        new = _angle_pair_in_degrees((ra, dec))
+        assert new is not None  # noqa: S101 -- (ra, dec) is never None
+        a1, d1 = np.radians(self.reference)
+        a2, d2 = np.radians(new)
+        if a1 == a2 and d1 == d2:
+            # Same point (compared in radians, as used below): nothing moves, and
+            # both position angles would be atan2(0, 0), a spurious 180-degree
+            # rotation.
+            return dataclasses.replace(self, reference=new)
+        xi, eta = _gnomonic_mas(a1, d1, a2, d2)
+        phi = _position_angle(a2, d2, a1, d1) + np.pi - _position_angle(a1, d1, a2, d2)
+        phi = float(np.arctan2(np.sin(phi), np.cos(phi)))  # small, not ~2*pi
+
+        al_unit, angle_unit = str(self.al_position.unit), str(self.scan_angle.unit)
+        theta = ustrip("rad", self.scan_angle) + phi
+        shift = ustrip(al_unit, Q(xi * jnp.sin(theta) + eta * jnp.cos(theta), "mas"))
+        return dataclasses.replace(
+            self,
+            al_position=self.al_position + Q(shift, al_unit),
+            scan_angle=Q(ustrip(angle_unit, Q(theta, "rad")), angle_unit),
+            reference=new,
+        )
 
     def plot(
         self,

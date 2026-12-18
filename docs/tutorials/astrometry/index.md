@@ -1,10 +1,11 @@
-# Gaia astrometry
+# Gaia and Hipparcos astrometry
 
-Tutorials for modeling Gaia epoch astrometry with harv.
+Tutorials for modeling Gaia and Hipparcos along-scan astrometry with harv.
 
 ::::{toctree}
 :maxdepth: 1
 
 0-getting-started
 1-parameterizations
+2-hipparcos-gaia-beta-pic
 ::::

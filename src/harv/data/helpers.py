@@ -56,6 +56,29 @@ def _common_time_ref(datasets: dict[str, AbstractData]) -> ScalarQTime:
     return Q(shared, unit)
 
 
+def _check_shared_static(datasets: dict[str, AbstractData], name: str) -> None:
+    """Raise ``ValueError`` unless every dataset that has static field ``name`` agrees.
+
+    Datasets without the field (e.g. ``RVData`` for ``reference``) are ignored. See
+    spec §Shared reference epoch (shared reference point).
+
+    Examples
+    --------
+    >>> from unxt import Q
+    >>> from harv import RVData
+    >>> rv = RVData(time=Q([0.0], "day"), rv=Q([0.0], "km/s"), rv_err=Q([1.0], "km/s"))
+    >>> _check_shared_static({"a": rv, "b": rv}, "reference")  # no field: fine
+    """
+    values = {k: getattr(ds, name) for k, ds in datasets.items() if hasattr(ds, name)}
+    if len(set(values.values())) > 1:
+        detail = ", ".join(f"{k}={v!r}" for k, v in values.items())
+        msg = (
+            f"Datasets must share one {name!r}, got {detail}. For along-scan "
+            "astrometry, move them onto one point with with_reference(ra, dec)."
+        )
+        raise ValueError(msg)
+
+
 def _synchronize_time_refs(
     datasets: dict[str, AbstractData],
     time_ref: ScalarQTime | None = None,
@@ -80,6 +103,7 @@ def _synchronize_time_refs(
     -------
         Same datasets with a shared ``time_ref``.
     """
+    _check_shared_static(datasets, "reference")
     if time_ref is None:
         if len(datasets) <= 1:
             return dict(datasets)
@@ -138,11 +162,15 @@ def stack_datasets[DT: AbstractData](
     # output dataset
     ref = next(iter(datasets.values()))
 
-    # units for each field:
+    # Static fields (e.g. ``reference``) are not data: they must agree, and pass
+    # through unchanged. ``time_ref`` is a scalar, handled below.
+    static_fields = {f.name for f in fields(ref) if f.metadata.get("static")}
+    for name in static_fields:
+        _check_shared_static(cast("dict[str, AbstractData]", datasets), name)
     all_fields = {
         field.name
         for field in fields(ref)
-        if field.name != "time_ref"  # scalar, not array -- skip and set below
+        if field.name != "time_ref" and field.name not in static_fields
     }
 
     # NOTE: we assume that all datasets have the same fields and units, and we assume
@@ -154,7 +182,8 @@ def stack_datasets[DT: AbstractData](
         for name in all_fields
     }
     # Datasets that share a time_ref keep it; otherwise it is the mean stacked time.
-    return type(ref)(**all_data, time_ref=_common_time_ref(datasets))
+    static_values = {name: getattr(ref, name) for name in static_fields}
+    return type(ref)(**all_data, **static_values, time_ref=_common_time_ref(datasets))
 
 
 def build_indicator_matrix[DT: AbstractData](
