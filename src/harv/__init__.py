@@ -37,6 +37,7 @@ __all__ = (
     "MultiSurveyJitter",
     "MultiSurveyOffset",
     "ParamInfo",
+    "PerspectiveAcceleration",
     # Samplers
     "AbstractSampler",
     "HarvPrior",
@@ -84,6 +85,7 @@ from harv.models.extensions import (
     MultiSurveyOffset,
     ParamInfo,
     MonomialTrend,
+    PerspectiveAcceleration,
 )
 from harv.models import (
     AbstractComponentModel,

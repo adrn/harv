@@ -27,6 +27,7 @@ from harv.models.extensions import (
     MultiSurveyJitter,
     MultiSurveyOffset,
     MonomialTrend,
+    PerspectiveAcceleration,
 )
 from harv.models.rv import RVModel
 from harv.models.priors import HarvPrior, default_sb2_prior
@@ -47,6 +48,7 @@ __all__ = (
     "MonomialTrend",
     "MultiSurveyJitter",
     "MultiSurveyOffset",
+    "PerspectiveAcceleration",
     "HarvPrior",
     "JointModel",
     "RVModel",

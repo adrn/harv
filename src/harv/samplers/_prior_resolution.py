@@ -12,6 +12,8 @@ import warnings
 from collections.abc import Mapping
 from typing import Any
 
+import unxt as u
+
 from harv.models._helpers import (
     LinearRole,
     _needs_explicit_sampling,
@@ -94,9 +96,26 @@ def iter_component_extensions(
     return [("", ext) for ext in model.extensions]
 
 
-def extension_model_key(component_name: str, param_name: str) -> str:
-    """Return the flattened sampler/model key for an extension parameter."""
-    return f"{component_name}.{param_name}" if component_name else param_name
+def extension_model_key(
+    component_name: str, param_name: str, shared: frozenset[str] = frozenset()
+) -> str:
+    """Return the flattened sampler/model key for an extension parameter.
+
+    A parameter a ``JointModel`` shares across components (``shared``) has one bare
+    key, so it is drawn once and copied to every component.
+    """
+    if component_name and param_name not in shared:
+        return f"{component_name}.{param_name}"
+    return param_name
+
+
+def _shared_names(
+    model: AbstractComponentModel | JointModel, *, linear: bool
+) -> frozenset[str]:
+    """The names ``model`` shares across components (none for a component model)."""
+    if not isinstance(model, JointModel):
+        return frozenset()
+    return frozenset(model.shared_linear_params if linear else model.shared_params)
 
 
 def resolve_effective_marginalized_names(
@@ -256,7 +275,11 @@ def effective_linear_prior_from_prior(
                 component_name=comp_name,
             )
             if extension_prior is not None:
-                effective[extension_model_key(comp_name, p.name)] = extension_prior
+                effective[
+                    extension_model_key(
+                        comp_name, p.name, _shared_names(model, linear=True)
+                    )
+                ] = extension_prior
     return effective
 
 
@@ -276,7 +299,9 @@ def validate_extension_priors(
 
     for comp_name, ext in iter_component_extensions(model):
         for p in ext.extra_params():
-            model_key = extension_model_key(comp_name, p.name)
+            model_key = extension_model_key(
+                comp_name, p.name, _shared_names(model, linear=p.linear)
+            )
             consumed.update({model_key, p.name})
             if p.linear:
                 if model_key not in linear_names:
@@ -332,6 +357,7 @@ def nonlinear_extension_priors_from_model(
     """
     nonlinear_extension_priors: dict[str, Any] = {}
     linear_extension_names: list[str] = []
+    units: dict[str, str] = {}
 
     for comp_name, ext in iter_component_extensions(model):
         for p in ext.extra_params():
@@ -342,10 +368,28 @@ def nonlinear_extension_priors_from_model(
             )
             if extension_prior is None:
                 continue
-            model_key = extension_model_key(comp_name, p.name)
+            model_key = extension_model_key(
+                comp_name, p.name, _shared_names(model, linear=p.linear)
+            )
             if p.linear:
-                linear_extension_names.append(model_key)
-            else:
-                nonlinear_extension_priors[model_key] = extension_prior
+                if model_key not in linear_extension_names:
+                    linear_extension_names.append(model_key)
+                continue
+            # The raw draw is read in the extension's declared unit: a shared key
+            # must have one unit, and a QD prior must be in it.
+            if units.setdefault(model_key, p.unit) != p.unit:
+                msg = (
+                    f"Shared extension parameter {model_key!r} has different units "
+                    f"in different components ({units[model_key]!r}, {p.unit!r})."
+                )
+                raise ValueError(msg)
+            prior_unit = getattr(extension_prior, "unit", None)
+            if p.unit and prior_unit and u.unit(str(prior_unit)) != u.unit(p.unit):
+                msg = (
+                    f"The prior on extension parameter {model_key!r} is in "
+                    f"{prior_unit!r}, but the extension reads it in {p.unit!r}."
+                )
+                raise ValueError(msg)
+            nonlinear_extension_priors[model_key] = extension_prior
 
     return nonlinear_extension_priors, tuple(linear_extension_names)
