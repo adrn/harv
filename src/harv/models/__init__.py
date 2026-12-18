@@ -21,6 +21,7 @@ from harv.models.parameterizations import (
     StandardRV,
 )
 from harv.models.extensions import (
+    FrameOffset,
     GP,
     Jitter,
     MultiSurveyJitter,
@@ -40,6 +41,7 @@ __all__ = (
     "FourierRV",
     "AlongScanAstrometryModel",
     "GaiaAstrometryModel",
+    "FrameOffset",
     "GP",
     "Jitter",
     "MonomialTrend",

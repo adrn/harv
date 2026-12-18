@@ -1,4 +1,5 @@
-"""Unit tests for built-in extensions: Jitter, MonomialTrend, MultiSurveyOffset."""
+"""Unit tests for built-in extensions: Jitter, MonomialTrend, MultiSurveyOffset,
+FrameOffset."""
 
 import jax
 import jax.numpy as jnp
@@ -12,6 +13,7 @@ from harv.distributions import QuantityDistribution as QD
 from harv.models import RVModel
 from harv.models.extensions import (
     AbstractExtension,
+    FrameOffset,
     Jitter,
     MonomialTrend,
     MultiSurveyOffset,
@@ -177,12 +179,12 @@ class TestMonomialTrend:
     def test_modify_design_matrix_astrometry(self):
         """Astrometry trend uses dt^(k+1) with sin/cos scan angle."""
         data = AlongScanAstrometryData(
-            time=Q([0.0, 365.25, 730.5], "day"),
+            time=Q([0.0, 1.0, 2.0], "yr").uconvert("day"),
             al_position=Q([0.1, -0.2, 0.05], "mas"),
             al_position_err=Q([0.01, 0.01, 0.01], "mas"),
             scan_angle=Q([0.0, jnp.pi / 2, jnp.pi], "rad"),
             parallax_factor=jnp.array([0.3, -0.1, 0.4]),
-            time_ref=Q(365.25, "day"),
+            time_ref=Q(1.0, "yr").uconvert("day"),
         )
         t = MonomialTrend(order=1, time_unit="yr", astrometry=True)
         X = jnp.ones((3, 6))
@@ -245,6 +247,86 @@ class TestMonomialTrend:
             sampler.run(
                 data, n_prior_samples=8, max_posterior_samples=2, key=jax.random.key(0)
             )
+
+
+# ======================================================================
+# FrameOffset
+# ======================================================================
+
+
+def _al_data(unit="mas"):
+    n = 6
+    return AlongScanAstrometryData(
+        time=Q(jnp.linspace(0.0, 730.5, n), "day"),
+        al_position=Q(jnp.zeros(n), unit),
+        al_position_err=Q(jnp.ones(n), unit),
+        scan_angle=Q(jnp.linspace(0.0, 3.0, n), "rad"),
+        parallax_factor=jnp.zeros(n),
+    )
+
+
+EPOCH = Q(365.25, "day")  # mean time of _al_data()
+
+
+class TestFrameOffset:
+    def test_extra_params(self):
+        params = FrameOffset(epoch=EPOCH).extra_params()
+        assert [p.name for p in params] == [
+            "frame_ra", "frame_dec", "frame_pmra", "frame_pmdec",
+        ]  # fmt: skip
+        assert all(p.linear for p in params)
+        assert [p.unit for p in params] == ["angle", "angle"] + ["angular_speed"] * 2
+
+    def test_columns_are_measured_from_the_epoch(self):
+        data = _al_data()
+        ext = FrameOffset(epoch=EPOCH)
+        cols = ext.modify_design_matrix(jnp.ones((6, 1)), data, {})[:, 1:]
+        theta = jnp.linspace(0.0, 3.0, 6)
+        dt = jnp.linspace(-1.0, 1.0, 6)  # years from the epoch
+        expected = jnp.stack(
+            [jnp.sin(theta), jnp.cos(theta), jnp.sin(theta) * dt, jnp.cos(theta) * dt],
+            axis=-1,
+        )
+        assert jnp.allclose(cols, expected, atol=1e-12)
+        # A slice of the data gets the same columns as the full dataset's rows.
+        first = ext.modify_design_matrix(jnp.ones((1, 1)), data[:1], {})[:, 1:]
+        assert jnp.allclose(first, cols[:1], atol=1e-12)
+
+    def test_log_prob_under_jit_and_vmap(self):
+        model = hm.AlongScanAstrometryModel(extensions=(FrameOffset(epoch=EPOCH),))
+        data = _al_data()
+        names = model._all_linear_names()
+        priors = {name: dist.Normal(0.0, 10.0) for name in names}
+        values = {
+            "period": Q(jnp.array([300.0, 400.0]), "day"),
+            "eccentricity": jnp.array([0.1, 0.2]),
+            "phase_peri": jnp.array([0.1, 0.2]),
+            "arg_peri": Q(jnp.array([0.5, 1.0]), "rad"),
+            "lon_asc_node": Q(jnp.array([0.5, 1.0]), "rad"),
+            "cos_i": jnp.array([0.3, 0.6]),
+        }
+
+        @jax.jit
+        @jax.vmap
+        def lp(v):
+            return model.log_prob(v, data, linear_priors=priors)
+
+        out = lp(values)
+        assert out.shape == (2,)
+        assert jnp.all(jnp.isfinite(out))
+
+    def test_proper_motion_offsets_carry_a_rate_unit(self):
+        model = hm.AlongScanAstrometryModel(extensions=(FrameOffset(epoch=EPOCH),))
+        assert model._linear_param_units(_al_data())["frame_pmra"] == "mas/yr"
+        units = model._linear_param_units(_al_data("arcsec"))
+        assert (units["frame_ra"], units["frame_pmra"]) == ("arcsec", "arcsec/yr")
+
+    @pytest.mark.parametrize("obs_unit", ["mas", ""])
+    def test_trend_units_still_follow_the_data(self, obs_unit):
+        model = hm.AlongScanAstrometryModel(
+            extensions=(MonomialTrend(obs_unit=obs_unit, astrometry=True),)
+        )
+        assert model._linear_param_units(_al_data("arcsec"))["trend_ra_1"] == "arcsec"
 
 
 # ======================================================================

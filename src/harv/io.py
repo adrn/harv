@@ -28,14 +28,14 @@ from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
-from unxt import Q
+from astropy.time import Time
+from unxt import Q, ustrip
 
 from harv.custom_types import ScalarQTime
 from harv.data import AlongScanAstrometryData
 
-# Hipparcos catalog epoch J1991.25 (TT) as a Julian date, and Julian-year length.
-_J1991_25_JD = 2448349.0625
-_DAYS_PER_JULIAN_YEAR = 365.25
+# Hipparcos catalog epoch J1991.25 (TT) as a Julian date.
+_J1991_25_JD = float(Time(1991.25, format="jyear", scale="tt").jd)
 
 
 def save_sampler(path: str | Path, sampler: Any) -> None:
@@ -133,9 +133,9 @@ def read_hipparcos_iad(
     Examples
     --------
     >>> from harv.io import read_hipparcos_iad
-    >>> data = read_hipparcos_iad("H027321.d")  # doctest: +SKIP
+    >>> data = read_hipparcos_iad("H003850.d")  # doctest: +SKIP
     >>> data.reference  # catalog (ra, dec) at J1991.25, degrees  # doctest: +SKIP
-    (86.82118073, -51.06671341)
+    (12.3601553, -23.21277398)
     """
     path = Path(path)
     lines = [line.strip() for line in path.read_text().splitlines() if line.strip()]
@@ -197,7 +197,7 @@ def read_hipparcos_iad(
         + sol["Plx"] * parf
     )
     return AlongScanAstrometryData(
-        time=Q(_J1991_25_JD + epoch * _DAYS_PER_JULIAN_YEAR, "day"),
+        time=Q(_J1991_25_JD + ustrip("day", Q(epoch, "yr")), "day"),
         al_position=Q(al, "mas"),
         al_position_err=Q(sres, "mas"),
         scan_angle=Q(np.arctan2(cos_psi, sin_psi), "rad"),

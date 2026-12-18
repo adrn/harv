@@ -26,6 +26,8 @@ from harv.custom_types import (
     NSpeed,
     NTime,
     ScalarQAngle,
+    ScalarQAngularSpeed,
+    ScalarQSpeed,
     ScalarQTime,
 )
 
@@ -136,9 +138,6 @@ class AbstractAstrometryData(AbstractData):
     """Abstract base class for astrometric data."""
 
 
-_MAS_PER_RAD = 180.0 / np.pi * 3.6e6
-
-
 def _angle_pair_in_degrees(
     value: tuple[ScalarQAngle | float, ScalarQAngle | float] | None,
 ) -> tuple[float, float] | None:
@@ -168,7 +167,8 @@ def _gnomonic_mas(
 
     Examples
     --------
-    >>> xi, eta = _gnomonic_mas(0.0, np.radians(1 / 3600), 0.0, 0.0)
+    >>> one_arcsec = ustrip("rad", Q(1.0, "arcsec"))
+    >>> xi, eta = _gnomonic_mas(0.0, one_arcsec, 0.0, 0.0)
     >>> round(xi, 6), round(eta, 6)
     (0.0, 1000.0)
     """
@@ -177,7 +177,7 @@ def _gnomonic_mas(
     eta = (
         np.cos(dec0) * np.sin(dec) - np.sin(dec0) * np.cos(dec) * np.cos(ra - ra0)
     ) / cos_c
-    return float(xi * _MAS_PER_RAD), float(eta * _MAS_PER_RAD)
+    return float(ustrip("mas", Q(xi, "rad"))), float(ustrip("mas", Q(eta, "rad")))
 
 
 def _position_angle(ra1: float, dec1: float, ra2: float, dec2: float) -> float:
@@ -246,6 +246,10 @@ class AlongScanAstrometryData(AbstractAstrometryData):
     """ICRS ``(ra, dec)`` in degrees of the sky point ``al_position`` is measured
     from, or ``None`` if not recorded (spec §Reference point). Angle Quantities are
     converted; plain floats are taken as degrees."""
+
+    perspective_epoch: float | None = eqx.field(static=True, default=None)
+    """``time_ref`` (JD, days) about which ``with_perspective_correction`` was
+    applied, or ``None`` if it was not. Datasets fit jointly must agree on it."""
 
     def with_reference(
         self, ra: ScalarQAngle | float, dec: ScalarQAngle | float
@@ -322,6 +326,84 @@ class AlongScanAstrometryData(AbstractAstrometryData):
             al_position=self.al_position + Q(shift, al_unit),
             scan_angle=Q(ustrip(angle_unit, Q(theta, "rad")), angle_unit),
             reference=new,
+        )
+
+    def with_perspective_correction(
+        self,
+        radial_velocity: ScalarQSpeed,
+        parallax: ScalarQAngle,
+        *,
+        offset: tuple[ScalarQAngle, ScalarQAngle] | None = None,
+        proper_motion: tuple[ScalarQAngularSpeed, ScalarQAngularSpeed] | None = None,
+    ) -> "AlongScanAstrometryData":
+        """Return the data with perspective acceleration removed exactly.
+
+        In the tangent plane, uniform 3-D motion follows
+        ``(xi0 + mu t) / (1 + c t)``, so multiplying ``al_position`` and
+        ``al_position_err`` by ``1 + c (time - time_ref)`` gives back the linear model
+        (spec §Tangent-plane coordinates and perspective acceleration). For a source
+        at the reference point ``c = mu_r = parallax * radial_velocity / 1 au``; a
+        source offset from it by ``(xi0, eta0)`` with proper motion
+        ``(mu_xi, mu_eta)`` has ``c = mu_r (1 + xi0^2 + eta0^2) - (xi0 mu_xi +
+        eta0 mu_eta)`` (angles in radians). Apply it after ``with_reference``. The
+        epoch is recorded in ``perspective_epoch``; datasets fit jointly must be
+        corrected about the same one, which the containers check.
+
+        Parameters
+        ----------
+        radial_velocity
+            Reference radial velocity of the source (positive receding).
+        parallax
+            Reference parallax of the source.
+        offset
+            The source's ``(ra0, dec0)`` offset from the reference point at
+            ``time_ref``. Omit it when the reference point is the source's position
+            at ``time_ref``.
+        proper_motion
+            The source's ``(pmra, pmdec)``; required with ``offset``.
+
+        Returns
+        -------
+            A copy with ``al_position`` and ``al_position_err`` rescaled and
+            ``perspective_epoch`` set.
+
+        Examples
+        --------
+        >>> import jax.numpy as jnp
+        >>> from unxt import Q
+        >>> from harv import AlongScanAstrometryData
+        >>> data = AlongScanAstrometryData(
+        ...     time=Q([0.0, 3652.5], "day"),
+        ...     al_position=Q([0.0, 1000.0], "mas"),
+        ...     al_position_err=Q([0.1, 0.1], "mas"),
+        ...     scan_angle=Q([0.0, 0.0], "rad"),
+        ...     parallax_factor=jnp.array([0.0, 0.0]),
+        ...     time_ref=Q(0.0, "day"),
+        ... )
+        >>> fixed = data.with_perspective_correction(Q(100.0, "km/s"), Q(500.0, "mas"))
+        >>> [round(float(v), 4) for v in fixed.al_position.value]
+        [0.0, 1000.5114]
+        """
+        if self.perspective_epoch is not None:
+            msg = "with_perspective_correction: the data are already corrected."
+            raise ValueError(msg)
+        t_ref = self.time_ref
+        assert t_ref is not None  # noqa: S101 -- set in __post_init__
+        mu_r = radial_velocity * ustrip("rad", parallax) / Q(1.0, "AU")
+        rate = ustrip("1/yr", mu_r)
+        if offset is not None:
+            if proper_motion is None:
+                msg = "with_perspective_correction: offset needs proper_motion."
+                raise ValueError(msg)
+            xi, eta = (ustrip("rad", x) for x in offset)
+            mu_xi, mu_eta = (ustrip("rad/yr", m) for m in proper_motion)
+            rate = rate * (1.0 + xi**2 + eta**2) - (xi * mu_xi + eta * mu_eta)
+        scale = 1.0 + rate * ustrip("yr", self.time - t_ref)
+        return dataclasses.replace(
+            self,
+            al_position=self.al_position * scale,
+            al_position_err=self.al_position_err * scale,
+            perspective_epoch=float(ustrip("day", t_ref)),
         )
 
     def plot(

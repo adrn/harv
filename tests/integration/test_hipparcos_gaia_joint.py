@@ -13,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import numpyro.distributions as dist
 import pytest
+from astropy.time import Time
 from unxt import Q
 
 import harv
@@ -21,7 +22,7 @@ ORBIT = ("period", "eccentricity", "phase_peri", "arg_peri", "lon_asc_node", "co
 LINEAR = ("ra0", "dec0", "pmra", "pmdec", "parallax", "semi_major_axis")
 GAIA_REF = (150.0, 70.0)  # degrees; high declination makes the frame rotation matter
 HIP_REF = (150.004, 70.002)  # Hipparcos catalog position, ~14" away
-T_REF = Q(2451545.0, "day")  # J2000
+T_REF = Q(Time("J2000").jd, "day")
 
 TRUTH_NL = {
     "period": Q(4000.0, "day"), "eccentricity": 0.3, "phase_peri": 0.1,
@@ -97,3 +98,38 @@ def test_source_data_refuses_unaligned_references(joint):
     hip_as_read = data["hip"].with_reference(*HIP_REF)
     with pytest.raises(ValueError, match="reference"):
         harv.SourceData(hip=hip_as_read, gaia=data["gaia"])
+
+
+HIP_FRAME = harv.FrameOffset(epoch=Q(Time("J1991.25").jd, "day"))
+FRAME = {"frame_ra": 0.5, "frame_dec": -0.3, "frame_pmra": 0.2, "frame_pmdec": -0.1}
+
+
+def test_frame_offset_is_recovered_when_motion_is_shared():
+    """Hipparcos in a frame offset from Gaia's: FrameOffset on the Hipparcos
+    component absorbs it, and the shared parameters stay on the truth."""
+    gaia = _noiseless(2456900, 2458800, 60, seed=2, err_mas=1e-5)
+    hip = _noiseless(2447900, 2449050, 40, seed=1, err_mas=1e-4)
+    cols = HIP_FRAME.modify_design_matrix(jnp.zeros((40, 0)), hip, {})
+    offset = cols @ jnp.array(list(FRAME.values()))
+    hip = dataclasses.replace(hip, al_position=hip.al_position + Q(offset, "mas"))
+
+    model = harv.JointModel(
+        components={
+            "hip": harv.AlongScanAstrometryModel(extensions=(HIP_FRAME,)),
+            "gaia": harv.AlongScanAstrometryModel(),
+        },
+        shared_params=ORBIT,
+        shared_linear_params=LINEAR,
+    )
+    priors = {name: dist.Normal(0.0, 1000.0) for name in LINEAR}
+    priors |= {f"hip.{name}": dist.Normal(0.0, 1.0) for name in FRAME}
+    out = model.sample_conditional_linear(
+        TRUTH_NL,
+        harv.SourceData(hip=hip, gaia=gaia),
+        key=jax.random.key(0),
+        linear_priors=priors,
+    )
+    for name, value in TRUTH_LIN.items():
+        assert float(out[name]) == pytest.approx(value, abs=1e-3), name
+    for name, value in FRAME.items():
+        assert float(out["hip"][name]) == pytest.approx(value, abs=1e-3), name

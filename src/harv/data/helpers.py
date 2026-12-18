@@ -74,7 +74,8 @@ def _check_shared_static(datasets: dict[str, AbstractData], name: str) -> None:
         detail = ", ".join(f"{k}={v!r}" for k, v in values.items())
         msg = (
             f"Datasets must share one {name!r}, got {detail}. For along-scan "
-            "astrometry, move them onto one point with with_reference(ra, dec)."
+            "astrometry, move them onto one point with with_reference(ra, dec), and "
+            "apply with_perspective_correction to all of them with one time_ref."
         )
         raise ValueError(msg)
 
@@ -104,6 +105,7 @@ def _synchronize_time_refs(
         Same datasets with a shared ``time_ref``.
     """
     _check_shared_static(datasets, "reference")
+    _check_shared_static(datasets, "perspective_epoch")
     if time_ref is None:
         if len(datasets) <= 1:
             return dict(datasets)

@@ -7,13 +7,15 @@ import jax.numpy as jnp
 import numpy as np
 import numpyro.distributions as dist
 import pytest
+from astropy.time import Time
 from unxt import Q, ustrip
 
 import harv
 from harv.io import read_hipparcos_iad
 
 DATA = Path(__file__).parents[1] / "data" / "hipparcos"
-J1991_25_JD = 2448349.0625
+J1991_25_JD = Time("J1991.25", scale="tt").jd
+DAYS_PER_YR = ustrip("day", Q(1.0, "yr"))  # Julian year
 RA_DEG, DEC_DEG = 86.82118050, -51.06671341
 
 
@@ -108,7 +110,7 @@ def test_recovers_astrometry_with_harv_convention(tmp_path):
                             np.sin(psi), res, sres])  # fmt: skip
     path = _write_iad(tmp_path / "H027321.d", rows, solution=catalog)
 
-    t_ref = Q(J1991_25_JD + 365.25, "day")  # J1992.25
+    t_ref = Q(J1991_25_JD + DAYS_PER_YR, "day")  # J1992.25
     data = read_hipparcos_iad(path, time_ref=t_ref)
 
     theta = ustrip("rad", data.scan_angle)
@@ -125,15 +127,18 @@ def test_recovers_astrometry_with_harv_convention(tmp_path):
     )
 
 
-def test_reproduces_beta_pic_catalog_solution():
+def test_reproduces_hd4747_catalog_solution():
     """Real file: a weighted 5-parameter fit returns the Hip2 catalog solution.
 
-    The Nielsen et al. (2020) check, on beta Pic (HIP 27321; the file comes from
-    orbitize!'s example data). Unused header fields in this file are ``---``.
+    The Nielsen et al. (2020) check, on HD 4747 (HIP 3850; the file comes from the
+    2014 Hipparcos-2 Java tool). One record is marked rejected (``SRES < 0``) while
+    the header says ``NOB = 95``, so the reader warns, but the 94 accepted records
+    reproduce the catalog solution: the header's count is the one that is off.
     """
-    data = read_hipparcos_iad(DATA / "H027321.d", time_ref=Q(J1991_25_JD, "day"))
-    assert data.reference == (86.82118073, -51.06671341)
-    assert data.time.shape == (111,)
+    with pytest.warns(UserWarning, match="NOB = 95"):
+        data = read_hipparcos_iad(DATA / "H003850.d", time_ref=Q(J1991_25_JD, "day"))
+    assert data.reference == (12.36015530, -23.21277398)
+    assert data.time.shape == (94,)
 
     theta = ustrip("rad", data.scan_angle)
     dt = ustrip("yr", data.time - data.time_ref)
@@ -145,11 +150,11 @@ def test_reproduces_beta_pic_catalog_solution():
     coeffs, *_ = np.linalg.lstsq(design, y, rcond=None)
     errors = np.sqrt(np.diag(np.linalg.inv(design.T @ design)))
 
-    # Catalog: offsets 0 at J1991.25, pm (4.65, 83.10) mas/yr, plx 51.44 mas,
-    # all printed to 0.01 mas; errors (0.10, 0.11, 0.11, 0.15, 0.12) mas.
-    np.testing.assert_allclose(coeffs, [0.0, 0.0, 4.65, 83.10, 51.44], atol=0.01)
+    # Catalog: offsets 0 at J1991.25, pm (516.92, 120.05) mas/yr, plx 53.51 mas,
+    # all printed to 0.01 mas; errors (0.39, 0.43, 0.55, 0.45, 0.53) mas.
+    np.testing.assert_allclose(coeffs, [0.0, 0.0, 516.92, 120.05, 53.51], atol=0.01)
     # The reader applies the F2 error scale, so the errors match the catalog's.
-    np.testing.assert_allclose(errors, [0.10, 0.11, 0.11, 0.15, 0.12], rtol=0.05)
+    np.testing.assert_allclose(errors, [0.39, 0.43, 0.55, 0.45, 0.53], rtol=0.05)
 
 
 def test_warns_when_records_do_not_match_nob(tmp_path):
@@ -172,7 +177,9 @@ def test_fields_units_and_reference(tmp_path):
 
     assert isinstance(data, harv.AlongScanAstrometryData)
     assert data.reference == (RA_DEG, DEC_DEG)
-    np.testing.assert_allclose(ustrip("day", data.time), J1991_25_JD + epoch * 365.25)
+    np.testing.assert_allclose(
+        ustrip("day", data.time), J1991_25_JD + epoch * DAYS_PER_YR
+    )
     # SRES scaled by the header's F2 (-1.63), 20 records, 5 parameters.
     np.testing.assert_allclose(
         ustrip("mas", data.al_position_err), 0.7 * _hip2_error_scale(-1.63, 15)
@@ -230,7 +237,7 @@ def test_drops_rejected_records(tmp_path):
     data = read_hipparcos_iad(_write_iad(tmp_path / "h.d", rows))
     assert data.n_obs == 10
     np.testing.assert_allclose(
-        ustrip("day", data.time), J1991_25_JD + epoch[sres > 0] * 365.25
+        ustrip("day", data.time), J1991_25_JD + epoch[sres > 0] * DAYS_PER_YR
     )
 
 
