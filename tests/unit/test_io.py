@@ -127,15 +127,18 @@ def test_recovers_astrometry_with_harv_convention(tmp_path):
     )
 
 
-def test_reproduces_beta_pic_catalog_solution():
+def test_reproduces_hd4747_catalog_solution():
     """Real file: a weighted 5-parameter fit returns the Hip2 catalog solution.
 
-    The Nielsen et al. (2020) check, on beta Pic (HIP 27321; the file comes from
-    orbitize!'s example data). Unused header fields in this file are ``---``.
+    The Nielsen et al. (2020) check, on HD 4747 (HIP 3850; the file comes from the
+    2014 Hipparcos-2 Java tool). One record is marked rejected (``SRES < 0``) while
+    the header says ``NOB = 95``, so the reader warns, but the 94 accepted records
+    reproduce the catalog solution: the header's count is the one that is off.
     """
-    data = read_hipparcos_iad(DATA / "H027321.d", time_ref=Q(J1991_25_JD, "day"))
-    assert data.reference == (86.82118073, -51.06671341)
-    assert data.time.shape == (111,)
+    with pytest.warns(UserWarning, match="NOB = 95"):
+        data = read_hipparcos_iad(DATA / "H003850.d", time_ref=Q(J1991_25_JD, "day"))
+    assert data.reference == (12.36015530, -23.21277398)
+    assert data.time.shape == (94,)
 
     theta = ustrip("rad", data.scan_angle)
     dt = ustrip("yr", data.time - data.time_ref)
@@ -147,11 +150,11 @@ def test_reproduces_beta_pic_catalog_solution():
     coeffs, *_ = np.linalg.lstsq(design, y, rcond=None)
     errors = np.sqrt(np.diag(np.linalg.inv(design.T @ design)))
 
-    # Catalog: offsets 0 at J1991.25, pm (4.65, 83.10) mas/yr, plx 51.44 mas,
-    # all printed to 0.01 mas; errors (0.10, 0.11, 0.11, 0.15, 0.12) mas.
-    np.testing.assert_allclose(coeffs, [0.0, 0.0, 4.65, 83.10, 51.44], atol=0.01)
+    # Catalog: offsets 0 at J1991.25, pm (516.92, 120.05) mas/yr, plx 53.51 mas,
+    # all printed to 0.01 mas; errors (0.39, 0.43, 0.55, 0.45, 0.53) mas.
+    np.testing.assert_allclose(coeffs, [0.0, 0.0, 516.92, 120.05, 53.51], atol=0.01)
     # The reader applies the F2 error scale, so the errors match the catalog's.
-    np.testing.assert_allclose(errors, [0.10, 0.11, 0.11, 0.15, 0.12], rtol=0.05)
+    np.testing.assert_allclose(errors, [0.39, 0.43, 0.55, 0.45, 0.53], rtol=0.05)
 
 
 def test_warns_when_records_do_not_match_nob(tmp_path):

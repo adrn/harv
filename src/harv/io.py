@@ -133,9 +133,9 @@ def read_hipparcos_iad(
     Examples
     --------
     >>> from harv.io import read_hipparcos_iad
-    >>> data = read_hipparcos_iad("H027321.d")  # doctest: +SKIP
+    >>> data = read_hipparcos_iad("H003850.d")  # doctest: +SKIP
     >>> data.reference  # catalog (ra, dec) at J1991.25, degrees  # doctest: +SKIP
-    (86.82118073, -51.06671341)
+    (12.3601553, -23.21277398)
     """
     path = Path(path)
     lines = [line.strip() for line in path.read_text().splitlines() if line.strip()]

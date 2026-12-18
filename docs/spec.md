@@ -432,10 +432,10 @@ What the correction leaves out:
   near the source. For Gaia DR4 alone (reference point at the mean position),
   `|ξ| ≲ μ · 3 yr`: about 0.001 mas for μ = 1″/yr and ϖ = 100 mas, and about 0.08 mas
   for Barnard's star (10″/yr, 548 mas). Over a 26-yr Hipparcos-Gaia baseline it is
-  about `μ · 26 yr · ϖ` (5×10⁻⁴ mas for β Pic, 0.7 mas for Barnard's star). It needs
+  about `μ · 26 yr · ϖ` (0.004 mas for HD 4747, 0.7 mas for Barnard's star). It needs
   the observer's ephemeris, which along-scan data do not carry.
 - **The error in `μ_r`** from the reference `v_r` and `ϖ`: about `2 μ δμ_r Δt²` over
-  the baseline (1 km/s in `v_r` is about 0.003 mas over 26 yr for β Pic).
+  the baseline (1 km/s in `v_r` is about 0.02 mas over 26 yr for HD 4747).
 - **The orbit's line-of-sight component**, about `a / d` relative to the data.
 - **Light-time**, which rescales the time axis by `1 + v_r/c` and so changes the
   effective `μ_r` by that factor.
