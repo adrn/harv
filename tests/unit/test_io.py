@@ -7,13 +7,15 @@ import jax.numpy as jnp
 import numpy as np
 import numpyro.distributions as dist
 import pytest
+from astropy.time import Time
 from unxt import Q, ustrip
 
 import harv
 from harv.io import read_hipparcos_iad
 
 DATA = Path(__file__).parents[1] / "data" / "hipparcos"
-J1991_25_JD = 2448349.0625
+J1991_25_JD = Time("J1991.25", scale="tt").jd
+DAYS_PER_YR = ustrip("day", Q(1.0, "yr"))  # Julian year
 RA_DEG, DEC_DEG = 86.82118050, -51.06671341
 
 
@@ -108,7 +110,7 @@ def test_recovers_astrometry_with_harv_convention(tmp_path):
                             np.sin(psi), res, sres])  # fmt: skip
     path = _write_iad(tmp_path / "H027321.d", rows, solution=catalog)
 
-    t_ref = Q(J1991_25_JD + 365.25, "day")  # J1992.25
+    t_ref = Q(J1991_25_JD + DAYS_PER_YR, "day")  # J1992.25
     data = read_hipparcos_iad(path, time_ref=t_ref)
 
     theta = ustrip("rad", data.scan_angle)
@@ -172,7 +174,9 @@ def test_fields_units_and_reference(tmp_path):
 
     assert isinstance(data, harv.AlongScanAstrometryData)
     assert data.reference == (RA_DEG, DEC_DEG)
-    np.testing.assert_allclose(ustrip("day", data.time), J1991_25_JD + epoch * 365.25)
+    np.testing.assert_allclose(
+        ustrip("day", data.time), J1991_25_JD + epoch * DAYS_PER_YR
+    )
     # SRES scaled by the header's F2 (-1.63), 20 records, 5 parameters.
     np.testing.assert_allclose(
         ustrip("mas", data.al_position_err), 0.7 * _hip2_error_scale(-1.63, 15)
@@ -230,7 +234,7 @@ def test_drops_rejected_records(tmp_path):
     data = read_hipparcos_iad(_write_iad(tmp_path / "h.d", rows))
     assert data.n_obs == 10
     np.testing.assert_allclose(
-        ustrip("day", data.time), J1991_25_JD + epoch[sres > 0] * 365.25
+        ustrip("day", data.time), J1991_25_JD + epoch[sres > 0] * DAYS_PER_YR
     )
 
 

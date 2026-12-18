@@ -30,6 +30,7 @@ __all__ = (
     "StandardRV",
     # Extensions
     "AbstractExtension",
+    "FrameOffset",
     "GP",
     "Jitter",
     "MonomialTrend",
@@ -76,6 +77,7 @@ from harv.data import AlongScanAstrometryData, GaiaAstrometryData, RVData, Sourc
 from harv.distributions import QD, JointPrior, QuantityDistribution, joint
 from harv.models.extensions import (
     AbstractExtension,
+    FrameOffset,
     GP,
     Jitter,
     MultiSurveyJitter,

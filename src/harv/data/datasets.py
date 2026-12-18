@@ -26,6 +26,7 @@ from harv.custom_types import (
     NSpeed,
     NTime,
     ScalarQAngle,
+    ScalarQSpeed,
     ScalarQTime,
 )
 
@@ -136,9 +137,6 @@ class AbstractAstrometryData(AbstractData):
     """Abstract base class for astrometric data."""
 
 
-_MAS_PER_RAD = 180.0 / np.pi * 3.6e6
-
-
 def _angle_pair_in_degrees(
     value: tuple[ScalarQAngle | float, ScalarQAngle | float] | None,
 ) -> tuple[float, float] | None:
@@ -168,7 +166,8 @@ def _gnomonic_mas(
 
     Examples
     --------
-    >>> xi, eta = _gnomonic_mas(0.0, np.radians(1 / 3600), 0.0, 0.0)
+    >>> one_arcsec = ustrip("rad", Q(1.0, "arcsec"))
+    >>> xi, eta = _gnomonic_mas(0.0, one_arcsec, 0.0, 0.0)
     >>> round(xi, 6), round(eta, 6)
     (0.0, 1000.0)
     """
@@ -177,7 +176,7 @@ def _gnomonic_mas(
     eta = (
         np.cos(dec0) * np.sin(dec) - np.sin(dec0) * np.cos(dec) * np.cos(ra - ra0)
     ) / cos_c
-    return float(xi * _MAS_PER_RAD), float(eta * _MAS_PER_RAD)
+    return float(ustrip("mas", Q(xi, "rad"))), float(ustrip("mas", Q(eta, "rad")))
 
 
 def _position_angle(ra1: float, dec1: float, ra2: float, dec2: float) -> float:
@@ -246,6 +245,10 @@ class AlongScanAstrometryData(AbstractAstrometryData):
     """ICRS ``(ra, dec)`` in degrees of the sky point ``al_position`` is measured
     from, or ``None`` if not recorded (spec §Reference point). Angle Quantities are
     converted; plain floats are taken as degrees."""
+
+    perspective_epoch: float | None = eqx.field(static=True, default=None)
+    """``time_ref`` (JD, days) about which ``with_perspective_correction`` was
+    applied, or ``None`` if it was not. Datasets fit jointly must agree on it."""
 
     def with_reference(
         self, ra: ScalarQAngle | float, dec: ScalarQAngle | float
@@ -322,6 +325,60 @@ class AlongScanAstrometryData(AbstractAstrometryData):
             al_position=self.al_position + Q(shift, al_unit),
             scan_angle=Q(ustrip(angle_unit, Q(theta, "rad")), angle_unit),
             reference=new,
+        )
+
+    def with_perspective_correction(
+        self, radial_velocity: ScalarQSpeed, parallax: ScalarQAngle
+    ) -> "AlongScanAstrometryData":
+        """Return the data with perspective acceleration removed exactly.
+
+        In the tangent plane, uniform 3-D motion with radial proper motion
+        ``mu_r = parallax * radial_velocity / 1 au`` follows
+        ``(xi0 + mu t) / (1 + mu_r t)``, so multiplying ``al_position`` and
+        ``al_position_err`` by ``1 + mu_r (time - time_ref)`` gives back the linear
+        model (spec §Tangent-plane coordinates and perspective acceleration). Apply it
+        after ``with_reference``. The epoch is recorded in ``perspective_epoch``;
+        datasets fit jointly must be corrected about the same one, which the
+        containers check.
+
+        Parameters
+        ----------
+        radial_velocity
+            Reference radial velocity of the source (positive receding).
+        parallax
+            Reference parallax of the source.
+
+        Returns
+        -------
+            A copy with ``al_position`` and ``al_position_err`` rescaled and
+            ``perspective_epoch`` set.
+
+        Examples
+        --------
+        >>> import jax.numpy as jnp
+        >>> from unxt import Q
+        >>> from harv import AlongScanAstrometryData
+        >>> data = AlongScanAstrometryData(
+        ...     time=Q([0.0, 3652.5], "day"),
+        ...     al_position=Q([0.0, 1000.0], "mas"),
+        ...     al_position_err=Q([0.1, 0.1], "mas"),
+        ...     scan_angle=Q([0.0, 0.0], "rad"),
+        ...     parallax_factor=jnp.array([0.0, 0.0]),
+        ...     time_ref=Q(0.0, "day"),
+        ... )
+        >>> fixed = data.with_perspective_correction(Q(100.0, "km/s"), Q(500.0, "mas"))
+        >>> [round(float(v), 4) for v in fixed.al_position.value]
+        [0.0, 1000.5114]
+        """
+        t_ref = self.time_ref
+        assert t_ref is not None  # noqa: S101 -- set in __post_init__
+        mu_r = radial_velocity * ustrip("rad", parallax) / Q(1.0, "AU")
+        scale = 1.0 + ustrip("", mu_r * (self.time - t_ref))
+        return dataclasses.replace(
+            self,
+            al_position=self.al_position * scale,
+            al_position_err=self.al_position_err * scale,
+            perspective_epoch=float(ustrip("day", t_ref)),
         )
 
     def plot(

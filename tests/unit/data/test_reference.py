@@ -63,9 +63,9 @@ def test_with_reference_matches_exact_projection(dec_deg):
     """
     rng = np.random.default_rng(0)
     ref1 = (np.radians(40.0), np.radians(dec_deg))
-    sep = np.radians(20 / 3600)
+    sep = ustrip("rad", Q(20.0, "arcsec"))
     ref2 = (ref1[0] + 0.6 * sep / np.cos(ref1[1]), ref1[1] + 0.8 * sep)
-    off = np.radians(rng.uniform(-20, 20, (2, 50)) / 3600)
+    off = ustrip("rad", Q(rng.uniform(-20, 20, (2, 50)), "arcsec"))
     ra, dec = ref1[0] + off[0] / np.cos(ref1[1]), ref1[1] + off[1]
     pa_scan = rng.uniform(0, 2 * np.pi, 50)
 

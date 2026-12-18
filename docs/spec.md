@@ -383,6 +383,63 @@ arcsecond-scale offsets between one source's catalog positions. It raises
 
 Datasets fit jointly must use one reference point (see §Shared reference epoch).
 
+#### Tangent-plane coordinates and perspective acceleration
+
+The offsets are gnomonic (central) projections onto the tangent plane at the reference
+point: `(ξ, η) = (e_α·u, e_δ·u) / (p·u)` for a direction `u`, with `p` the reference
+point and `e_α`, `e_δ` local east and north there. Gaia DR4 epoch astrometry uses
+exactly this projection about `(ra0, dec0)` (Gaia DR4 documentation, §4.5.1, eqs.
+4.138 and 4.142), and the Hipparcos IAD is defined in Hipparcos's tangent plane.
+
+In these coordinates the linear model above is exact for a source in uniform 3-D
+motion with no radial velocity. A straight line in space projects to a straight line
+in the tangent plane, so there is no curvature term (the `μ² Δt² tan δ` departure
+from uniform motion belongs to `(α cos δ, δ)` coordinates, not to these). A radial
+velocity changes the distance, and the exact path becomes
+
+```
+(ξ, η)(t) = [(ξ₀, η₀) + μ (t − time_ref)] / (1 + μ_r (t − time_ref)),
+μ_r = ϖ v_r / A
+```
+
+with `μ_r` the radial proper motion (the sixth astrometric parameter) and
+`A = 1 au`. Expanded, this is the familiar perspective acceleration `−2 μ μ_r t²`.
+
+`with_perspective_correction(radial_velocity, parallax)` removes it exactly, given
+`μ_r`: it multiplies `al_position` and `al_position_err` by `1 + μ_r (t − time_ref)`,
+which turns the data back into the linear model with the measurement noise scaled to
+match. `radial_velocity` is a velocity `Quantity` and `parallax` an angle `Quantity`
+(a reference value, e.g. from a catalog); a positive `v_r` (receding) gives a positive
+`μ_r`. It returns a copy, with the static field `perspective_epoch` set to the
+`time_ref` it used (JD, days; `None` on uncorrected data). Apply it after
+`with_reference`. The fitted `ra0`, `dec0`, `pmra`, `pmdec` and `parallax` are then the
+values at that epoch.
+
+Changing `time_ref` afterwards multiplies a dataset by `1 + μ_r (T_new − T_old)`. That
+is harmless for one dataset (the linear parameters absorb it), but datasets corrected
+about different epochs and fit with shared parameters disagree by about
+`μ_r ΔT |y|`, as large as the effect being removed. So `SourceData`, `SystemData` and
+`stack_datasets` require one `perspective_epoch` across along-scan datasets, as they do
+for `reference` (§Shared reference epoch): give every dataset the same explicit
+`time_ref` before correcting it.
+
+What the correction leaves out:
+
+- **The observer's offset along the line of sight.** The exact denominator is
+  `1 + μ_r Δt − ϖ b_p(t)`, with `b_p` the observer's barycentric position along the
+  line of sight (≤ 1 au). Its effect on the data is about `|ξ| ϖ`, with `|ξ|` the
+  source's offset from the reference point, so it is small when the reference point is
+  near the source. For Gaia DR4 alone (reference point at the mean position),
+  `|ξ| ≲ μ · 3 yr`: about 0.001 mas for μ = 1″/yr and ϖ = 100 mas, and about 0.08 mas
+  for Barnard's star (10″/yr, 548 mas). Over a 26-yr Hipparcos-Gaia baseline it is
+  about `μ · 26 yr · ϖ` (5×10⁻⁴ mas for β Pic, 0.7 mas for Barnard's star). It needs
+  the observer's ephemeris, which along-scan data do not carry.
+- **The error in `μ_r`** from the reference `v_r` and `ϖ`: about `2 μ δμ_r Δt²` over
+  the baseline (1 km/s in `v_r` is about 0.003 mas over 26 yr for β Pic).
+- **The orbit's line-of-sight component**, about `a / d` relative to the data.
+- **Light-time**, which rescales the time axis by `1 + v_r/c` and so changes the
+  effective `μ_r` by that factor.
+
 ### `RVData`
 
 `RVData` stores RV observations from a single instrument:
@@ -529,7 +586,8 @@ tracers.
 has the same point. A mix of `None` and a point, or two different points, raises
 `ValueError` naming the datasets; use `with_reference` to move them onto one point
 first. The containers never shift data themselves. `reference` is static, so this check
-runs at construction without touching traced values.
+runs at construction without touching traced values. The same rule applies to
+`perspective_epoch` (§Tangent-plane coordinates and perspective acceleration).
 
 ### Helper functions
 
@@ -1235,6 +1293,34 @@ from harv.models.extensions import MultiSurveyOffset
 ext = MultiSurveyOffset(indicator_matrix, ("espresso", "keck"), "km/s")
 ```
 
+### `FrameOffset`
+
+A local offset between one dataset's reference frame and the frame of the others,
+e.g. Hipparcos relative to Gaia. Over a few arcseconds a small rotation and spin of
+the frame shift positions and proper motions uniformly, so it adds four linear
+parameters: `frame_ra`, `frame_dec` (mas) and `frame_pmra`, `frame_pmdec` (mas/yr).
+Their columns are `sin θ`, `cos θ`, `sin θ · Δt` and `cos θ · Δt`, where `Δt` is
+measured from the dataset's own mean time, so that the position offsets are at the
+mission's epoch and their priors are independent of the proper-motion priors.
+
+```python
+from harv.models.extensions import FrameOffset
+ext = FrameOffset()  # time_unit="yr", which must match the model's pm_time_unit
+```
+
+Its `ParamInfo` units are the dimension names `"angle"` and `"angular_speed"`, which
+`AlongScanAstrometryModel` maps to the data's unit and that unit per `pm_time_unit`, as
+for its own parameters (mas and mas/yr for data in mas). Other extensions' linear
+parameters take the observation unit.
+
+Put it on the component whose frame differs (Hipparcos; Gaia defines the frame). It
+does something only when that component shares `ra0`, `dec0`, `pmra` and `pmdec` with
+the others: without sharing, its columns repeat the component's own. Then only the
+prior separates it from the source's motion, so it has no default prior: pass a
+Gaussian for each parameter (e.g. `linear_priors["hip.frame_pmra"]`). The
+Hipparcos-to-ICRS alignment is good to ±0.6 mas at J1991.25 and ±0.25 mas/yr per axis
+(Kovalevsky et al. 1997), a conservative choice.
+
 ### `MultiSurveyJitter`
 
 Per-instrument jitter, so that one noisy instrument does not inflate the errors of
@@ -1690,10 +1776,13 @@ parameters). It becomes singular when `β = B` (the photocenter does not move wh
 `K` does); sharing a latent physical amplitude `a₁` between the components instead
 avoids that, and also expresses the SB2 mass-ratio tie `K₂ = −K₁ / q`.
 
-**Future: perspective acceleration.** Coupling the proper motions to the systemic
-velocity through a true 3-D space velocity is bilinear in two linear parameters
-(proper motion × `v_r`), so a tie can express it only when one side is sampled
-explicitly; otherwise it needs a dedicated model term.
+**Future: perspective acceleration.** With a reference `v_r` and `ϖ`, perspective
+acceleration is removed exactly in the data (§Tangent-plane coordinates and
+perspective acceleration). Fitting it instead needs `μ_r = ϖ v_r / A` as a sampled
+nonlinear parameter: the model is then the linear one with each design-matrix row
+divided by `1 + μ_r (t − time_ref)`, still linear in the linear parameters. That also
+avoids the bilinear `pm × v_r` tie between the proper motions and the systemic
+velocity, since `μ_r` itself is the parameter.
 
 ### Null models
 
@@ -4423,15 +4512,22 @@ Gaia AL positions must be measured from a known point (e.g. the Gaia catalog
 position), which is then the shared `reference`. `SourceData` refuses datasets with
 different reference points (§Shared reference epoch).
 
+Two further steps make the shared model match the data over the 25-yr baseline:
+
+- **Perspective acceleration.** Give every dataset the same explicit `time_ref`
+  (e.g. `read_hipparcos_iad(path, time_ref=T)`), then apply
+  `with_perspective_correction(v_r, ϖ)` to each with the same reference values
+  (§Tangent-plane coordinates and perspective acceleration). There is no curvature term to correct.
+- **Frame offset.** Add `FrameOffset()` to the Hipparcos component's extensions, with
+  Gaussian priors on its four parameters (§`FrameOffset`).
+
+Sharing `pmra` and `pmdec` across missions also assumes that every companion whose
+period is not short compared with the 25-yr gap is in the model. A companion that a
+per-mission trend absorbs within each mission still changes the proper motion between
+them, and the shared fit would put that change into the frame offset or the orbit.
+
 Known limitations, each planned for a later change:
 
-- **Curvature and perspective acceleration.** The model is uniform motion in one
-  tangent plane. Over the 25-yr Hipparcos-Gaia baseline the true path departs from
-  that by about `μ² Δt² tan δ` plus the perspective acceleration from the radial
-  velocity: about 1 mas for μ = 1″/yr, more than Gaia's errors.
-- **Frame offset.** The Hipparcos reference frame differs from Gaia's (bright-star)
-  frame by a spin of about 0.1 mas/yr. It will become a per-dataset linear nuisance,
-  marginalized analytically.
 - **Photocenters in different bands.** Hipparcos (Hp) and Gaia (G) see different
   photocenters for a luminous companion (§Future: luminous companions).
 

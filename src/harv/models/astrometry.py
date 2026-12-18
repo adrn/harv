@@ -82,10 +82,11 @@ class AlongScanAstrometryModel(AbstractComponentModel):
         units: dict[str, str] = {}
         for pi in self.parameterization.linear_params():
             units[pi.name] = unit_kind_map.get(pi.unit, u)
-        # Extension-added linear params default to obs_unit
+        # Extension-added linear params: dimension names map like the base ones
+        # (FrameOffset's "angular_speed" -> mas/yr); anything else takes obs_unit.
         for pi in self._param_infos():
             if pi.linear and pi.name not in units:
-                units[pi.name] = u
+                units[pi.name] = unit_kind_map.get(pi.unit, u)
         return units
 
     def _strip_obs(self, data: AlongScanAstrometryData) -> tuple[jax.Array, jax.Array]:
