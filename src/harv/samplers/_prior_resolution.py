@@ -377,7 +377,7 @@ def nonlinear_extension_priors_from_model(
                 continue
             # The raw draw is read in the extension's declared unit: a shared key
             # must have one unit, and a QD prior must be in it.
-            if units.setdefault(model_key, p.unit) != p.unit:
+            if u.unit(units.setdefault(model_key, p.unit)) != u.unit(p.unit):
                 msg = (
                     f"Shared extension parameter {model_key!r} has different units "
                     f"in different components ({units[model_key]!r}, {p.unit!r})."
