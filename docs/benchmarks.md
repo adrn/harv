@@ -55,8 +55,9 @@ This is the number to plan a run from.
 
 The spread across parameterizations is real work, not noise: the
 astrometric models carry more linear columns than the RV ones, and the
-Thiele-Innes variant additionally evaluates a Jacobian correction per
-sample.
+Thiele-Innes variant additionally evaluates a prior correction per sample.
+(These numbers predate its exact prior, which costs a few µs more per sample
+on a CPU; rerun the benchmarks before relying on them.)
 
 ### The speedup is free
 

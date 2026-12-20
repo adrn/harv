@@ -23,8 +23,8 @@ where $M$ is the prior library size (number of prior samples), $N_\text{obs}$ is
 prior draw.
 $\tau_{mn}$ depends on the model, the data type, and the parameterization.
 Astrometric models carry more linear columns than radial velocity models and are
-correspondingly slower, and `ThieleInnesGaiaAstrometry` evaluates a Jacobian
-correction per sample on top of that.
+correspondingly slower, and `ThieleInnesGaiaAstrometry` integrates its exact
+orientation prior numerically (about 10³ quadrature nodes) per sample on top of that.
 We recommend benchmarking your own hardware and model on sources in your dataset that
 span the range of epoch counts.
 

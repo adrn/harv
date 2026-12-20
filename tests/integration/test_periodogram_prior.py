@@ -112,7 +112,7 @@ class TestGaiaAcceptance:
             mu_delta=Q(-8.0, "mas/yr"),
             al_error=Q(0.5, "mas"),
         )
-        param = ThieleInnesGaiaAstrometry.from_data(data)
+        param = ThieleInnesGaiaAstrometry()
         scales = {
             "sigma_a0": Q(5.0, "AU"),
             "sigma_parallax": Q(50.0, "mas"),

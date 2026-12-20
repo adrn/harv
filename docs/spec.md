@@ -848,10 +848,14 @@ reference used to marginalize them (`ThieleInnesGaiaAstrometry`, `ThieleInnesRV`
   hooks below are called at all.
 - `linear_log_prior_correction(posterior) -> Array | None` -- log correction added to
   the marginal likelihood. `posterior` is a `LinearPosterior(names, mean, cov,
-  prior_scale, prior_loc)` (`harv.models.parameterizations.base`): the marginalized
-  names, the conditional mean, and, only when the reference prior is a single
-  untruncated Gaussian, the conditional covariance and the reference prior's standard
-  deviations and means (`None` otherwise). Default `None`.
+  prior_scale, prior_loc, truncation)` (`harv.models.parameterizations.base`): the
+  marginalized names and the conditional mean, and, when the reference prior is a
+  single Gaussian, the conditional covariance and the reference prior's standard
+  deviations and means (`None` for a mixture). For a single *truncated* Gaussian,
+  `truncation` is the resolved reference prior (its box) and `mean`, `cov` are the
+  untruncated Gaussian's, the conditional being that Gaussian restricted to the box;
+  otherwise `truncation` is `None` and `mean` is the conditional (mixture) mean.
+  Default `None`.
 - `sample_linear_posterior(posterior, key, conditional_draw, *, use_mean=False) ->
   Array | None` -- a draw (or the mean) of the marginalized linear parameters under
   the corrected prior, given a draw (or the mean) `conditional_draw` of the reference
@@ -1011,7 +1015,7 @@ Gaussian prior on the amplitudes has that shape (two Gaussians give a Rayleigh l
     overridden.
   - `NotImplementedError` when another marginalized parameter's prior is truncated or
     a mixture (no single Gaussian conditional).
-- No floor (`a_floor`-like) is needed, and nothing is evaluated at a point estimate.
+- Nothing is evaluated at a point estimate.
   A test checks `ln Z` against brute-force integration over `(K, ω)` (a NumPy prototype agrees
   to Monte Carlo precision).
 
@@ -1075,41 +1079,102 @@ nonlinear space from 6-D to 3-D.  This is the approach described in Hsieh et al.
 - Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax`, `ti_A`, `ti_B`, `ti_F`, `ti_G`.
 - Design matrix shape: `(n_obs, 9)`.
 
-By default a Jacobian correction is applied: a flat prior on the Thiele-Innes
-constants is not equivalent to a flat prior on the physical Campbell elements
-`(a_0, ω, Ω, cos i)`.  The zeroth-order correction (evaluated at the conditional-mean
-TI constants following Hsieh et al.) multiplies the marginal likelihood by the factor
-`(a_0 + δ_a)^{-m} (sin²i + δ_s)^{-1}`, where `m = 3` for a uniform prior on `a_0`
-and `m = 4` for a log-uniform prior.
+**The prior is exactly `StandardGaiaAstrometry`'s.** With the correction on (the
+default, `apply_jacobian_correction=True`) the physical prior is the one
+`StandardGaiaAstrometry.default_prior` puts on the Campbell elements: `ω` and `Ω`
+uniform, `cos i` uniform, and `a₀` half-normal with scale
+`σ_a = sigma_a0 (P / period_ref)^(2/3) ϖ` (the signed Gaussian on `semi_major_axis`),
+so the two parameterizations have the same evidence. No Gaussian prior on the four
+constants has that shape, but it is a Gaussian scale mixture. With
+`z₊ = (A + G + i(B − F)) / 2` and `z₋ = (A − G + i(B + F)) / 2`, harv's convention
+(`thiele_innes_unit`) gives `z₊ = a₀ (1 + cos i) e^{i(Ω+ω)} / 2` and
+`z₋ = a₀ (1 − cos i) e^{i(Ω−ω)} / 2`, and the physical prior is
 
-The correction can be disabled with `apply_jacobian_correction=False`, which makes
-`linear_log_prior_correction` return `None` (no correction) — appropriate when the
-priors are genuinely intended to be flat in the Thiele-Innes constants.
+```
+U ~ Uniform(0, 1),  V ~ Beta(1/2, 1/2),
+z₊ | U, V ~ N(0, σ_a² U² V I₂),  z₋ | U, V ~ N(0, σ_a² U² (1 − V) I₂)
+```
+
+(the moments `E[|z₊|^{2m} |z₋|^{2n}]` agree for all `m, n`). harv integrates
+`(U, V)` out exactly as a correction to the Gaussian marginalization, the 2-D
+analogue of `ThieleInnesRV`'s:
+
+- The `ti_*` Gaussians are the *reference* prior for the analytic marginalization,
+  which gives `Z_ref` and the conditional posterior `N(m, S)` of `z = (z₊, z₋)/σ_a`
+  (the 4×4 block, all other linear parameters marginalized). `default_prior` makes
+  them `N(0, 2σ_a²)` each, i.e. `N(0, σ_a² I)` on `z`, so the mixture covariances
+  never exceed the reference and every term below stays finite. The correction reads
+  `σ_a` as `ti_A`'s reference scale over `√2`.
+- Given `(U, V)` the prior is Gaussian, so with `D = diag(d₊, d₊, d₋, d₋)`,
+  `d₊ = U²V`, `d₋ = U²(1 − V)`, `C = (I − D)^{1/2}` and `M = D + C S C`,
+
+  ```
+  ln Z = ln Z_ref + ln E_{U,V}[ det(M)^{−1/2} exp(−½ mᵀC M⁻¹ C m) ]
+  ```
+
+  The integrand is bounded (it tends to the Savage-Dickey ratio
+  `N(0; m, S) / N(0; 0, I)` as `U → 0`) and is a ratio of two polynomials in
+  `(d₊, d₋)`, quadratic in each, whose coefficients are principal minors of `S`
+  computed once per evaluation. When the data carry no information (`m = 0`,
+  `S = I`) the correction is exactly zero.
+- **Quadrature.** `(U, V)` are integrated with fixed Gauss-Legendre panels
+  (module constants, so the path stays `jit`/`vmap`/`grad` safe), in polar
+  coordinates `V = sin² x` (which removes the Beta endpoint singularities): an outer
+  rule in `U` and, for each `U` node, an inner rule in the smaller of the two scales
+  `s = U sin x` or `U cos x` on `[0, U/√2]`. Panel edges come from each pair's
+  posterior scales (`|m±|` and the widths of `S`'s 2×2 blocks, all under
+  `stop_gradient`): Gauss-Legendre in `s` below the smallest scale, in `1/s` above it
+  (where the data's exponential cut-off is Gaussian and power-law tails are
+  polynomial), and in `ln s` near the top of the inner range. About 10³ nodes; a test
+  pins the result against adaptive quadrature to `≤ 1e-4` nats for posteriors within a
+  few `σ_a` of the origin, including near face-on, edge-on, sub-orbit and
+  non-detection cases. Beyond that (data demanding `a₀ ≳ 4σ_a`, already penalized
+  by several nats) the error grows to `10⁻³`–`10⁻¹` nats.
+- **Posterior draws** use the same representation: the conditional posterior is the
+  mixture over the quadrature nodes of the Gaussians obtained by adding precision
+  `D⁻¹ − I` on `z`, with weights proportional to the integrand. Draw a node with
+  those weights, then move the reference draw onto that node's Gaussian (Matheron's
+  rule), which conditions every linear parameter at once.
+- **Truncated references.** When another marginalized parameter has a truncated
+  Gaussian prior (`parallax` under `scale_parallax`), the reference conditional is a
+  truncated Gaussian. Each node's term is then multiplied by its posterior mass inside
+  the box over that of the reference (`Φ_node / Φ_ref`), and draws come from the
+  node's truncated Gaussian. One constrained parameter is supported;
+  `NotImplementedError` for more, and for a mixture prior on any marginalized
+  parameter.
+- **It never runs with the Gaussian `ti_*` as the prior.** The correction exists only
+  on the marginalized path, so wherever it cannot apply harv raises rather than
+  silently using the reference:
+  - `ValueError` (naming the remedy: marginalize all four, use
+    `StandardGaiaAstrometry`, or pass `apply_jacobian_correction=False`) whenever the
+    four constants are not all marginalized: a `marginalized_names` that omits any, a
+    non-Gaussian prior on any (auto mode then samples it),
+    `numpyro_model(..., marginalized=False)` (also for a `JointModel` holding such a
+    component), and the samplers with such `marginalized_names`. Inside the hooks, a
+    posterior holding none of them (all fixed by `Delta` priors) gets no correction;
+    one holding only some raises.
+  - A runtime error (`eqx.error_if`) unless the four reference priors are zero-mean
+    with equal scales. `default_prior` raises `TypeError` when only some of the four
+    are overridden.
+  - On the joint marginalization path (shared or tied linear parameters), at most one
+    component may apply a correction (`NotImplementedError` otherwise: two
+    components' blocks are correlated, so their corrections do not add). That
+    component's correction and draws use the full joint posterior.
+- **Cost.** About 10³ cheap node evaluations per likelihood call, a few µs on a CPU,
+  which is several times the Gaussian marginalization itself for typical Gaia data.
+
+With `apply_jacobian_correction=False` no correction is applied and the `ti_*`
+Gaussians *are* the prior (`default_prior` then gives each `N(0, σ_a²)`, as
+before); everything above is skipped and nothing is required of the marginalization.
 `applies_linear_prior_correction` (an `AbstractParameterization` property, `False`
-by default) reports whether a correction is applied, here
-`apply_jacobian_correction`; joint models read it to skip the conditional-mean solve
-and to refuse ties into the component (§Tied linear parameters).
+by default) reports `apply_jacobian_correction`; joint models read it to skip the
+conditional solve and to refuse ties into the component (§Tied linear parameters).
 
 Constructor parameters:
 
-| Parameter                   | Type           | Default | Description                                                                         |
-| --------------------------- | -------------- | ------- | ----------------------------------------------------------------------------------- |
-| `a_floor`                   | `float \| None` | `None`  | Floor on `a_0` (in obs units, e.g. mas).  **Required when the correction is on.**   |
-| `sin2i_floor`               | `float \| None` | `None`  | Floor on `sin²i` for the Jacobian denominator.  Falls back to `0.01` when `None`.   |
-| `log_uniform_in_a`          | `bool \| None`  | `None`  | Use log-uniform prior on `a_0` (`m=4`).  Falls back to `False` when `None`.          |
-| `apply_jacobian_correction` | `bool`         | `True`  | Whether to apply the Jacobian correction.                                           |
-
-Validation (enforced in `__check_init__`):
-
-- When `apply_jacobian_correction=True`, `a_floor` must be supplied (non-`None`);
-  `sin2i_floor` and `log_uniform_in_a` are optional and fall back to their defaults.
-- When `apply_jacobian_correction=False`, none of `a_floor`, `sin2i_floor`, or
-  `log_uniform_in_a` may be supplied — they must all be left as `None`.
-
-The recommended constructor is `ThieleInnesGaiaAstrometry.from_data(data)`, which
-sets `a_floor = Med(σ_AL) / sqrt(N)` automatically.  Pass
-`from_data(data, apply_jacobian_correction=False)` to construct a correction-free
-parameterization without deriving `a_floor`.
+| Parameter                   | Type           | Default | Description                                                             |
+| --------------------------- | -------------- | ------- | ----------------------------------------------------------------------- |
+| `apply_jacobian_correction` | `bool`         | `True`  | Apply the exact physical prior (above); `False` keeps the Gaussian one. |
 
 After sampling with this parameterization, convert the Thiele-Innes linear parameters
 to Campbell elements via
@@ -1128,19 +1193,14 @@ sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
 - Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax` -- same defaults as
   `StandardGaiaAstrometry.default_prior`, including `scale_parallax`.
 - Linear (TI constants): `ti_A`, `ti_B`, `ti_F`, `ti_G` -- each gets a
-  `PeriodDependentSemiMajorAxisPrior(sigma_a0, period_ref, scale_parallax)` callable,
-  mirroring the
-  default on `StandardGaiaAstrometry.semi_major_axis`.  The four TI constants
-  are linear projections of the angular semi-major axis onto the (RA, Dec)
-  sky plane modulated by `sin`/`cos` of the orientation angles, so each is
-  bounded by `a_0` and shares its scale.  Using a parallax-dependent prior is
-  also necessary for unit consistency (TI constants are angular; `sigma_a0`
-  is a length).
-
-The Jacobian correction (`apply_jacobian_correction=True`) restores the
-correct posterior under a flat-Campbell-elements prior. With `scale_parallax` set,
-the correction is evaluated at the parallax-marginalized conditional mean rather
-than at each sampled parallax; both are zeroth-order approximations.
+  `PeriodDependentSemiMajorAxisPrior(√2 sigma_a0, period_ref, scale_parallax)` with
+  the correction on (the reference above), and `sigma_a0` itself with it off. Either
+  way the width scales with period and parallax as `semi_major_axis` does in
+  `StandardGaiaAstrometry`, which also keeps the units consistent (TI constants are
+  angular; `sigma_a0` is a length). When the width reads the sampled `parallax`
+  (`scale_parallax=None`), `parallax` stays explicitly sampled and the correction is
+  conditional on it; with `scale_parallax` it is marginalized and the truncated
+  reference above applies.
 
 ### `FourierRV` and `FourierGaiaAstrometry` (Kepler-free)
 
@@ -1237,16 +1297,15 @@ violates one is a bug in the code, not an exception to the rule.
    `ln_posterior`, `max_ln_likelihood`, `ln_Z_int`, `ln_density`, `ln_prob_ln`,
    and `samples["log10_period"]`. Exactly two carve-outs, both because the name
    is not ours to pick: `log_prob` is numpyro's `Distribution` method, and "Log"
-   inside a *distribution's own name* stays (`dist.LogUniform`,
-   `log_uniform_in_a`, the class `LogGridDensity`).
+   inside a *distribution's own name* stays (`dist.LogUniform`, the class
+   `LogGridDensity`).
 
 1. **Counts are `n_<thing>`.** `n_obs`, `n_samples`, `n_prior_samples`,
    `n_terms`, `n_grid`. `num_*` appears only where it is a numpyro passthrough:
    `num_chains`, `num_warmup`, `num_samples` on `NumpyroSampler.run`.
 
 1. **Trig functions separate with `_`:** `sin_i`, `cos_i`, `sin_arg_peri`,
-   `cos_lon_asc_node`. `sin2i_floor` is *not* an exception -- it floors
-   `sin²(i)`, not `sin(i)`.
+   `cos_lon_asc_node`.
 
 1. **Masses are `m_<role>`:** `m_primary`, `m_total`, `m_companion`, `m_body`.
 
@@ -1498,7 +1557,7 @@ it; each extra companion is one `KeplerianCompanion`.
 
 ```python
 from harv.models.extensions import KeplerianCompanion
-ext = KeplerianCompanion(ThieleInnesGaiaAstrometry.from_data(data), name="b")
+ext = KeplerianCompanion(ThieleInnesGaiaAstrometry(), name="b")
 ```
 
 Fields: `parameterization` (the companion's own, wrapped) and `name` (static, a short
@@ -1524,9 +1583,8 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
 - **Prior correction:** the correction hook is widened for `ThieleInnesRV` (above):
   instead of the conditional-mean values alone it receives the marginalized names,
   the conditional mean and covariance, and the resolved reference prior scales, and
-  returns the log correction (or `None`). `ThieleInnesGaiaAstrometry` keeps its
-  zeroth-order correction behind the same hook until its exact version lands
-  (§Absolute and relative astrometry, roadmap). `AbstractExtension` gets the same hook
+  returns the log correction (or `None`). `ThieleInnesGaiaAstrometry`'s exact prior
+  uses the same hook. `AbstractExtension` gets the same hook
   (default `None`), and `AbstractComponentModel.log_prob` adds every extension's
   correction to the parameterization's on the marginalized path; posterior draws go
   through the matching sampling hook. `KeplerianCompanion` delegates both to the
@@ -1949,14 +2007,15 @@ Rules:
   when a user-supplied `marginalized_names` omits it;
 - any tie puts the model on the joint marginalization path (as shared linear
   parameters do), so Gaussian-mixture linear priors are unavailable there; the joint
-  path adds each component's `linear_log_prior_correction` at the joint conditional
-  mean, as the per-component path does. It also forms one dense covariance over all
+  path adds the `linear_log_prior_correction` of the (at most one) correcting
+  component, given the joint conditional posterior, as the per-component path does. It also forms one dense covariance over all
   rows whenever any component's covariance is 2-D (e.g. a GP on the RVs), which is
   much more expensive than the per-component path for large astrometric data sets;
 - a tied parameter's component must not apply such a correction, i.e. its
   parameterization's `applies_linear_prior_correction` must be `False`
-  (`NotImplementedError`): the Thiele-Innes Jacobian, applied when
-  `apply_jacobian_correction=True`, assumes its four constants are independent;
+  (`NotImplementedError`): `ThieleInnesGaiaAstrometry`'s exact prior, applied when
+  `apply_jacobian_correction=True`, needs its four constants to have independent
+  reference priors;
 - a linear parameter that a tie's `scale` reads from another component (e.g.
   `astro.parallax`) is pinned at the joint level, so `explicit_params` and
   `marginalized_params` report it as explicit.
@@ -5064,15 +5123,11 @@ data or the IAD of the same source.
    the 25-yr Hipparcos-Gaia gap, so sharing `pmra`, `pmdec` needs every such companion
    modelled (e.g. β Pic b and c). In progress as `KeplerianCompanion` (§Extensions),
    with `ThieleInnesRV` for RV companions.
-   - **Exact Thiele-Innes prior.** The physical astrometric prior (uniform `ω`, `Ω`,
-     isotropic inclination, half-normal `a₀`) is a Gaussian scale mixture over two
-     variables, `U ~ Uniform(0, 1)` and `V ~ Beta(1/2, 1/2)`, with covariances
-     `σ_a² U² V I` and `σ_a² U² (1 − V) I` on `z± = (A ± G + i(B ∓ F)) / 2`. As for
-     `ThieleInnesRV`, a Gaussian reference prior plus the posterior expectation of the
-     prior ratio over the 4×4 block (closed form given `(U, V)`, since the mixture
-     covariances never exceed `σ_a²`) gives an exact correction as a smooth 2-D
-     integral, replacing the zeroth-order Hsieh et al. correction and its `a_floor`.
-     It must match brute-force integration before it replaces the current one.
+   - **Exact Thiele-Innes prior.** Implemented: `ThieleInnesGaiaAstrometry` integrates
+     the physical prior's `(U, V)` scale mixture by fixed 2-D quadrature
+     (§`ThieleInnesGaiaAstrometry`), replacing the earlier zeroth-order
+     correction; tests check it against brute-force integration
+     over `(a₀, ω, Ω, cos i)`.
 4. **Relative astrometry** (separation and position angle, or offsets, of an imaged
    companion from its host). The relative orbit is linear in its Thiele-Innes
    constants. For a companion too faint to move the photocenter, the host's reflex orbit is the relative

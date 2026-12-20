@@ -60,15 +60,20 @@ MARGINALIZED = (
 FREE_K = QD(ndist.Normal(0.0, 30.0), "km/s")
 
 
-def _post(linear_map):
-    """A mean-only LinearPosterior, all the Thiele-Innes Jacobian reads."""
-    names = tuple(linear_map)
-    mean = (
-        jnp.stack([jnp.asarray(linear_map[n]) for n in names])
-        if names
-        else jnp.zeros(0)
+_TI = ("ti_A", "ti_B", "ti_F", "ti_G")
+
+
+def _ti_block(marg_dist, cond, cols, comp="astro"):
+    """The joint conditional's Thiele-Innes block, for the exact-prior hooks."""
+    ix = jnp.array([cols.index((n, comp)) for n in _TI])
+    prior = marg_dist.prior_distribution
+    return LinearPosterior(
+        _TI,
+        cond.mean[ix],
+        cond.covariance_matrix[ix][:, ix],
+        jnp.sqrt(prior.variance)[ix],
+        prior.mean[ix],
     )
-    return LinearPosterior(names, mean, None, None)
 
 
 def _data() -> SourceData:
@@ -452,9 +457,9 @@ def test_summary_counts_tied_parameters_separately():
     assert "tied to astro.semi_major_axis" in summary
 
 
-def test_joint_path_applies_parameterization_prior_correction():
-    """A tie forces the joint path, which must keep e.g. the Thiele-Innes Jacobian."""
-    ti = ThieleInnesGaiaAstrometry(a_floor=0.01, apply_jacobian_correction=True)
+def _ti_joint_setup():
+    """A tie into RV from ti_A: the joint path with a ThieleInnesGaiaAstrometry."""
+    ti = ThieleInnesGaiaAstrometry()
     model = JointModel(
         components={
             "rv": RVModel(),
@@ -469,11 +474,8 @@ def test_joint_path_applies_parameterization_prior_correction():
         "rv.rv_semiamp": tied("astro.ti_A", scale=lambda _: unit_ratio),
     }
     values = {k: v for k, v in _values().items() if k not in ("lon_asc_node", "cos_i")}
-    data = _data()
     marg = (*MARGINALIZED[:4], "astro.ti_A", "astro.ti_B", "astro.ti_F", "astro.ti_G")
     marg = (*marg, "rv.v_sys")
-    got = model.log_prob(values, data, linear_priors=priors, marginalized_names=marg)
-
     comp_nl = {
         "rv": {
             k: values[k] for k in ("period", "eccentricity", "phase_peri", "arg_peri")
@@ -485,18 +487,76 @@ def test_joint_path_applies_parameterization_prior_correction():
     }
     per_comp_marg, _ = model._resolve_marginalization(marg, priors)
     marg_dist, y, cols, _ = model._build_joint_marginalized_linear(
-        comp_nl, per_comp_marg, data, priors
+        comp_nl, per_comp_marg, _data(), priors
     )
-    mean = marg_dist.conditional(y).mean
-    astro_map = {nm: mean[j] for j, (nm, owner) in enumerate(cols) if owner == "astro"}
-    expected = marg_dist.log_prob(y) + ti.linear_log_prior_correction(_post(astro_map))
+    return ti, model, priors, values, marg, marg_dist, y, cols
+
+
+def test_joint_path_applies_parameterization_prior_correction():
+    """A tie forces the joint path, which must keep the exact Thiele-Innes prior."""
+    ti, model, priors, values, marg, marg_dist, y, cols = _ti_joint_setup()
+    got = model.log_prob(values, _data(), linear_priors=priors, marginalized_names=marg)
+    block = _ti_block(marg_dist, marg_dist.conditional(y), cols)
+    expected = marg_dist.log_prob(y) + ti.linear_log_prior_correction(block)
     assert jnp.allclose(got, expected, rtol=1e-12)
     assert abs(float(got - marg_dist.log_prob(y))) > 1e-6  # the correction is there
 
 
+def test_joint_path_draws_use_the_exact_prior():
+    """The joint conditional draw goes through the sampling hook too."""
+    ti, model, priors, values, marg, marg_dist, y, cols = _ti_joint_setup()
+    got = model.sample_conditional_linear(
+        values,
+        _data(),
+        key=jax.random.key(0),
+        linear_priors=priors,
+        marginalized_names=marg,
+        use_mean=True,
+    )
+    cond = marg_dist.conditional(y)
+    block = _ti_block(marg_dist, cond, cols)
+    ix = jnp.array([cols.index((n, "astro")) for n in _TI])
+    expected = ti.sample_linear_posterior(
+        block, jax.random.key(1), cond.mean[ix], use_mean=True
+    )
+    got_ti = jnp.stack([got["astro"][n] for n in _TI])
+    assert jnp.allclose(got_ti, expected, rtol=1e-8, atol=1e-10)
+    assert not jnp.allclose(got_ti, cond.mean[ix], rtol=1e-6)
+
+
+def test_joint_path_rejects_two_correcting_components():
+    """Correlated blocks: their exact-prior corrections do not add."""
+    model = JointModel(
+        components={
+            "a": AlongScanAstrometryModel(parameterization=ThieleInnesGaiaAstrometry()),
+            "b": AlongScanAstrometryModel(parameterization=ThieleInnesGaiaAstrometry()),
+        },
+        shared_params=("period", "eccentricity", "phase_peri"),
+        shared_linear_params=("parallax",),
+    )
+    astro = _data()["astro"]
+    data = SourceData(a=astro, b=astro)
+    priors = {
+        "parallax": QD(ndist.Normal(5.0, 2.0), "mas"),
+        **{
+            f"{c}.{n}": QD(ndist.Normal(0.0, 10.0), "mas")
+            for c in "ab"
+            for n in ("ra0", "dec0", *_TI)
+        },
+        **{
+            f"{c}.{n}": QD(ndist.Normal(0.0, 10.0), "mas/yr")
+            for c in "ab"
+            for n in ("pmra", "pmdec")
+        },
+    }
+    values = {"period": Q(300.0, "day"), "eccentricity": 0.1, "phase_peri": 0.2}
+    with pytest.raises(NotImplementedError, match="at most one component"):
+        model.log_prob(values, data, linear_priors=priors)
+
+
 def test_rejects_tie_into_a_prior_corrected_component():
-    """The Thiele-Innes Jacobian assumes four independent constants."""
-    ti = ThieleInnesGaiaAstrometry(a_floor=0.01, apply_jacobian_correction=True)
+    """The exact Thiele-Innes prior needs four independent reference priors."""
+    ti = ThieleInnesGaiaAstrometry()
     model = JointModel(
         components={
             "rv": RVModel(),
@@ -517,12 +577,14 @@ def test_rejects_tie_into_a_prior_corrected_component():
 
 
 def test_tie_allowed_into_thiele_innes_without_correction():
-    """Only an *applied* correction blocks a tie (the TI default is off)."""
+    """Only an *applied* correction blocks a tie."""
     model = JointModel(
         components={
             "rv": RVModel(),
             "astro": AlongScanAstrometryModel(
-                parameterization=ThieleInnesGaiaAstrometry()
+                parameterization=ThieleInnesGaiaAstrometry(
+                    apply_jacobian_correction=False
+                )
             ),
         },
         shared_params=("period", "eccentricity", "phase_peri"),

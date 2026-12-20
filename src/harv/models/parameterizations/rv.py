@@ -526,6 +526,10 @@ class ThieleInnesRV(AbstractParameterization):
         """Always ``True``: the amplitudes' physical prior is not the reference."""
         return True
 
+    def _required_marginalized(self) -> tuple[tuple[str, ...], str]:
+        """Both amplitudes: never the Rayleigh K prior (spec §ThieleInnesRV)."""
+        return _KCOSW_KSINW, _NOT_MARGINALIZED
+
     def linear_log_prior_correction(
         self, posterior: LinearPosterior
     ) -> jax.Array | None:
@@ -663,20 +667,6 @@ _NOT_MARGINALIZED = (
 )
 
 
-def _require_amplitudes_marginalized(
-    parameterization: AbstractParameterization, marginalized_names: tuple[str, ...]
-) -> None:
-    """Raise unless a ``ThieleInnesRV`` model marginalizes both amplitudes.
-
-    A no-op for every other parameterization. Called wherever the marginalized
-    names are settled (spec §ThieleInnesRV: it never runs with the Rayleigh K prior).
-    """
-    if isinstance(parameterization, ThieleInnesRV) and not set(_KCOSW_KSINW) <= set(
-        marginalized_names
-    ):
-        raise ValueError(_NOT_MARGINALIZED)
-
-
 def _amplitude_block(
     posterior: LinearPosterior,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
@@ -691,6 +681,7 @@ def _amplitude_block(
         posterior.cov is None
         or posterior.prior_scale is None
         or posterior.prior_loc is None
+        or posterior.truncation is not None
     ):
         msg = (
             "ThieleInnesRV's prior correction needs single, untruncated Gaussian "

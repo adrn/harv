@@ -18,6 +18,7 @@ from harv.models.extensions.base import ParamInfo
 
 if TYPE_CHECKING:
     from harv.models.priors import HarvPrior
+    from harv.stats.marginalized import ResolvedLinearPrior
 
 
 class LinearPosterior(NamedTuple):
@@ -26,12 +27,13 @@ class LinearPosterior(NamedTuple):
     What the prior-correction hooks of :class:`AbstractParameterization` receive:
     the posterior of the linear parameters given the data and the nonlinear values,
     under the *reference* prior the analytic marginalization used (``docs/spec.md``
-    §`ThieleInnesRV`). Values are unit-stripped, in the model's linear-parameter
-    units.
+    §`AbstractParameterization`). Values are unit-stripped, in the model's
+    linear-parameter units.
 
     ``cov``, ``prior_scale`` and ``prior_loc`` are ``None`` unless the reference
-    prior is a single untruncated Gaussian, since only then is the posterior one
-    Gaussian.
+    prior is a single Gaussian. When that Gaussian is truncated, ``truncation`` holds
+    the resolved reference prior (its box) and ``mean``, ``cov`` describe the
+    *untruncated* Gaussian, the conditional being that Gaussian restricted to the box.
 
     Examples
     --------
@@ -45,13 +47,16 @@ class LinearPosterior(NamedTuple):
     names: tuple[str, ...]
     """Names of the marginalized linear parameters, in column order."""
     mean: jax.Array
-    """``(k,)`` conditional mean (the truncated or mixture mean when there is one)."""
+    """``(k,)`` conditional mean (the mixture mean for a mixture prior, the
+    untruncated Gaussian's when ``truncation`` is set)."""
     cov: jax.Array | None
-    """``(k, k)`` conditional covariance."""
+    """``(k, k)`` conditional covariance (untruncated when ``truncation`` is set)."""
     prior_scale: jax.Array | None
     """``(k,)`` standard deviations of the reference Gaussian prior."""
     prior_loc: jax.Array | None = None
     """``(k,)`` means of the reference Gaussian prior."""
+    truncation: "ResolvedLinearPrior | None" = None
+    """The reference prior when it is a single truncated Gaussian, else ``None``."""
 
 
 class AbstractParameterization(eqx.Module):
@@ -196,6 +201,13 @@ class AbstractParameterization(eqx.Module):
         """
         return None
 
+    def _required_marginalized(self) -> tuple[tuple[str, ...], str]:
+        """Linear names the prior correction needs marginalized, and the error text.
+
+        ``((), "")`` by default. See :func:`_require_amplitudes_marginalized`.
+        """
+        return (), ""
+
     @property
     def applies_linear_prior_correction(self) -> bool:
         """Whether :meth:`linear_log_prior_correction` can return a correction.
@@ -205,3 +217,20 @@ class AbstractParameterization(eqx.Module):
         parameters (spec §Tied linear parameters). ``False`` by default.
         """
         return False
+
+
+def _require_amplitudes_marginalized(
+    parameterization: AbstractParameterization, marginalized_names: tuple[str, ...]
+) -> None:
+    """Raise unless ``parameterization``'s prior correction can apply.
+
+    A parameterization whose exact prior is a correction to the Gaussian
+    marginalization (``ThieleInnesRV``, ``ThieleInnesGaiaAstrometry``) needs the
+    corrected linear parameters marginalized; sampled ones would silently get the
+    reference prior instead (spec §ThieleInnesRV, §ThieleInnesGaiaAstrometry).
+    Called wherever the marginalized names are settled; a no-op for every other
+    parameterization.
+    """
+    names, msg = parameterization._required_marginalized()
+    if not set(names) <= set(marginalized_names):
+        raise ValueError(msg)

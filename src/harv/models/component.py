@@ -42,8 +42,8 @@ from harv.models.extensions.base import AbstractExtension, ParamInfo
 from harv.models.parameterizations.base import (
     AbstractParameterization,
     LinearPosterior,
+    _require_amplitudes_marginalized,
 )
-from harv.models.parameterizations.rv import _require_amplitudes_marginalized
 from harv.models.ties import TiedPrior
 from harv.stats import MarginalizedLinear
 from harv.stats.linear_op import to_linear_op
@@ -87,9 +87,11 @@ def _linear_posterior(
 ) -> LinearPosterior:
     """The :class:`LinearPosterior` of ``marg_dist``, whose conditional is ``cond``.
 
-    ``cov``, ``prior_scale`` and ``prior_loc`` are filled only for the plain-Gaussian
-    :class:`~harv.stats.MarginalizedLinear`; a truncated or mixture prior has no
-    single Gaussian posterior.
+    ``cov``, ``prior_scale`` and ``prior_loc`` are filled for a single Gaussian
+    reference prior: the plain :class:`~harv.stats.MarginalizedLinear`, or a
+    one-component truncated one, for which ``mean`` and ``cov`` are the untruncated
+    Gaussian's and ``truncation`` holds the box. A mixture prior has no single
+    Gaussian posterior.
     """
     if isinstance(marg_dist, MarginalizedLinear):
         return LinearPosterior(
@@ -98,6 +100,16 @@ def _linear_posterior(
             cond.covariance_matrix,
             jnp.sqrt(marg_dist.prior_distribution.variance),
             marg_dist.prior_distribution.mean,
+        )
+    prior = marg_dist.prior
+    if prior.n_components == 1:
+        return LinearPosterior(
+            names,
+            cond.mean_untruncated[0],
+            cond.cov[0],
+            prior.scale[0],
+            prior.loc[0],
+            prior,
         )
     return LinearPosterior(names, cond.mean, None, None)
 
@@ -652,8 +664,7 @@ class AbstractComponentModel(eqx.Module):
 
         # Optional prior correction from the parameterization, for linear
         # parameters whose physical prior is not the Gaussian reference used to
-        # marginalize: the Thiele-Innes Jacobian (zeroth order, at the conditional
-        # mean, following Hsieh et al.) or ThieleInnesRV's exact K prior.
+        # marginalize: ThieleInnesGaiaAstrometry's or ThieleInnesRV's exact prior.
         parameterization = self.parameterization
         if parameterization.applies_linear_prior_correction:
             cond = c.dist.conditional(c.obs)

@@ -49,7 +49,10 @@ from harv.models.parameterizations import (
     ThieleInnesGaiaAstrometry,
     ThieleInnesRV,
 )
-from harv.models.parameterizations.rv import _require_amplitudes_marginalized
+from harv.models.parameterizations.base import (
+    LinearPosterior,
+    _require_amplitudes_marginalized,
+)
 from harv.models.rv import RVModel
 from harv.models.ties import TiedPrior, rv_semiamp_per_semi_major_axis, tied
 from harv.stats import MarginalizedLinear
@@ -422,58 +425,72 @@ class JointModel(eqx.Module):
             for comp_name, comp in self.components.items()
         }
 
+    def _correcting_component(self) -> str | None:
+        """The one component whose parameterization applies a prior correction.
+
+        ``None`` when none does. Two raise: on the joint path their blocks are
+        correlated through the joint posterior, so their corrections do not add.
+        """
+        correcting = [
+            name
+            for name, comp in self.components.items()
+            if comp.parameterization.applies_linear_prior_correction
+        ]
+        if len(correcting) > 1:
+            msg = (
+                f"Components {correcting} each apply a linear prior correction (e.g. "
+                "ThieleInnesGaiaAstrometry's exact prior). On the joint "
+                "marginalization path (shared or tied linear parameters) their "
+                "posteriors are correlated, so the corrections do not add; at most "
+                "one component may apply one there."
+            )
+            raise NotImplementedError(msg)
+        return correcting[0] if correcting else None
+
+    def _correcting_posterior(
+        self,
+        comp_name: str,
+        marg_dist: MarginalizedLinear | GeneralizedMarginalizedLinear,
+        cond: Any,
+        global_cols: list[tuple[str, str | None]],
+    ) -> LinearPosterior:
+        """``comp_name``'s view of the joint posterior, for its correction hooks.
+
+        Spans every joint column, with the other components' columns renamed
+        ``"comp.name"`` so the hooks see only this component's (and the shared)
+        names.
+        """
+        names = tuple(
+            nm if owner in (comp_name, None) else f"{owner}.{nm}"
+            for nm, owner in global_cols
+        )
+        return _linear_posterior(marg_dist, cond, names)
+
     def _joint_log_prob(
         self,
         marg_dist: MarginalizedLinear | GeneralizedMarginalizedLinear,
         y_joint: jax.Array,
         global_cols: list[tuple[str, str | None]],
     ) -> jax.Array:
-        """Joint marginal log-likelihood plus each component's prior correction.
+        """Joint marginal log-likelihood plus the prior correction, if any.
 
         Mirrors the per-component path, which adds
         ``parameterization.linear_log_prior_correction`` given the conditional
-        posterior (e.g. the Thiele-Innes Jacobian).  Each component sees the block
-        of its own and the shared columns.  The conditional posterior is only
-        solved for when some component's parameterization applies a correction.
+        posterior (e.g. ``ThieleInnesGaiaAstrometry``'s exact prior); here it gets
+        the joint posterior (:meth:`_correcting_posterior`). The conditional is only
+        solved for when a component applies a correction.
         """
         ln_lik = marg_dist.log_prob(y_joint)
-        correcting = {
-            name: comp.parameterization
-            for name, comp in self.components.items()
-            if comp.parameterization.applies_linear_prior_correction
-        }
-        if not correcting:
+        comp_name = self._correcting_component()
+        if comp_name is None:
             return ln_lik
-        posterior = _linear_posterior(
-            marg_dist,
-            marg_dist.conditional(y_joint),
-            tuple(nm for nm, _ in global_cols),
+        posterior = self._correcting_posterior(
+            comp_name, marg_dist, marg_dist.conditional(y_joint), global_cols
         )
-        for comp_name, parameterization in correcting.items():
-            idx = [
-                j
-                for j, (_, owner) in enumerate(global_cols)
-                if owner in (comp_name, None)
-            ]
-            ix = jnp.array(idx)
-            correction = parameterization.linear_log_prior_correction(
-                posterior._replace(
-                    names=tuple(posterior.names[j] for j in idx),
-                    mean=posterior.mean[ix],
-                    cov=None if posterior.cov is None else posterior.cov[ix][:, ix],
-                    prior_scale=(
-                        None
-                        if posterior.prior_scale is None
-                        else posterior.prior_scale[ix]
-                    ),
-                    prior_loc=(
-                        None if posterior.prior_loc is None else posterior.prior_loc[ix]
-                    ),
-                )
-            )
-            if correction is not None:
-                ln_lik = ln_lik + correction
-        return ln_lik
+        correction = self.components[
+            comp_name
+        ].parameterization.linear_log_prior_correction(posterior)
+        return ln_lik if correction is None else ln_lik + correction
 
     def _qualified_linear(self, key: str, role: str) -> tuple[str, str]:
         """Split ``"comp.param"`` into a known (component, linear param) pair."""
@@ -513,8 +530,9 @@ class JointModel(eqx.Module):
             if target_param.applies_linear_prior_correction:
                 msg = (
                     f"Cannot tie {key!r}: {target[0]}'s parameterization applies a "
-                    "linear prior correction (e.g. the Thiele-Innes Jacobian), which "
-                    "assumes its linear parameters are independent."
+                    "linear prior correction (e.g. ThieleInnesGaiaAstrometry's exact "
+                    "prior), which needs independent reference priors on its linear "
+                    "parameters."
                 )
                 raise NotImplementedError(msg)
             ties[target] = (prior, self._qualified_linear(prior.source, "Tie source"))
@@ -822,6 +840,11 @@ class JointModel(eqx.Module):
                     target_comp: (*per_comp_marg[target_comp], target),
                 }
         any_shared_marg = any_shared_marg or bool(ties)
+        # An exact-prior parameterization needs its constants marginalized on
+        # either path; the per-component path also checks, the joint one relies on
+        # this (spec §ThieleInnesRV, §ThieleInnesGaiaAstrometry).
+        for name, comp in self.components.items():
+            _require_amplitudes_marginalized(comp.parameterization, per_comp_marg[name])
         return per_comp_marg, any_shared_marg
 
     def _build_joint_marginalized_linear(  # noqa: C901
@@ -1138,7 +1161,7 @@ class JointModel(eqx.Module):
         ]
         return jnp.sum(jnp.stack(ln_probs))
 
-    def sample_conditional_linear(
+    def sample_conditional_linear(  # noqa: C901
         self,
         nonlinear_values: dict[str, Any],
         data: AbstractDatasetContainer,
@@ -1213,6 +1236,18 @@ class JointModel(eqx.Module):
             )
             cond = marg_dist.conditional(y_joint)
             samples_flat = cond.mean if use_mean else cond.sample(key)
+            comp_name = self._correcting_component()
+            if comp_name is not None:
+                corrected = self.components[
+                    comp_name
+                ].parameterization.sample_linear_posterior(
+                    self._correcting_posterior(comp_name, marg_dist, cond, global_cols),
+                    jax.random.fold_in(key, 1),
+                    samples_flat,
+                    use_mean=use_mean,
+                )
+                if corrected is not None:
+                    samples_flat = corrected
 
             out: dict[str, Any] = {}
             for (nm, owner), val in zip(global_cols, samples_flat, strict=True):

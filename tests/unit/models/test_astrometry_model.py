@@ -431,52 +431,13 @@ class TestMarginalizedLikelihoodMatchesDenseOracle:
         marg = ("ra0", "dec0", "pmra", "pmdec", "semi_major_axis")
         self._check(hm.StandardGaiaAstrometry(), _nl_values(), self._prior(marg), marg)
 
-    @pytest.mark.parametrize("correct", [False, True])
-    def test_thiele_innes(self, correct):
-        param = (
-            ThieleInnesGaiaAstrometry(a_floor=0.01, apply_jacobian_correction=True)
-            if correct
-            else ThieleInnesGaiaAstrometry()
-        )
+    def test_thiele_innes(self):
+        # The Gaussians are the prior here; the exact prior's correction is tested
+        # against brute force in test_thiele_innes_exact.py.
+        param = ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
         marg = ("ra0", "dec0", "pmra", "pmdec", "ti_A", "ti_B", "ti_F", "ti_G")
         nl = {"period": Q(300.0, "day"), "eccentricity": 0.6, "phase_peri": 0.2}
         self._check(param, nl, self._prior(marg), marg)
-
-    def test_thiele_innes_correction_pinned(self):
-        """Values from before the correction hook was widened (LinearPosterior)."""
-        data = self._data()
-        param = ThieleInnesGaiaAstrometry(a_floor=0.01, apply_jacobian_correction=True)
-        model = AlongScanAstrometryModel(
-            parameterization=param, extensions=(hm.Jitter(obs_unit="mas"),)
-        )
-        nl = {
-            "period": Q(300.0, "day"),
-            "eccentricity": 0.6,
-            "phase_peri": 0.2,
-            "jitter": self.JITTER,
-        }
-        marg = ("ra0", "dec0", "pmra", "pmdec", "ti_A", "ti_B", "ti_F", "ti_G")
-        lp = model.log_prob(
-            nl,
-            data,
-            linear_priors=self._prior(marg),
-            marginalized_names=marg,
-            linear_values={"parallax": jnp.asarray(self.PARALLAX)},
-        )
-        assert float(lp) == pytest.approx(-4067.596246419805, rel=1e-13)
-
-        # Default prior: truncated parallax, so the generalized marginalization path
-        prior = param.default_prior(
-            period_min=Q(10.0, "day"),
-            period_max=Q(1000.0, "day"),
-            sigma_a0=Q(1.0, "AU"),
-            sigma_parallax=Q(5.0, "mas"),
-            sigma_pos=Q(10.0, "mas"),
-            sigma_vtan=Q(50.0, "km/s"),
-            scale_parallax=Q(3.0, "mas"),
-        )
-        lp = model.log_prob(nl, data, linear_priors=prior.linear_priors)
-        assert float(lp) == pytest.approx(-2560.1670352827023, rel=1e-13)
 
 
 class TestScaleParallaxMarginalizesParallaxExactly:
@@ -501,17 +462,29 @@ class TestScaleParallaxMarginalizesParallaxExactly:
         )
 
     @pytest.mark.parametrize(
-        ("param", "nl"),
+        ("param", "nl", "atol"),
         [
-            (hm.StandardGaiaAstrometry(), {**_nl_values(), "period": Q(1.0, "yr")}),
+            (
+                hm.StandardGaiaAstrometry(),
+                {**_nl_values(), "period": Q(1.0, "yr")},
+                1e-8,
+            ),
+            (
+                ThieleInnesGaiaAstrometry(apply_jacobian_correction=False),
+                {"period": Q(1.0, "yr"), "eccentricity": 0.3, "phase_peri": 0.2},
+                1e-8,
+            ),
+            # The exact prior's truncated-reference path against its plain one,
+            # each to its (U, V) quadrature's accuracy.
             (
                 ThieleInnesGaiaAstrometry(),
                 {"period": Q(1.0, "yr"), "eccentricity": 0.3, "phase_peri": 0.2},
+                1e-5,
             ),
         ],
-        ids=["standard", "thiele-innes"],
+        ids=["standard", "thiele-innes", "thiele-innes-exact"],
     )
-    def test_matches_quadrature_over_parallax(self, param, nl):
+    def test_matches_quadrature_over_parallax(self, param, nl, atol):
         data, _ = simulate_gaia_epoch_astrometry(
             seed=11,
             n_obs=40,
@@ -545,4 +518,4 @@ class TestScaleParallaxMarginalizesParallaxExactly:
         ln_f = jax.jit(jax.vmap(ln_integrand))(grid)
         numeric = jax.scipy.special.logsumexp(ln_f) + jnp.log(grid[1] - grid[0])
 
-        assert float(analytic) == pytest.approx(float(numeric), rel=1e-9, abs=1e-8)
+        assert float(analytic) == pytest.approx(float(numeric), rel=1e-9, abs=atol)
