@@ -104,7 +104,6 @@ def _synchronize_time_refs(
     -------
         Same datasets with a shared ``time_ref``.
     """
-    _check_shared_static(datasets, "reference")
     _check_shared_static(datasets, "perspective_epoch")
     if time_ref is None:
         if len(datasets) <= 1:

@@ -18,6 +18,7 @@ from harv.data import AlongScanAstrometryData
 from harv.kepler.orbits import mean_anomaly, true_anomaly_from_mean
 from harv.models.component import AbstractComponentModel
 from harv.models.extensions.base import AbstractExtension, ParamInfo
+from harv.models.extensions.perspective import PerspectiveAcceleration
 from harv.models.parameterizations.fourier import FourierGaiaAstrometry
 from harv.models.parameterizations.gaia import (
     StandardGaiaAstrometry,
@@ -59,6 +60,13 @@ class AlongScanAstrometryModel(AbstractComponentModel):
     extensions: tuple[AbstractExtension, ...] = ()
     _: KW_ONLY
     pm_time_unit: str = "yr"
+
+    def __check_init__(self) -> None:
+        # PerspectiveAcceleration rescales whole rows, so it must see every column.
+        kinds = [isinstance(e, PerspectiveAcceleration) for e in self.extensions]
+        if any(kinds[:-1]):
+            msg = "PerspectiveAcceleration must be the last extension."
+            raise ValueError(msg)
 
     def _param_infos(self) -> tuple[ParamInfo, ...]:
         base = self.parameterization.params()

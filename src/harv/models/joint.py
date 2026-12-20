@@ -1355,6 +1355,8 @@ class JointModel(eqx.Module):
                 else:
                     _shared_explicit_callable_lp[nm] = p
 
+        base_names = joint._base_nonlinear_names()
+
         def model_fn() -> None:
             # 1. Sample nonlinear params.
             values = _sample_nonlinear_params(nonlinear_priors)
@@ -1364,7 +1366,8 @@ class JointModel(eqx.Module):
             nonlinear_values = dict(values)
             for name, d in nonlinear_priors.items():
                 unit = _nonlinear_unit(d, name)
-                if unit is not None and name in shared:
+                # Extensions (e.g. a shared mu_r) take raw values.
+                if unit is not None and name in shared and name in base_names:
                     nonlinear_values[name] = Q(values[name], unit)
 
             # 2. Sample shared explicit-linear priors ONCE.  Direct priors first
@@ -1521,6 +1524,8 @@ class JointModel(eqx.Module):
             key=lambda slot: _is_callable_prior(_comp_lp[slot[1]][slot[2]]),
         )
 
+        base_names = joint._base_nonlinear_names()
+
         def model_fn() -> None:
             # Sample all nonlinear params
             values = _sample_nonlinear_params(nonlinear_priors)
@@ -1529,7 +1534,8 @@ class JointModel(eqx.Module):
             nonlinear_values: dict[str, Any] = dict(values)
             for name, d in nonlinear_priors.items():
                 unit = _nonlinear_unit(d, name)
-                if unit is not None and name in shared:
+                # Extensions (e.g. a shared mu_r) take raw values.
+                if unit is not None and name in shared and name in base_names:
                     nonlinear_values[name] = Q(values[name], unit)
 
             # Split per component
