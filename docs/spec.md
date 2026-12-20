@@ -917,6 +917,74 @@ only one leaves the other's `JointPrior` incomplete and `HarvPrior` raises
 `ValueError`. Independent scalar priors whose support extends past the disk (e.g.
 `Uniform(-1, 1)` on each) admit unbound orbits; see `docs/sharp-bits.md`.
 
+### `ThieleInnesRV`
+
+RV parameterization whose orbit amplitudes are linear, the RV analogue of
+`ThieleInnesGaiaAstrometry`. Expanding the RV shape,
+
+```
+v = K [cos(ω + f) + e cos ω] + v_sys
+  = (K cos ω)(cos f + e) − (K sin ω) sin f + v_sys
+```
+
+so with `rv_kcosw = K cos ω` and `rv_ksinw = K sin ω` the model is linear in three
+parameters and `arg_peri` leaves the sampled set:
+
+- Nonlinear: `period`, `eccentricity`, `phase_peri` (3, against 4 for `StandardRV`).
+- Linear: `rv_kcosw`, `rv_ksinw`, `v_sys`.
+- Design matrix shape: `(n_obs, 3)` with columns `[cos f + e, −sin f, 1]`, built from
+  the same `(sin_f, cos_f)` that `RVModel` gets from Kepler's equation.
+
+The two amplitudes are the RV counterparts of the Thiele-Innes constants `C` and `H`
+(scaled by `2π / (P √(1 − e²))`). Campbell values follow as
+`K = hypot(rv_kcosw, rv_ksinw) ≥ 0` and `ω = atan2(rv_ksinw, rv_kcosw)`
+(§Parameterization conversion).
+
+`default_prior(*, period_min, period_max, sigma_K0, sigma_v0, period_ref=Q(1, "yr"),
+**kwargs)` mirrors `StandardRV.default_prior`: `period`, `eccentricity`,
+`phase_peri` and `v_sys` as there, and `rv_kcosw`, `rv_ksinw` each get
+`PeriodDependentKPrior(sigma_K0, period_ref)`.
+
+**The prior is exactly `StandardRV`'s.** The physical prior is the same as there: `K`
+Gaussian with scale `σ_K(P, e)` (equivalently `|K|` half-normal) and `ω` uniform, so
+`p(K = 0) > 0` and the period only scales it. In the amplitude plane that prior is
+isotropic with density `∝ exp(−K²/2σ_K²) / K`, which diverges at the origin; no
+Gaussian prior on the amplitudes has that shape (two Gaussians give a Rayleigh law on
+`K`, which vanishes at `K = 0`). It is, however, a scale mixture of Gaussians:
+`(rv_kcosw, rv_ksinw) | λ ~ N(0, λ σ_K² I)` with `λ ~ Beta(1/2, 1/2)`. harv integrates
+`λ` out exactly as a correction to the Gaussian marginalization:
+
+- The `PeriodDependentKPrior` Gaussians, `N(0, σ_K²)` on each amplitude, are the
+  *reference* prior for the analytic marginalization, which gives `Z_gauss` and the
+  amplitudes' conditional posterior `N(m, S)` (the 2×2 block, all other linear
+  parameters marginalized).
+- The physical prior is the reference times `√(2/π) σ_K / K`, so
+
+  ```
+  ln Z = ln Z_gauss + ln(√(2/π) σ_K) + ln E_post[1/K]
+  E_post[1/K] = √(2/π) ∫₀^∞ det(I + u² S)^(−1/2) exp(−½ u² mᵀ (I + u² S)⁻¹ m) du
+  ```
+
+  using `1/K = √(2/π) ∫₀^∞ exp(−u² K²/2) du` and the closed-form Gaussian expectation
+  of each term. The 1-D integral is smooth and bounded; it is evaluated with a fixed
+  Gauss-Legendre rule after mapping `u` to a finite interval (a module constant, so
+  the path stays `jit`/`vmap`/`grad` safe, as for §Support-constrained and mixture
+  linear priors), with a test pinning its accuracy against adaptive quadrature over
+  weak, strong and degenerate (`S` near-singular) cases. When the data carry no
+  information (`m = 0`, `S = σ_K² I`) the correction is exactly zero.
+- **Posterior draws** of the amplitudes use the same representation: the conditional
+  posterior is the mixture over `u` of the Gaussians `N(m_u, S_u)` obtained by adding
+  precision `u² I` to `S⁻¹`, with weights proportional to the integrand. Draw a node
+  with those weights, then the amplitudes from its Gaussian, then the remaining linear
+  parameters from their Gaussian conditional given the amplitudes.
+- No floor (`a_floor`-like) is needed, and nothing is evaluated at a point estimate.
+  A test checks `ln Z` against brute-force integration over `(K, ω)` (a NumPy prototype agrees
+  to Monte Carlo precision).
+
+Joint RV + astrometry fits still need `StandardRV`/`StandardGaiaAstrometry`: tying
+these amplitudes to the astrometric Thiele-Innes constants involves the parallax, which
+is itself linear (§The RV / astrometry tie).
+
 ### `StandardGaiaAstrometry`
 
 Standard Gaia epoch-astrometry parameterization:
@@ -1232,6 +1300,10 @@ The first implementation supports **single-component** parameterizations only:
   `mean_longitude = (ω − 2π·phase_peri)` wrapped to `[0, 2π)`, and back with
   `phase_peri = ((ω − mean_longitude) / 2π) mod 1` and `arg_peri` wrapped to
   `[0, 2π)` (the range of `StandardRV`'s default prior)
+- RV: `ThieleInnesRV -> StandardRV`, via `rv_semiamp = hypot(rv_kcosw, rv_ksinw)` and
+  `arg_peri = atan2(rv_ksinw, rv_kcosw)` wrapped to `[0, 2π)` (`period`,
+  `eccentricity`, `phase_peri` and `v_sys` unchanged), and back with
+  `rv_kcosw = K cos ω`, `rv_ksinw = K sin ω`
 - Gaia astrometry: `StandardGaiaAstrometry <-> ThieleInnesGaiaAstrometry`
 
 Any extra parameters not declared by the source parameterization (for example,
@@ -1380,6 +1452,69 @@ ext = PerspectiveAcceleration()  # mu_r in 1/yr
 - To fit several sources at once (e.g. the two stars of a wide binary, which share
   `v_r` to within their orbital motion), give each component its own
   `PerspectiveAcceleration` and put `mu_r` in `JointModel.shared_params`.
+
+### `KeplerianCompanion`
+
+One more Keplerian companion in a model, as an extension. The model's own
+parameterization stays the first companion, with its bare parameter names, so all
+single-companion behaviour (priors, ties, `Samples` analysis, plots) is unchanged for
+it; each extra companion is one `KeplerianCompanion`.
+
+```python
+from harv.models.extensions import KeplerianCompanion
+ext = KeplerianCompanion(ThieleInnesGaiaAstrometry.from_data(data), name="b")
+```
+
+Fields: `parameterization` (the companion's own, wrapped) and `name` (static, a short
+identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
+
+- **Supported parameterizations:** those whose orbit amplitudes are all linear,
+  `ThieleInnesGaiaAstrometry` for along-scan data and `ThieleInnesRV` for RVs. Others
+  raise `TypeError` in `__check_init__`: a Campbell companion would add nonlinear
+  angles per companion, which the extension does not route.
+- **Parameters:** the wrapped parameterization's parameters with the suffix
+  `_<name>`, except its background linear parameters (`v_sys`; `ra0`, `dec0`, `pmra`,
+  `pmdec`, `parallax`), which the model already has. For `name="b"` around
+  Thiele-Innes astrometry: nonlinear `period_b`, `eccentricity_b`, `phase_peri_b`;
+  linear `ti_A_b`, `ti_B_b`, `ti_F_b`, `ti_G_b`. Nonlinear units are the wrapped
+  parameterization's (`period_b` a time); linear ones are its dimension names, which
+  the model maps to the data's units as for its own parameters (§`FrameOffset`).
+- **Design matrix:** `modify_design_matrix` strips the suffix from its own nonlinear
+  values, solves Kepler's equation with the same function the model uses (one shared
+  module-level helper; no copy of the orbit math), calls the wrapped
+  parameterization's `design_matrix`, drops the background columns and appends the
+  orbit columns. So a model with one `KeplerianCompanion` predicts exactly the sum of
+  the two companions' signals plus one background.
+- **Prior correction:** the correction hook is widened for `ThieleInnesRV` (above):
+  instead of the conditional-mean values alone it receives the marginalized names,
+  the conditional mean and covariance, and the resolved reference prior scales, and
+  returns the log correction (or `None`). `ThieleInnesGaiaAstrometry` keeps its
+  zeroth-order correction behind the same hook until its exact version lands
+  (§Absolute and relative astrometry, roadmap). `AbstractExtension` gets the same hook
+  (default `None`), and `AbstractComponentModel.log_prob` adds every extension's
+  correction to the parameterization's on the marginalized path; posterior draws go
+  through the matching sampling hook. `KeplerianCompanion` delegates both to the
+  wrapped parameterization with the suffix stripped, so a companion gets the same
+  treatment as a first companion.
+- **Priors:** `KeplerianCompanion.default_prior(**kwargs)` calls the wrapped
+  parameterization's `default_prior(**kwargs)` and returns
+  `(extension_priors, linear_priors)`: the nonlinear priors and the non-background
+  linear priors, keyed with the suffix. Pass them to `HarvPrior(extension_priors=...,
+  linear_priors=...)` or merge them into an existing prior. `PeriodDependentKPrior`
+  and `PeriodDependentSemiMajorAxisPrior` get a static `suffix` field (default `""`)
+  so that they read `period_b` and `eccentricity_b`; `parallax` stays bare, since it
+  belongs to the source.
+- **Order:** it must come before `PerspectiveAcceleration`, which must be last.
+- **In a `JointModel`:** the same companion seen by several components (Hipparcos and
+  Gaia) shares its nonlinear parameters through `shared_params` (e.g. `"period_b"`)
+  and its linear ones through `shared_linear_params` (e.g. `"ti_A_b"`).
+- **Sampling:** each Thiele-Innes or `ThieleInnesRV` companion adds three sampled
+  parameters. The rejection sampler works unchanged but only when the extra companions
+  have narrow priors (from imaging, say); the general path is NUTS, warm-started from
+  a rejection run.
+- **Not yet supported for extra companions:** `Samples` derived quantities
+  (`time_peri_b`, masses, Campbell conversion), ties, the periodogram, simulation
+  helpers, and the null model. These read the first companion only.
 
 ### `MultiSurveyJitter`
 
@@ -4891,7 +5026,17 @@ data or the IAD of the same source.
    today), and optionally its error recalibration.
 3. **Several companions.** A second companion's pull changes the proper motion across
    the 25-yr Hipparcos-Gaia gap, so sharing `pmra`, `pmdec` needs every such companion
-   modelled (e.g. β Pic b and c).
+   modelled (e.g. β Pic b and c). In progress as `KeplerianCompanion` (§Extensions),
+   with `ThieleInnesRV` for RV companions.
+   - **Exact Thiele-Innes prior.** The physical astrometric prior (uniform `ω`, `Ω`,
+     isotropic inclination, half-normal `a₀`) is a Gaussian scale mixture over two
+     variables, `U ~ Uniform(0, 1)` and `V ~ Beta(1/2, 1/2)`, with covariances
+     `σ_a² U² V I` and `σ_a² U² (1 − V) I` on `z± = (A ± G + i(B ∓ F)) / 2`. As for
+     `ThieleInnesRV`, a Gaussian reference prior plus the posterior expectation of the
+     prior ratio over the 4×4 block (closed form given `(U, V)`, since the mixture
+     covariances never exceed `σ_a²`) gives an exact correction as a smooth 2-D
+     integral, replacing the zeroth-order Hsieh et al. correction and its `a_floor`.
+     It must match brute-force integration before it replaces the current one.
 4. **Relative astrometry** (separation and position angle, or offsets, of an imaged
    companion from its host). The relative orbit is linear in its Thiele-Innes
    constants. For a companion too faint to move the photocenter, the host's reflex orbit is the relative
