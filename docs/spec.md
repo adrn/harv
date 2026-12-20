@@ -3,8 +3,9 @@
 **harv** is a JAX-native Python package for inferring Keplerian orbital parameters of
 binary star or star-exoplanet systems from Gaia epoch astrometry and/or radial velocity
 data.
-In the future, harv will also support absolute and relative astrometry from other
-instruments.
+It also fits Hipparcos intermediate astrometric data, alone or jointly with Gaia. Relative
+astrometry and 2-d absolute astrometry from other instruments are planned
+(§Absolute and relative astrometry).
 It is designed to be the computational backbone for binary-star and exoplanet population
 science with Gaia DR4.
 
@@ -4860,13 +4861,52 @@ and model types exist.
 
 ### Absolute and relative astrometry
 
-Future data and model types:
+**In place.** Along-scan epoch astrometry from Gaia DR4 and Hipparcos
+(§`read_hipparcos_iad`), on one reference point and `time_ref`, with `FrameOffset` for
+the Hipparcos frame and exact perspective acceleration, fixed
+(`with_perspective_correction`) or fitted (`PerspectiveAcceleration`)
+(§Joint Hipparcos + Gaia epoch fits).
 
-- **Absolute astrometry** (RA/Dec timeseries from ground-based or HST observations)
-- **Relative astrometry** (separation and position angle from direct imaging)
+**Not planned: catalog-level astrometry.** Gaia DR2 and DR3 catalog solutions (and the
+Hipparcos-Gaia Catalog of Accelerations, HGCA, built from Hipparcos and Gaia EDR3) are
+fits to subsets of the observations that DR4 publishes epoch by epoch: DR2 used the first
+22 months and EDR3/DR3 the first 34 of DR4's 66. So no catalog value may be combined
+with DR4 epoch astrometry, or the HGCA with the Hipparcos IAD, for the same source: the
+same measurements would count twice and the posterior would be too narrow. Hipparcos
+IAD plus DR4 epoch data carries all of that information and more (the curvature within
+each mission). Catalog data would only serve reproducing pre-DR4 fits or sources
+without usable DR4 epoch data. If that is ever needed, a catalog solution is a linear
+projection of the epoch model, `c = A y` with `A = (Dᵀ W D)⁻¹ Dᵀ W` for the mission's
+5-parameter design `D` at its scans, so its design matrix is `A X_epoch` and it stays
+linear in the linear parameters; the containers must then refuse it alongside DR4 epoch
+data or the IAD of the same source.
 
-These will require new parameterization and component model implementations following
-the same abstract-final pattern as `RVModel` and `AlongScanAstrometryModel`.
+**Roadmap**, in order:
+
+1. **RVs with long-baseline astrometry.** Ground-based RVs over decades pin the
+   eccentricity and mass that astrometry alone leaves loose (HD 4747 B in the Hipparcos and Gaia tutorial).
+   Needs the RV tie with Thiele-Innes astrometry, or the Campbell parameterization.
+2. **Hipparcos IAD robustness.** Repair the corrupted records of the 2014 IAD
+   (G. M. Brandt et al. 2021, Appendix A; the reader only warns on an `NOB` mismatch
+   today), and optionally its error recalibration.
+3. **Several companions.** A second companion's pull changes the proper motion across
+   the 25-yr Hipparcos-Gaia gap, so sharing `pmra`, `pmdec` needs every such companion
+   modelled (e.g. β Pic b and c).
+4. **Relative astrometry** (separation and position angle, or offsets, of an imaged
+   companion from its host). The relative orbit is linear in its Thiele-Innes
+   constants. For a companion too faint to move the photocenter, the host's reflex orbit is the relative
+   one times `−M_B / (M_A + M_B)`, so sampling that mass fraction keeps one set of
+   Thiele-Innes constants linear and shared between the two data types.
+5. **2-d absolute astrometry** (RA/Dec time series from ground-based or HST imaging):
+   two rows per epoch on the same linear model, with a `FrameOffset`-like nuisance per
+   instrument.
+6. **2-d periodogram** for 4 and 5 (§Periodogram for 2-d astrometry).
+7. **Observer line-of-sight term** in the perspective correction (about `|ξ| ϖ`; needs
+   the observer's ephemeris, which along-scan data do not carry).
+8. **Gaia RUWE / UEVA** as an extra, non-linear likelihood term, only if a case study
+   needs it.
+9. **Luminous companions** with different photocenters in Hp and G (§Future: luminous
+   companions).
 
 ### Source motion models (`harv.simulate.source`)
 
