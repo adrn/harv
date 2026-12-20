@@ -13,8 +13,20 @@ import harv.models as hm
 from harv.data import AlongScanAstrometryData
 from harv.kepler.orbits import thiele_innes_unit
 from harv.models.astrometry import AlongScanAstrometryModel
+from harv.models.parameterizations.base import LinearPosterior
 from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
 from harv.simulate.astrometry import simulate_gaia_epoch_astrometry
+
+
+def _post(linear_map):
+    """A mean-only LinearPosterior, all the Thiele-Innes Jacobian reads."""
+    names = tuple(linear_map)
+    mean = (
+        jnp.stack([jnp.asarray(linear_map[n]) for n in names])
+        if names
+        else jnp.zeros(0)
+    )
+    return LinearPosterior(names, mean, None, None)
 
 
 def _make_astro_data(n_obs=50):
@@ -409,7 +421,7 @@ class TestMarginalizedLikelihoodMatchesDenseOracle:
 
         lp_dense, mean_dense = self._dense(model, nl, data, prior, marg)
         correction = param.linear_log_prior_correction(
-            dict(zip(marg, mean_dense, strict=True))
+            _post(dict(zip(marg, mean_dense, strict=True)))
         )
         expected = lp_dense if correction is None else lp_dense + correction
         assert jnp.allclose(mean, mean_dense, rtol=1e-9, atol=1e-9)
@@ -429,6 +441,42 @@ class TestMarginalizedLikelihoodMatchesDenseOracle:
         marg = ("ra0", "dec0", "pmra", "pmdec", "ti_A", "ti_B", "ti_F", "ti_G")
         nl = {"period": Q(300.0, "day"), "eccentricity": 0.6, "phase_peri": 0.2}
         self._check(param, nl, self._prior(marg), marg)
+
+    def test_thiele_innes_correction_pinned(self):
+        """Values from before the correction hook was widened (LinearPosterior)."""
+        data = self._data()
+        param = ThieleInnesGaiaAstrometry(a_floor=0.01, apply_jacobian_correction=True)
+        model = AlongScanAstrometryModel(
+            parameterization=param, extensions=(hm.Jitter(obs_unit="mas"),)
+        )
+        nl = {
+            "period": Q(300.0, "day"),
+            "eccentricity": 0.6,
+            "phase_peri": 0.2,
+            "jitter": self.JITTER,
+        }
+        marg = ("ra0", "dec0", "pmra", "pmdec", "ti_A", "ti_B", "ti_F", "ti_G")
+        lp = model.log_prob(
+            nl,
+            data,
+            linear_priors=self._prior(marg),
+            marginalized_names=marg,
+            linear_values={"parallax": jnp.asarray(self.PARALLAX)},
+        )
+        assert float(lp) == pytest.approx(-4067.596246419805, rel=1e-13)
+
+        # Default prior: truncated parallax, so the generalized marginalization path
+        prior = param.default_prior(
+            period_min=Q(10.0, "day"),
+            period_max=Q(1000.0, "day"),
+            sigma_a0=Q(1.0, "AU"),
+            sigma_parallax=Q(5.0, "mas"),
+            sigma_pos=Q(10.0, "mas"),
+            sigma_vtan=Q(50.0, "km/s"),
+            scale_parallax=Q(3.0, "mas"),
+        )
+        lp = model.log_prob(nl, data, linear_priors=prior.linear_priors)
+        assert float(lp) == pytest.approx(-2560.1670352827023, rel=1e-13)
 
 
 class TestScaleParallaxMarginalizesParallaxExactly:

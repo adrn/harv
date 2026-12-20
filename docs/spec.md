@@ -231,7 +231,7 @@ src/harv/
 ├── models/                  # Component models (likelihood + parameterization)
 │   ├── parameterizations/   # Parameter declarations and design matrices
 │   │   ├── base.py          # AbstractParameterization base class
-│   │   ├── rv.py            # StandardRV, SqrtEccRV
+│   │   ├── rv.py            # StandardRV, SqrtEccRV, ThieleInnesRV
 │   │   ├── gaia.py          # StandardGaiaAstrometry, ThieleInnesGaiaAstrometry
 │   │   └── fourier.py       # FourierRV, FourierGaiaAstrometry (Kepler-free)
 │   ├── priors/              # HarvPrior and the prior-building machinery
@@ -841,6 +841,22 @@ Derived convenience methods:
 - `nonlinear_params()` -- filter to nonlinear entries.
 - `linear_params()` -- filter to linear entries.
 
+Prior-correction hooks, for linear parameters whose physical prior is not the Gaussian
+reference used to marginalize them (`ThieleInnesGaiaAstrometry`, `ThieleInnesRV`):
+
+- `applies_linear_prior_correction` (static property, default `False`) -- whether the
+  hooks below are called at all.
+- `linear_log_prior_correction(posterior) -> Array | None` -- log correction added to
+  the marginal likelihood. `posterior` is a `LinearPosterior(names, mean, cov,
+  prior_scale, prior_loc)` (`harv.models.parameterizations.base`): the marginalized
+  names, the conditional mean, and, only when the reference prior is a single
+  untruncated Gaussian, the conditional covariance and the reference prior's standard
+  deviations and means (`None` otherwise). Default `None`.
+- `sample_linear_posterior(posterior, key, conditional_draw, *, use_mean=False) ->
+  Array | None` -- a draw (or the mean) of the marginalized linear parameters under
+  the corrected prior, given a draw (or the mean) `conditional_draw` of the reference
+  conditional. Default `None`, which keeps `conditional_draw`.
+
 ### `StandardRV`
 
 Standard RV parameterization: `(period, eccentricity, phase_peri, arg_peri, rv_semiamp, v_sys)`.
@@ -977,13 +993,33 @@ Gaussian prior on the amplitudes has that shape (two Gaussians give a Rayleigh l
   precision `u² I` to `S⁻¹`, with weights proportional to the integrand. Draw a node
   with those weights, then the amplitudes from its Gaussian, then the remaining linear
   parameters from their Gaussian conditional given the amplitudes.
+- **It never runs with the Rayleigh prior.** The correction exists only on the
+  marginalized path, so wherever it cannot apply harv raises rather than silently
+  using the Gaussian amplitudes as the prior:
+  - `ValueError` (naming the remedy: marginalize both amplitudes, or use
+    `StandardRV`) whenever `rv_kcosw` and `rv_ksinw` are not both marginalized: a
+    `marginalized_names` that omits either, a non-Gaussian prior on either (auto mode
+    then samples it), `numpyro_model(..., marginalized=False)` (also for a
+    `JointModel` holding a `ThieleInnesRV` component), the `RejectionSampler` or
+    `NumpyroSampler` with such `marginalized_names`, and an `extra_model` that sets
+    either amplitude or leaves them unmarginalized. Inside the correction hooks, a
+    posterior holding neither amplitude (both fixed by `Delta` priors) gets no
+    correction; one holding only one raises.
+  - A runtime error (`eqx.error_if`) unless the two amplitudes' reference priors are
+    zero-mean with equal scales, the isotropic case the correction covers.
+    `default_prior` raises `TypeError` when only one of `rv_kcosw`, `rv_ksinw` is
+    overridden.
+  - `NotImplementedError` when another marginalized parameter's prior is truncated or
+    a mixture (no single Gaussian conditional).
 - No floor (`a_floor`-like) is needed, and nothing is evaluated at a point estimate.
   A test checks `ln Z` against brute-force integration over `(K, ω)` (a NumPy prototype agrees
   to Monte Carlo precision).
 
 Joint RV + astrometry fits still need `StandardRV`/`StandardGaiaAstrometry`: tying
 these amplitudes to the astrometric Thiele-Innes constants involves the parallax, which
-is itself linear (§The RV / astrometry tie).
+is itself linear (§The RV / astrometry tie). A `JointModel` whose marginalization takes
+the joint path (shared or tied linear parameters) raises `NotImplementedError` for a
+`ThieleInnesRV` component; its per-component path works.
 
 ### `StandardGaiaAstrometry`
 

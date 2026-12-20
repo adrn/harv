@@ -39,7 +39,11 @@ from harv.models._helpers import (
     pinned_linear_names,
 )
 from harv.models.extensions.base import AbstractExtension, ParamInfo
-from harv.models.parameterizations.base import AbstractParameterization
+from harv.models.parameterizations.base import (
+    AbstractParameterization,
+    LinearPosterior,
+)
+from harv.models.parameterizations.rv import _require_amplitudes_marginalized
 from harv.models.ties import TiedPrior
 from harv.stats import MarginalizedLinear
 from harv.stats.linear_op import to_linear_op
@@ -74,6 +78,28 @@ class _MargBuildingBlocks(NamedTuple):
     marg_names: tuple[str, ...]  # length k_marg
     prior: ResolvedLinearPrior  # loc/scale/weights/bounds over the marg columns
     explicit_linear: dict[str, Any]  # explicit linear param values (unit-stripped)
+
+
+def _linear_posterior(
+    marg_dist: MarginalizedLinear | GeneralizedMarginalizedLinear,
+    cond: Any,
+    names: tuple[str, ...],
+) -> LinearPosterior:
+    """The :class:`LinearPosterior` of ``marg_dist``, whose conditional is ``cond``.
+
+    ``cov``, ``prior_scale`` and ``prior_loc`` are filled only for the plain-Gaussian
+    :class:`~harv.stats.MarginalizedLinear`; a truncated or mixture prior has no
+    single Gaussian posterior.
+    """
+    if isinstance(marg_dist, MarginalizedLinear):
+        return LinearPosterior(
+            names,
+            cond.mean,
+            cond.covariance_matrix,
+            jnp.sqrt(marg_dist.prior_distribution.variance),
+            marg_dist.prior_distribution.mean,
+        )
+    return LinearPosterior(names, cond.mean, None, None)
 
 
 def _reject_tied_priors(linear_priors: dict[str, Any] | None) -> None:
@@ -583,12 +609,14 @@ class AbstractComponentModel(eqx.Module):
             nonlinear_values = {
                 k: v for k, v in nonlinear_values.items() if k not in all_linear
             }
+            _require_amplitudes_marginalized(self.parameterization, marginalized_names)
             return self._log_prob_marginalized(
                 nonlinear_values, marginalized_names, linear_values, data, linear_priors
             )
 
         # Manual marginalization mode
         if marginalized_names is not None and linear_priors is not None:
+            _require_amplitudes_marginalized(self.parameterization, marginalized_names)
             if linear_values is None:
                 nonlinear_values, linear_values = self._extract_explicit_linear_values(
                     nonlinear_values,
@@ -622,17 +650,16 @@ class AbstractComponentModel(eqx.Module):
         )
         base_lp: jax.Array = c.dist.log_prob(c.obs)
 
-        # Apply optional Jacobian correction from the parameterization.
-        # This is non-trivial for e.g. ThieleInnesGaiaAstrometry, where the
-        # TI linear params (A,B,F,G) are not the natural physical params
-        # (a0, ω, Ω, cos i) and a Jacobian correction is needed to recover
-        # the correct posterior.  The conditional mean is a zeroth-order
-        # approximation following Hsieh et al.
-        parameterization = getattr(self, "parameterization", None)
-        if parameterization is not None:
-            cond_mean = c.dist.conditional(c.obs).mean  # (n_marg_params,)
-            linear_map = dict(zip(c.marg_names, cond_mean, strict=True))
-            correction = parameterization.linear_log_prior_correction(linear_map)
+        # Optional prior correction from the parameterization, for linear
+        # parameters whose physical prior is not the Gaussian reference used to
+        # marginalize: the Thiele-Innes Jacobian (zeroth order, at the conditional
+        # mean, following Hsieh et al.) or ThieleInnesRV's exact K prior.
+        parameterization = self.parameterization
+        if parameterization.applies_linear_prior_correction:
+            cond = c.dist.conditional(c.obs)
+            correction = parameterization.linear_log_prior_correction(
+                _linear_posterior(c.dist, cond, c.marg_names)
+            )
             if correction is not None:
                 return base_lp + correction
         return base_lp
@@ -819,6 +846,8 @@ class AbstractComponentModel(eqx.Module):
                 marginalized_names,
             )
 
+        if marginalized_names is not None:
+            _require_amplitudes_marginalized(self.parameterization, marginalized_names)
         if marginalized_names is not None and len(marginalized_names) == 0:
             return explicit_linear or {}
 
@@ -828,6 +857,15 @@ class AbstractComponentModel(eqx.Module):
         )
         cond = c.dist.conditional(c.obs)
         sample = cond.mean if use_mean else cond.sample(key)
+        if self.parameterization.applies_linear_prior_correction:
+            corrected = self.parameterization.sample_linear_posterior(
+                _linear_posterior(c.dist, cond, c.marg_names),
+                jax.random.fold_in(key, 1),
+                sample,
+                use_mean=use_mean,
+            )
+            if corrected is not None:
+                sample = corrected
 
         result: dict[str, jax.Array] = {}
         for i, name in enumerate(c.marg_names):
@@ -877,6 +915,8 @@ class AbstractComponentModel(eqx.Module):
         if not marginalized and marginalized_names is not None:
             msg = "marginalized_names cannot be set when marginalized=False"
             raise ValueError(msg)
+        if not marginalized:  # marginalized: log_prob checks the names
+            _require_amplitudes_marginalized(self.parameterization, ())
         if marginalized:
             return _without_validation(
                 _build_marginalized_component_model(

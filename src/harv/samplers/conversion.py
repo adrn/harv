@@ -3,7 +3,7 @@
 This first implementation supports single-component RV and Gaia astrometry
 parameterizations only:
 
-- RV: ``StandardRV <-> SqrtEccRV``
+- RV: ``StandardRV <-> SqrtEccRV``, and ``ThieleInnesRV <-> StandardRV``
 - Gaia astrometry: ``StandardGaiaAstrometry <-> ThieleInnesGaiaAstrometry``
 
 Parameters not declared by the source parameterization (for example, extension
@@ -29,7 +29,7 @@ from harv.models.parameterizations.gaia import (
     StandardGaiaAstrometry,
     ThieleInnesGaiaAstrometry,
 )
-from harv.models.parameterizations.rv import SqrtEccRV, StandardRV
+from harv.models.parameterizations.rv import SqrtEccRV, StandardRV, ThieleInnesRV
 
 _RV = (StandardRV, SqrtEccRV)
 _GAIA = (StandardGaiaAstrometry, ThieleInnesGaiaAstrometry)
@@ -97,6 +97,8 @@ def convert_parameterization(
         base_nl, base_lin = dict(nonlinear), dict(linear)
     elif isinstance(source, _RV) and isinstance(target, _RV):
         base_nl, base_lin = _convert_rv(nonlinear, linear, source, target)
+    elif {type(source), type(target)} == {ThieleInnesRV, StandardRV}:
+        base_nl, base_lin = _convert_thiele_innes_rv(nonlinear, linear, target)
     elif isinstance(source, _GAIA) and isinstance(target, _GAIA):
         base_nl, base_lin = _convert_gaia(nonlinear, linear, source, target)
     else:
@@ -157,6 +159,33 @@ def _convert_rv(
 
     new_linear = {"rv_semiamp": linear["rv_semiamp"], "v_sys": linear["v_sys"]}
     return new_nonlinear, new_linear
+
+
+def _convert_thiele_innes_rv(
+    nonlinear: dict[str, Q],
+    linear: dict[str, Q],
+    target: AbstractParameterization,
+) -> tuple[dict[str, Q], dict[str, Q]]:
+    """Convert between ``ThieleInnesRV`` and ``StandardRV`` via ``(K, omega)``.
+
+    ``period``, ``eccentricity``, ``phase_peri`` and ``v_sys`` are shared.
+    ``K = hypot(rv_kcosw, rv_ksinw) >= 0`` and ``omega`` is wrapped into
+    ``[0, 2*pi)``; back, ``rv_kcosw = K cos(omega)``, ``rv_ksinw = K sin(omega)``.
+    """
+    shared_nl = {k: nonlinear[k] for k in ("period", "eccentricity", "phase_peri")}
+    if isinstance(target, StandardRV):
+        kcosw, ksinw = linear["rv_kcosw"], linear["rv_ksinw"]
+        arg_peri = jnp.mod(jnp.atan2(ksinw, kcosw), Q(2 * jnp.pi, "rad"))
+        new_nonlinear = {**shared_nl, "arg_peri": cast("Q", arg_peri)}
+        new_linear = {"rv_semiamp": cast("Q", jnp.hypot(kcosw, ksinw))}
+    else:
+        rv_semiamp, arg_peri = linear["rv_semiamp"], nonlinear["arg_peri"]
+        new_nonlinear = shared_nl
+        new_linear = {
+            "rv_kcosw": cast("Q", rv_semiamp * jnp.cos(arg_peri)),
+            "rv_ksinw": cast("Q", rv_semiamp * jnp.sin(arg_peri)),
+        }
+    return new_nonlinear, {**new_linear, "v_sys": linear["v_sys"]}
 
 
 def _convert_gaia(

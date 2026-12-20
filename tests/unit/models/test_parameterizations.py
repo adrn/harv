@@ -8,11 +8,23 @@ from unxt import Q
 from harv.data import AlongScanAstrometryData
 from harv.kepler.orbits import thiele_innes_unit
 from harv.models.extensions.base import ParamInfo
+from harv.models.parameterizations.base import LinearPosterior
 from harv.models.parameterizations.gaia import (
     StandardGaiaAstrometry,
     ThieleInnesGaiaAstrometry,
 )
 from harv.models.parameterizations.rv import StandardRV
+
+
+def _post(linear_map):
+    """A mean-only LinearPosterior, all the Thiele-Innes Jacobian reads."""
+    names = tuple(linear_map)
+    mean = (
+        jnp.stack([jnp.asarray(linear_map[n]) for n in names])
+        if names
+        else jnp.zeros(0)
+    )
+    return LinearPosterior(names, mean, None, None)
 
 
 class TestStandardRV:
@@ -295,7 +307,7 @@ class TestThieleInnesGaiaAstrometry:
             "ti_F": jnp.array(F),
             "ti_G": jnp.array(G),
         }
-        corr = p.linear_log_prior_correction(linear_map)
+        corr = p.linear_log_prior_correction(_post(linear_map))
         expected = -3.0 * jnp.log(a0) - jnp.log(sin2i)
         assert jnp.allclose(corr, expected, atol=1e-5), f"{corr} != {expected}"
 
@@ -317,7 +329,7 @@ class TestThieleInnesGaiaAstrometry:
             "ti_F": jnp.array(0.0),
             "ti_G": jnp.array(0.0),
         }
-        corr_zero = p.linear_log_prior_correction(linear_map_zero)
+        corr_zero = p.linear_log_prior_correction(_post(linear_map_zero))
         assert jnp.isfinite(corr_zero)
 
         # Case 2: face-on orbit A=a0, B=0, F=0, G=a0 → sin²i = 0
@@ -328,7 +340,7 @@ class TestThieleInnesGaiaAstrometry:
             "ti_F": jnp.array(0.0),
             "ti_G": jnp.array(a0_val),
         }
-        corr_faceon = p.linear_log_prior_correction(linear_map_faceon)
+        corr_faceon = p.linear_log_prior_correction(_post(linear_map_faceon))
         assert jnp.isfinite(corr_faceon)
         expected_faceon = -3.0 * jnp.log(a0_val + 0.05) - jnp.log(0.0 + 0.01)
         assert jnp.allclose(corr_faceon, expected_faceon, atol=1e-4)
@@ -354,8 +366,8 @@ class TestThieleInnesGaiaAstrometry:
             "ti_G": jnp.array(0.0),
         }
         # Both should be finite; p4 should give a more negative value (larger |m|)
-        c3 = p3.linear_log_prior_correction(linear_map)
-        c4 = p4.linear_log_prior_correction(linear_map)
+        c3 = p3.linear_log_prior_correction(_post(linear_map))
+        c4 = p4.linear_log_prior_correction(_post(linear_map))
         assert jnp.isfinite(c3)
         assert jnp.isfinite(c4)
         assert c4 < c3  # larger m → more negative correction
@@ -377,7 +389,7 @@ class TestThieleInnesGaiaAstrometry:
     def test_linear_log_prior_correction_default_none(self):
         """StandardGaiaAstrometry returns None from the base hook."""
         p = StandardGaiaAstrometry()
-        result = p.linear_log_prior_correction({})
+        result = p.linear_log_prior_correction(_post({}))
         assert result is None
 
     @pytest.mark.parametrize("log_uniform", [False, True])
@@ -398,7 +410,7 @@ class TestThieleInnesGaiaAstrometry:
         @jax.jit
         def fn(A, B, F, G):
             lm = {"ti_A": A, "ti_B": B, "ti_F": F, "ti_G": G}
-            return p.linear_log_prior_correction(lm)
+            return p.linear_log_prior_correction(_post(lm))
 
         result = fn(
             linear_map["ti_A"],
@@ -414,7 +426,7 @@ class TestThieleInnesGaiaAstrometry:
         assert p.apply_jacobian_correction is False
         assert p.a_floor is None
         # linear_map is ignored entirely when the correction is disabled.
-        assert p.linear_log_prior_correction({}) is None
+        assert p.linear_log_prior_correction(_post({})) is None
 
     def test_correction_enabled_by_default(self):
         """apply_jacobian_correction defaults to True (current behavior)."""
@@ -426,7 +438,7 @@ class TestThieleInnesGaiaAstrometry:
             "ti_F": jnp.array(-0.4),
             "ti_G": jnp.array(1.0),
         }
-        assert p.linear_log_prior_correction(linear_map) is not None
+        assert p.linear_log_prior_correction(_post(linear_map)) is not None
 
     def test_requires_a_floor_when_correction_enabled(self):
         """a_floor is mandatory when the correction is on (the default)."""
@@ -462,8 +474,8 @@ class TestThieleInnesGaiaAstrometry:
             a_floor=0.05, sin2i_floor=0.01, apply_jacobian_correction=True
         )
         assert jnp.allclose(
-            p_default.linear_log_prior_correction(linear_map),
-            p_explicit.linear_log_prior_correction(linear_map),
+            p_default.linear_log_prior_correction(_post(linear_map)),
+            p_explicit.linear_log_prior_correction(_post(linear_map)),
         )
 
     def test_from_data_disabled_skips_a_floor(self):
@@ -478,4 +490,4 @@ class TestThieleInnesGaiaAstrometry:
         p = ThieleInnesGaiaAstrometry.from_data(data, apply_jacobian_correction=False)
         assert p.apply_jacobian_correction is False
         assert p.a_floor is None
-        assert p.linear_log_prior_correction({}) is None
+        assert p.linear_log_prior_correction(_post({})) is None

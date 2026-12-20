@@ -39,6 +39,7 @@ from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.component import (
     AbstractComponentModel,
     _MargBuildingBlocks,
+    _linear_posterior,
     _sample_nonlinear_params,
 )
 from harv.models.extensions.base import ParamInfo
@@ -46,7 +47,9 @@ from harv.models.parameterizations import (
     StandardGaiaAstrometry,
     StandardRV,
     ThieleInnesGaiaAstrometry,
+    ThieleInnesRV,
 )
+from harv.models.parameterizations.rv import _require_amplitudes_marginalized
 from harv.models.rv import RVModel
 from harv.models.ties import TiedPrior, rv_semiamp_per_semi_major_axis, tied
 from harv.stats import MarginalizedLinear
@@ -428,9 +431,10 @@ class JointModel(eqx.Module):
         """Joint marginal log-likelihood plus each component's prior correction.
 
         Mirrors the per-component path, which adds
-        ``parameterization.linear_log_prior_correction`` at the conditional-mean
-        linear values (e.g. the Thiele-Innes Jacobian).  The conditional mean is
-        only solved for when some component's parameterization overrides it.
+        ``parameterization.linear_log_prior_correction`` given the conditional
+        posterior (e.g. the Thiele-Innes Jacobian).  Each component sees the block
+        of its own and the shared columns.  The conditional posterior is only
+        solved for when some component's parameterization applies a correction.
         """
         ln_lik = marg_dist.log_prob(y_joint)
         correcting = {
@@ -440,14 +444,33 @@ class JointModel(eqx.Module):
         }
         if not correcting:
             return ln_lik
-        cond_mean = marg_dist.conditional(y_joint).mean
+        posterior = _linear_posterior(
+            marg_dist,
+            marg_dist.conditional(y_joint),
+            tuple(nm for nm, _ in global_cols),
+        )
         for comp_name, parameterization in correcting.items():
-            linear_map = {
-                nm: cond_mean[j]
-                for j, (nm, owner) in enumerate(global_cols)
+            idx = [
+                j
+                for j, (_, owner) in enumerate(global_cols)
                 if owner in (comp_name, None)
-            }
-            correction = parameterization.linear_log_prior_correction(linear_map)
+            ]
+            ix = jnp.array(idx)
+            correction = parameterization.linear_log_prior_correction(
+                posterior._replace(
+                    names=tuple(posterior.names[j] for j in idx),
+                    mean=posterior.mean[ix],
+                    cov=None if posterior.cov is None else posterior.cov[ix][:, ix],
+                    prior_scale=(
+                        None
+                        if posterior.prior_scale is None
+                        else posterior.prior_scale[ix]
+                    ),
+                    prior_loc=(
+                        None if posterior.prior_loc is None else posterior.prior_loc[ix]
+                    ),
+                )
+            )
             if correction is not None:
                 ln_lik = ln_lik + correction
         return ln_lik
@@ -847,6 +870,16 @@ class JointModel(eqx.Module):
             ``explicit_by_comp`` is the explicit (non-marginalized) linear values
             per component, extracted from each component's building blocks.
         """
+        # ponytail: the joint conditional draw does not apply ThieleInnesRV's
+        # prior (a sampling hook per component would); its per-component path does.
+        for comp_name, comp in self.components.items():
+            if isinstance(comp.parameterization, ThieleInnesRV):
+                msg = (
+                    f"Component {comp_name!r} uses ThieleInnesRV, which the joint "
+                    "marginalization path (shared or tied linear parameters) does not "
+                    "support yet; use StandardRV there."
+                )
+                raise NotImplementedError(msg)
         shared_set = set(self.shared_linear_params)
         per_comp_lp: dict[str, dict[str, Any] | None] = (
             self._per_component_linear_prior(linear_priors)
@@ -1278,6 +1311,8 @@ class JointModel(eqx.Module):
                     marginalized_names=marginalized_names,
                 )
             )
+        for comp in self.components.values():
+            _require_amplitudes_marginalized(comp.parameterization, ())
         return _without_validation(
             self._build_full_numpyro(nonlinear_priors, data, linear_priors)
         )

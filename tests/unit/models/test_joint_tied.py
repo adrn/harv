@@ -32,6 +32,7 @@ from harv.models import (
 )
 from harv.models._helpers import LinearRole, classify_linear_prior, pinned_linear_names
 from harv.models.parameterizations import ThieleInnesGaiaAstrometry
+from harv.models.parameterizations.base import LinearPosterior
 from harv.models.priors import (
     ParallaxDependentProperMotionPrior,
     PeriodDependentSemiMajorAxisPrior,
@@ -57,6 +58,17 @@ MARGINALIZED = (
     "rv.rv_semiamp",
 )
 FREE_K = QD(ndist.Normal(0.0, 30.0), "km/s")
+
+
+def _post(linear_map):
+    """A mean-only LinearPosterior, all the Thiele-Innes Jacobian reads."""
+    names = tuple(linear_map)
+    mean = (
+        jnp.stack([jnp.asarray(linear_map[n]) for n in names])
+        if names
+        else jnp.zeros(0)
+    )
+    return LinearPosterior(names, mean, None, None)
 
 
 def _data() -> SourceData:
@@ -477,7 +489,7 @@ def test_joint_path_applies_parameterization_prior_correction():
     )
     mean = marg_dist.conditional(y).mean
     astro_map = {nm: mean[j] for j, (nm, owner) in enumerate(cols) if owner == "astro"}
-    expected = marg_dist.log_prob(y) + ti.linear_log_prior_correction(astro_map)
+    expected = marg_dist.log_prob(y) + ti.linear_log_prior_correction(_post(astro_map))
     assert jnp.allclose(got, expected, rtol=1e-12)
     assert abs(float(got - marg_dist.log_prob(y))) > 1e-6  # the correction is there
 

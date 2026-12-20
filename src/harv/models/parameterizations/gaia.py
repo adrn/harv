@@ -30,7 +30,10 @@ from harv.kepler.orbits import (
 )
 from harv.models._helpers import LinearPriorDist, NonlinearPriorDist, PriorDist
 from harv.models.extensions.base import ParamInfo
-from harv.models.parameterizations.base import AbstractParameterization
+from harv.models.parameterizations.base import (
+    AbstractParameterization,
+    LinearPosterior,
+)
 from harv.models.priors import HarvPrior
 from harv.models.priors._helpers import (
     _apply_overrides,
@@ -441,8 +444,8 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
     Disable the Jacobian correction (no floor parameters needed):
 
     >>> p = ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
-    >>> p.linear_log_prior_correction({}) is None
-    True
+    >>> p.applies_linear_prior_correction
+    False
     """
 
     a_floor: float | None = None
@@ -749,7 +752,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
         return self.apply_jacobian_correction
 
     def linear_log_prior_correction(
-        self, linear_map: dict[str, jax.Array]
+        self, posterior: LinearPosterior
     ) -> jax.Array | None:
         r"""Zeroth-order Jacobian correction for the Thiele-Innes change of variables.
 
@@ -767,10 +770,10 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
 
         Parameters
         ----------
-        linear_map : dict[str, jax.Array]
-            Conditional-mean values of the marginalized linear parameters.
-            Must contain keys ``"ti_A"``, ``"ti_B"``, ``"ti_F"``, ``"ti_G"`` when
-            the correction is enabled (ignored when it is disabled).
+        posterior
+            Conditional posterior of the marginalized linear parameters; only its
+            mean is used. Must include ``"ti_A"``, ``"ti_B"``, ``"ti_F"``,
+            ``"ti_G"`` when the correction is enabled (ignored when it is disabled).
 
         Returns
         -------
@@ -788,6 +791,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
             raise ValueError(msg)
         sin2i_floor = 0.01 if self.sin2i_floor is None else self.sin2i_floor
 
+        linear_map = dict(zip(posterior.names, posterior.mean, strict=True))
         A = linear_map["ti_A"]
         B = linear_map["ti_B"]
         F = linear_map["ti_F"]

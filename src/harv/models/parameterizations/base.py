@@ -6,10 +6,10 @@ nonlinear parameter values.  Concrete subclasses implement :meth:`params` and
 :meth:`design_matrix`; the linear/nonlinear split is derived automatically.
 """
 
-__all__ = ("AbstractParameterization",)
+__all__ = ("AbstractParameterization", "LinearPosterior")
 
 from abc import abstractmethod
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import equinox as eqx
 import jax
@@ -18,6 +18,40 @@ from harv.models.extensions.base import ParamInfo
 
 if TYPE_CHECKING:
     from harv.models.priors import HarvPrior
+
+
+class LinearPosterior(NamedTuple):
+    """Gaussian conditional posterior of the marginalized linear parameters.
+
+    What the prior-correction hooks of :class:`AbstractParameterization` receive:
+    the posterior of the linear parameters given the data and the nonlinear values,
+    under the *reference* prior the analytic marginalization used (``docs/spec.md``
+    §`ThieleInnesRV`). Values are unit-stripped, in the model's linear-parameter
+    units.
+
+    ``cov``, ``prior_scale`` and ``prior_loc`` are ``None`` unless the reference
+    prior is a single untruncated Gaussian, since only then is the posterior one
+    Gaussian.
+
+    Examples
+    --------
+    >>> import jax.numpy as jnp
+    >>> from harv.models.parameterizations.base import LinearPosterior
+    >>> post = LinearPosterior(("a", "b"), jnp.zeros(2), jnp.eye(2), jnp.ones(2))
+    >>> post.names
+    ('a', 'b')
+    """
+
+    names: tuple[str, ...]
+    """Names of the marginalized linear parameters, in column order."""
+    mean: jax.Array
+    """``(k,)`` conditional mean (the truncated or mixture mean when there is one)."""
+    cov: jax.Array | None
+    """``(k, k)`` conditional covariance."""
+    prior_scale: jax.Array | None
+    """``(k,)`` standard deviations of the reference Gaussian prior."""
+    prior_loc: jax.Array | None = None
+    """``(k,)`` means of the reference Gaussian prior."""
 
 
 class AbstractParameterization(eqx.Module):
@@ -100,32 +134,65 @@ class AbstractParameterization(eqx.Module):
 
     def linear_log_prior_correction(
         self,
-        linear_map: dict[str, jax.Array],  # noqa: ARG002
+        posterior: LinearPosterior,  # noqa: ARG002
     ) -> jax.Array | None:
         """Optional log-prior correction added to the marginal log-likelihood.
 
-        Called with the conditional-mean linear-parameter values (unit-stripped,
-        in the model's observation units) after Gaussian marginalization.  Returns
-        ``None`` (no correction) by default.
+        Called after Gaussian marginalization, with the conditional posterior of the
+        marginalized linear parameters under the reference prior. Returns ``None``
+        (no correction) by default; only called when
+        :attr:`applies_linear_prior_correction` is ``True``.
 
-        Non-trivial only when the parameterization's linear parameters are not the
-        natural physical parameters — for example, Thiele-Innes constants
-        ``(A, B, F, G)`` instead of the Campbell elements
-        ``(a_0, ω, Ω, cos i)``.  In that case the Jacobian of the change of
-        variables must be applied to recover the correct posterior when priors
-        are specified in the physical (Campbell) space.
+        Non-trivial when the parameterization's linear parameters are not the
+        natural physical ones and the physical prior is not the Gaussian reference:
+        the Thiele-Innes constants of
+        :class:`~harv.models.parameterizations.gaia.ThieleInnesGaiaAstrometry`, or the
+        amplitudes of :class:`~harv.models.parameterizations.rv.ThieleInnesRV`.
 
         Parameters
         ----------
-        linear_map : dict[str, jax.Array]
-            Conditional-mean values of the marginalized linear parameters,
-            keyed by parameter name.
+        posterior
+            Conditional posterior of the marginalized linear parameters.
 
         Returns
         -------
         jax.Array or None
             Scalar log-correction to add to the marginal log-likelihood, or
             ``None`` if no correction is needed.
+        """
+        return None
+
+    def sample_linear_posterior(
+        self,
+        posterior: LinearPosterior,  # noqa: ARG002
+        key: jax.Array,  # noqa: ARG002
+        conditional_draw: jax.Array,  # noqa: ARG002
+        *,
+        use_mean: bool = False,  # noqa: ARG002
+    ) -> jax.Array | None:
+        """Optional draw of the linear parameters under the corrected prior.
+
+        The sampling counterpart of :meth:`linear_log_prior_correction`. Returns
+        ``None`` by default, and the caller keeps ``conditional_draw``, a draw (or
+        with ``use_mean=True`` the mean) of the reference-prior conditional.
+
+        Parameters
+        ----------
+        posterior
+            Conditional posterior of the marginalized linear parameters.
+        key
+            PRNG key, independent of the one that drew ``conditional_draw``.
+        conditional_draw
+            ``(k,)`` draw from the reference-prior conditional (its mean when
+            ``use_mean``), for implementations that transform it.
+        use_mean
+            Return the posterior mean instead of a draw.
+
+        Returns
+        -------
+        jax.Array or None
+            ``(k,)`` linear-parameter values in ``posterior.names`` order, or
+            ``None`` to keep ``conditional_draw``.
         """
         return None
 

@@ -9,7 +9,7 @@ from harv.models.parameterizations.gaia import (
     StandardGaiaAstrometry,
     ThieleInnesGaiaAstrometry,
 )
-from harv.models.parameterizations.rv import SqrtEccRV, StandardRV
+from harv.models.parameterizations.rv import SqrtEccRV, StandardRV, ThieleInnesRV
 
 __all__ = (
     "AbstractParameterization",
@@ -19,4 +19,5 @@ __all__ = (
     "StandardGaiaAstrometry",
     "StandardRV",
     "ThieleInnesGaiaAstrometry",
+    "ThieleInnesRV",
 )
