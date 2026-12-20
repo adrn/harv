@@ -72,7 +72,9 @@ def test_equals_the_fixed_correction_up_to_its_jacobian():
     fixed = _model().log_prob(
         {}, data.with_perspective_correction(v_r, plx), linear_priors=PRIORS
     )
-    assert float(fitted) == pytest.approx(float(fixed) + np.log(s).sum(), abs=1e-8)
+    # The marginal cancels chi2 terms of ~1.8e10 (one ulp = 2**-18 ~ 4e-6), so
+    # platform-dependent summation order moves the result by a few ulps.
+    assert float(fitted) == pytest.approx(float(fixed) + np.log(s).sum(), abs=1e-4)
 
 
 def test_log_prob_under_jit_and_vmap():
