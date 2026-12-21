@@ -28,6 +28,42 @@ orientation prior numerically (about 4·10³ quadrature nodes) per sample on top
 We recommend benchmarking your own hardware and model on sources in your dataset that
 span the range of epoch counts.
 
+### Choosing an astrometric parameterization
+
+`ThieleInnesGaiaAstrometry` and `StandardGaiaAstrometry` put the same prior on the
+orbit and give the same evidence, so the choice between them is about speed. What
+matters is the time it takes to reach the effective sample size you need, not the cost
+of one likelihood call, and the two trade off differently depending on the sampler.
+
+With the rejection sampler, the Thiele-Innes parameterization should usually win.
+`StandardGaiaAstrometry` samples the three orientation angles $(\omega, \Omega, \cos i)$
+in addition to the period, eccentricity, and phase. Once the data pin down each angle
+to some fraction of its range, the acceptance rate drops by roughly the product of
+those fractions, which for a detected orbit is orders of magnitude. The Thiele-Innes
+parameterization marginalizes the angles analytically, so it avoids that loss, at the
+cost of a likelihood call that is about 15 times slower (it integrates the exact
+orientation prior numerically). That cost matters most when nearly every draw is
+accepted anyway (e.g., weak signals or non-detections), but then you also need few
+draws.
+
+With NUTS, the extra dimensions cost much less, so the per-call cost weighs more and
+`StandardGaiaAstrometry` can be faster per step for a well-detected orbit. On the other
+hand, its angles have the $(\omega + \pi, \Omega + \pi)$ mirror mode and, near face-on,
+a ridge along which only $\omega + \Omega$ is constrained, and NUTS does not move
+between such modes well. The Thiele-Innes parameterization has neither problem. We
+have not yet benchmarked the two against each other on time to a fixed ESS, so if
+speed matters for your data set, it is worth trying both on a few representative
+sources.
+
+`ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)` skips the numerical
+integration and is as fast as the plain linear marginalization, but it then uses
+independent Gaussian priors on the four Thiele-Innes constants, which is a different
+prior on the physical orbit. The difference is largest exactly where the prior matters:
+weak signals, evidence comparisons, and short periods, where it pulls the period
+posterior to the shortest periods allowed (see the
+{doc}`astrometry parameterizations tutorial <tutorials/astrometry/1-parameterizations>`).
+It is fine for a quick look or a period search on data with a clear signal.
+
 ### Choosing a hardware path
 
 Within one process, `RejectionSampler` splits each likelihood batch over every local

@@ -1199,6 +1199,36 @@ analogue of `ThieleInnesRV`'s:
   evaluation in a large CPU `vmap` (the rejection sampler), about 15 times the
   Gaussian marginalization itself for typical Gaia data, and ~0.3 ms for a single
   value-and-gradient call (NUTS).
+- **Trade-offs against `StandardGaiaAstrometry`.** The two have the same prior and the
+  same evidence; they differ in what is sampled, and what matters is the time to a
+  target effective sample size, not the cost of one likelihood call. The expectations
+  below follow from the structure of the problem; the time-to-ESS benchmark that
+  should settle the defaults has not been run yet.
+  - *Rejection sampling.* `StandardGaiaAstrometry` samples `(ω, Ω, cos i)` on top of
+    `(P, e, phase)`. Once the data constrain each angle to a fraction `f` of its
+    range, the acceptance rate drops by roughly `f³` relative to
+    `ThieleInnesGaiaAstrometry`, which marginalizes them; for a detected orbit that
+    is orders of magnitude, far more than the ~15× per-call cost. The cost matters
+    most where acceptance is already high (weak data, non-detections), and there few
+    draws are needed.
+  - *NUTS.* Dimension costs NUTS much less than it costs rejection sampling, so the
+    per-call cost weighs more, and `StandardGaiaAstrometry` can be faster per
+    gradient step for a well-detected orbit. Its angles carry the `(ω + π, Ω + π)`
+    mirror and the near-face-on `ω`–`Ω` degeneracy, which NUTS does not cross well;
+    `ThieleInnesGaiaAstrometry` has neither, since the angles are marginalized.
+  - *`apply_jacobian_correction=False`* costs as much as the Gaussian marginalization
+    alone but uses the Gaussian prior on the constants, which differs from the
+    physical prior most where the prior matters: weak or non-detections, evidence
+    comparisons, and short periods: for an unconstrained orbit the marginal
+    likelihood with four Gaussian amplitudes falls as `P^(−8/3)` instead of
+    `P^(−2/3)`, which pulls the period posterior to the shortest periods (shown in
+    the astrometry parameterizations tutorial).
+  - Not implemented: sampling `(U, V)` as two extra nonlinear parameters instead of
+    integrating them. Given `(U, V)` the prior is exactly Gaussian, so each
+    likelihood call costs as much as the Gaussian marginalization, at the price of a
+    5-D instead of 3-D nonlinear space; the posterior of `(U, V)` is broad, so the
+    acceptance cost may be modest (§Absolute and relative astrometry, roadmap
+    item 3).
 
 With `apply_jacobian_correction=False` no correction is applied and the `ti_*`
 Gaussians *are* the prior (`default_prior` then gives each `N(0, σ_a²)`, as
@@ -5176,7 +5206,14 @@ data or the IAD of the same source.
      the physical prior's `(U, V)` scale mixture by fixed 2-D quadrature
      (§`ThieleInnesGaiaAstrometry`), replacing the earlier zeroth-order
      correction; tests check it against brute-force integration
-     over `(a₀, ω, Ω, cos i)`.
+     over `(a₀, ω, Ω, cos i)`. Open: the quadrature makes a likelihood call ~15×
+     the Gaussian marginalization's, so the default is to be settled by a
+     time-to-ESS benchmark against `StandardGaiaAstrometry` (rejection and NUTS),
+     together with two ways to remove most of that cost: screening in the rejection
+     sampler (a cheap low-order correction for every draw, the full rule only for
+     draws within a margin of the best, exact while the margin covers the cheap
+     rule's error), and sampling `(U, V)` as nonlinear parameters instead
+     (§`ThieleInnesGaiaAstrometry`, Trade-offs).
 4. **Relative astrometry** (separation and position angle, or offsets, of an imaged
    companion from its host). The relative orbit is linear in its Thiele-Innes
    constants. For a companion too faint to move the photocenter, the host's reflex orbit is the relative
