@@ -5,7 +5,11 @@ names, units, and roles (linear / nonlinear) of parameters and knows how to
 build the corresponding design matrix.
 """
 
-__all__ = ("StandardGaiaAstrometry", "ThieleInnesGaiaAstrometry")
+__all__ = (
+    "AugmentedThieleInnesGaiaAstrometry",
+    "StandardGaiaAstrometry",
+    "ThieleInnesGaiaAstrometry",
+)
 
 import itertools
 from typing import Any, NamedTuple, final
@@ -47,6 +51,10 @@ from harv.models.priors._helpers import (
     _make_pos_prior,
     _make_semi_major_axis_prior,
 )
+from harv.models.priors.callables import (
+    MixtureScaledSemiMajorAxisPrior,
+    PeriodDependentSemiMajorAxisPrior,
+)
 from harv.stats import PeriodicUniform
 from harv.stats.eccentricity import HALF_NORMAL_ECC
 from harv.stats.marginalized import (
@@ -65,6 +73,10 @@ _TI_TO_Z = 0.5 * np.array(
         [0.0, 1.0, 1.0, 0.0],
     ]
 )
+# AugmentedThieleInnesGaiaAstrometry's amplitudes z = (Re z+, Im z+, Re z-, Im z-):
+# (A, B, F, G) = _Z_TO_TI z, the inverse of _TI_TO_Z (whose rows are orthogonal).
+_Z_NAMES = ("ti_z_plus_real", "ti_z_plus_imag", "ti_z_minus_real", "ti_z_minus_imag")
+_Z_TO_TI = 2.0 * _TI_TO_Z.T
 # Quadrature for ThieleInnesGaiaAstrometry's exact prior (docs/spec.md
 # §ThieleInnesGaiaAstrometry): Gauss-Legendre panels of _TI_N nodes whose edges follow
 # the integrand. Outer (U, _ti_outer): _TI_K probes of the log-integrand, max over
@@ -79,7 +91,7 @@ _TI_TO_Z = 0.5 * np.array(
 # under grad): <= 1e-4 nats from brute force for |m| <= 15, cond(S) <= 1e8 and
 # z+/z- correlations up to 1 - 1e-8, ~1e-6 on realistic posteriors
 # (tests/unit/models/test_thiele_innes_exact.py). Add a static accuracy field if
-# at-scale runs need the speed; apply_jacobian_correction=False is the fast path.
+# at-scale runs need the speed; AugmentedThieleInnesGaiaAstrometry is the fast path.
 _TI_N = 5
 _TI_GL = {
     n: (0.5 * (1.0 + x), 0.5 * w)
@@ -111,9 +123,48 @@ _TI_NOT_MARGINALIZED = (
     "marginalized analytically under Gaussian priors: it is a correction to that "
     "marginalization, and sampled constants would get the Gaussian prior instead. "
     "Marginalize all four (the default with ThieleInnesGaiaAstrometry.default_prior), "
-    "use StandardGaiaAstrometry, or pass apply_jacobian_correction=False to keep "
+    'use StandardGaiaAstrometry, or pass orientation_prior="gaussian" to keep '
     "the Gaussian prior on purpose."
 )
+
+
+def _astrometric_linear_priors(
+    kwargs: dict[str, Any],
+    *,
+    sigma_pos: ScalarQAngle | None,
+    sigma_vtan: ScalarQSpeed | None,
+    sigma_parallax: ScalarQAngle | None,
+    scale_parallax: ScalarQAngle | None,
+) -> dict[str, LinearPriorDist]:
+    """Default ``ra0``, ``dec0``, ``pmra``, ``pmdec``, ``parallax`` priors.
+
+    Shared by every Gaia ``default_prior``; pops any override of these names from
+    ``kwargs``.
+    """
+    return {
+        "ra0": _make_pos_prior(
+            pos=kwargs.pop("ra0", None), sigma_pos=sigma_pos, name="ra0"
+        ),
+        "dec0": _make_pos_prior(
+            pos=kwargs.pop("dec0", None), sigma_pos=sigma_pos, name="dec0"
+        ),
+        "pmra": _make_pm_prior(
+            pm=kwargs.pop("pmra", None),
+            sigma_vtan=sigma_vtan,
+            name="pmra",
+            scale_parallax=scale_parallax,
+        ),
+        "pmdec": _make_pm_prior(
+            pm=kwargs.pop("pmdec", None),
+            sigma_vtan=sigma_vtan,
+            name="pmdec",
+            scale_parallax=scale_parallax,
+        ),
+        "parallax": _make_parallax_prior(
+            parallax=kwargs.pop("parallax", None),
+            sigma_parallax=sigma_parallax,
+        ),
+    }
 
 
 @final
@@ -389,27 +440,12 @@ class StandardGaiaAstrometry(AbstractParameterization):
             ),
         }
         linear_priors: dict[str, LinearPriorDist] = {
-            "ra0": _make_pos_prior(
-                pos=kwargs.pop("ra0", None), sigma_pos=sigma_pos, name="ra0"
-            ),
-            "dec0": _make_pos_prior(
-                pos=kwargs.pop("dec0", None), sigma_pos=sigma_pos, name="dec0"
-            ),
-            "pmra": _make_pm_prior(
-                pm=kwargs.pop("pmra", None),
+            **_astrometric_linear_priors(
+                kwargs,
+                sigma_pos=sigma_pos,
                 sigma_vtan=sigma_vtan,
-                name="pmra",
-                scale_parallax=scale_parallax,
-            ),
-            "pmdec": _make_pm_prior(
-                pm=kwargs.pop("pmdec", None),
-                sigma_vtan=sigma_vtan,
-                name="pmdec",
-                scale_parallax=scale_parallax,
-            ),
-            "parallax": _make_parallax_prior(
-                parallax=kwargs.pop("parallax", None),
                 sigma_parallax=sigma_parallax,
+                scale_parallax=scale_parallax,
             ),
             "semi_major_axis": _make_semi_major_axis_prior(
                 semi_major_axis=kwargs.pop("semi_major_axis", None),
@@ -450,7 +486,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
     - Linear: ``ra0``, ``dec0``, ``pmra``, ``pmdec``, ``parallax``,
       ``ti_A``, ``ti_B``, ``ti_F``, ``ti_G`` (9 params)
 
-    With ``apply_jacobian_correction=True`` (the default) the prior is exactly
+    With ``orientation_prior="exact"`` (the default) the prior is exactly
     :class:`StandardGaiaAstrometry`'s: uniform :math:`\omega`, :math:`\Omega` and
     :math:`\cos i`, and a half-normal :math:`a_0` of scale
     :math:`\sigma_a(P, \varpi)`. The constants are marginalized under the Gaussian
@@ -458,14 +494,15 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
     and :meth:`sample_linear_posterior` turn that into the physical prior exactly, by
     integrating its Gaussian scale mixture over two variables :math:`(U, V)`
     numerically (``docs/spec.md`` §ThieleInnesGaiaAstrometry). With
-    ``apply_jacobian_correction=False`` the Gaussians on the constants *are* the
-    prior.
+    ``orientation_prior="gaussian"`` the Gaussians on the constants *are* the
+    prior. :class:`AugmentedThieleInnesGaiaAstrometry` has the same exact prior
+    with :math:`(U, V)` sampled instead.
 
     Parameters
     ----------
-    apply_jacobian_correction : bool, optional
-        Apply the exact physical prior (default ``True``). The name is kept from the
-        zeroth-order Jacobian correction this replaces.
+    orientation_prior : {"exact", "gaussian"}, optional
+        ``"exact"`` (the default) applies the physical prior; ``"gaussian"`` keeps
+        the Gaussian priors on the constants. Anything else raises ``ValueError``.
 
     Examples
     --------
@@ -481,12 +518,20 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
     Gaussian priors on the constants instead of the physical prior:
 
     >>> ThieleInnesGaiaAstrometry(
-    ...     apply_jacobian_correction=False
+    ...     orientation_prior="gaussian"
     ... ).applies_linear_prior_correction
     False
     """
 
-    apply_jacobian_correction: bool = eqx.field(static=True, default=True)
+    orientation_prior: str = eqx.field(static=True, default="exact")
+
+    def __check_init__(self) -> None:
+        if self.orientation_prior not in ("exact", "gaussian"):
+            msg = (
+                'orientation_prior must be "exact" or "gaussian", got '
+                f"{self.orientation_prior!r}."
+            )
+            raise ValueError(msg)
 
     def params(self) -> tuple[ParamInfo, ...]:
         """All parameters declared by this parameterization (nonlinear first)."""
@@ -631,7 +676,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
           the same scaling as ``semi_major_axis`` in
           :class:`StandardGaiaAstrometry`.
 
-        With the exact prior on (``apply_jacobian_correction=True``) these are its
+        With the exact prior on (``orientation_prior="exact"``) these are its
         Gaussian *reference*, of scale :math:`\sqrt{2}\,\sigma_a` each, so that the
         physical prior has :math:`a_0` half-normal of scale :math:`\sigma_a`, as
         ``semi_major_axis`` in :class:`StandardGaiaAstrometry`. Override all four
@@ -668,40 +713,25 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
             "phase_peri": PeriodicUniform(0.0, 1.0),
         }
         linear_priors: dict[str, LinearPriorDist] = {
-            "ra0": _make_pos_prior(
-                pos=kwargs.pop("ra0", None), sigma_pos=sigma_pos, name="ra0"
-            ),
-            "dec0": _make_pos_prior(
-                pos=kwargs.pop("dec0", None), sigma_pos=sigma_pos, name="dec0"
-            ),
-            "pmra": _make_pm_prior(
-                pm=kwargs.pop("pmra", None),
+            **_astrometric_linear_priors(
+                kwargs,
+                sigma_pos=sigma_pos,
                 sigma_vtan=sigma_vtan,
-                name="pmra",
-                scale_parallax=scale_parallax,
-            ),
-            "pmdec": _make_pm_prior(
-                pm=kwargs.pop("pmdec", None),
-                sigma_vtan=sigma_vtan,
-                name="pmdec",
-                scale_parallax=scale_parallax,
-            ),
-            "parallax": _make_parallax_prior(
-                parallax=kwargs.pop("parallax", None),
                 sigma_parallax=sigma_parallax,
+                scale_parallax=scale_parallax,
             ),
         }
         # All four TI constants share the same period/parallax-dependent scale,
         # the exact prior's reference (sqrt 2 sigma_a) when it is on.
         # Per-constant overrides flow through kwargs ("ti_A", ...).
         n_override = sum(name in kwargs for name in _TI_NAMES)
-        if self.apply_jacobian_correction and 0 < n_override < len(_TI_NAMES):
+        if self.applies_linear_prior_correction and 0 < n_override < len(_TI_NAMES):
             msg = (
                 "Override ti_A, ti_B, ti_F and ti_G together, with one zero-mean "
                 "prior: they are the reference for the exact Thiele-Innes prior."
             )
             raise TypeError(msg)
-        if sigma_a0 is not None and self.apply_jacobian_correction:
+        if sigma_a0 is not None and self.applies_linear_prior_correction:
             sigma_a0 = sigma_a0 * np.sqrt(2.0)
         for name in _TI_NAMES:
             override = kwargs.pop(name, None)
@@ -721,12 +751,12 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
 
     @property
     def applies_linear_prior_correction(self) -> bool:
-        """``True`` when the exact prior is on (``apply_jacobian_correction``)."""
-        return self.apply_jacobian_correction
+        """``True`` when the exact prior is on (``orientation_prior="exact"``)."""
+        return self.orientation_prior == "exact"
 
     def _required_marginalized(self) -> tuple[tuple[str, ...], str]:
         """All four constants, when the exact prior is on."""
-        if not self.apply_jacobian_correction:
+        if not self.applies_linear_prior_correction:
             return (), ""
         return _TI_NAMES, _TI_NOT_MARGINALIZED
 
@@ -764,7 +794,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
         >>> bool(abs(c) < 1e-4)
         True
         """
-        if not self.apply_jacobian_correction or not set(_TI_NAMES) & set(
+        if not self.applies_linear_prior_correction or not set(_TI_NAMES) & set(
             posterior.names
         ):
             return None
@@ -788,12 +818,182 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
         constrained parameter is drawn from its truncated marginal first. ``None``
         when the exact prior is off or no constant is marginalized.
         """
-        if not self.apply_jacobian_correction or not set(_TI_NAMES) & set(
+        if not self.applies_linear_prior_correction or not set(_TI_NAMES) & set(
             posterior.names
         ):
             return None
         return _ti_sample(
             _ti_problem(posterior), key, conditional_draw, use_mean=use_mean
+        )
+
+
+def _ti_from_z(linear: dict[str, Any]) -> dict[str, Any]:
+    """``ti_A, ti_B, ti_F, ti_G`` from the ``ti_z_*`` values (arrays or quantities)."""
+    zpr, zpi, zmr, zmi = (linear[n] for n in _Z_NAMES)
+    return {"ti_A": zpr + zmr, "ti_B": zpi + zmi, "ti_F": zmi - zpi, "ti_G": zpr - zmr}
+
+
+@final
+class AugmentedThieleInnesGaiaAstrometry(AbstractParameterization):
+    r"""Thiele-Innes Gaia astrometry with the exact prior's mixture variables sampled.
+
+    :class:`ThieleInnesGaiaAstrometry`'s exact physical prior (uniform
+    :math:`\omega`, :math:`\Omega`, :math:`\cos i`, half-normal :math:`a_0` of scale
+    :math:`\sigma_a`) is a Gaussian scale mixture over two variables :math:`(U, V)`.
+    This parameterization samples them as nonlinear parameters instead of
+    integrating them, so the four orbit amplitudes have an exactly Gaussian prior
+    and each likelihood call is a plain Gaussian marginalization. The amplitudes are
+    the circular components :math:`z_\pm` of the Thiele-Innes constants,
+    :math:`z_+ = a_0 (1 + \cos i) e^{i(\Omega+\omega)}/2`,
+    :math:`z_- = a_0 (1 - \cos i) e^{i(\Omega-\omega)}/2`
+    (``docs/spec.md`` §AugmentedThieleInnesGaiaAstrometry).
+
+    - Nonlinear: ``period``, ``eccentricity``, ``phase_peri``, ``ti_u_mixture``,
+      ``ti_v_mixture`` (5 params)
+    - Linear: ``ra0``, ``dec0``, ``pmra``, ``pmdec``, ``parallax``,
+      ``ti_z_plus_real``, ``ti_z_plus_imag``, ``ti_z_minus_real``,
+      ``ti_z_minus_imag`` (9 params)
+
+    Examples
+    --------
+    >>> from harv.models.parameterizations import AugmentedThieleInnesGaiaAstrometry
+    >>> p = AugmentedThieleInnesGaiaAstrometry()
+    >>> [pp.name for pp in p.nonlinear_params()]
+    ['period', 'eccentricity', 'phase_peri', 'ti_u_mixture', 'ti_v_mixture']
+    >>> p.applies_linear_prior_correction
+    False
+    """
+
+    def params(self) -> tuple[ParamInfo, ...]:
+        """All parameters declared by this parameterization (nonlinear first)."""
+        return (
+            ParamInfo("period", "time"),
+            ParamInfo("eccentricity", ""),
+            ParamInfo("phase_peri", ""),
+            ParamInfo("ti_u_mixture", ""),
+            ParamInfo("ti_v_mixture", ""),
+            ParamInfo("ra0", "angle", linear=True),
+            ParamInfo("dec0", "angle", linear=True),
+            ParamInfo("pmra", "angular_speed", linear=True),
+            ParamInfo("pmdec", "angular_speed", linear=True),
+            ParamInfo("parallax", "angle", linear=True),
+            *(ParamInfo(n, "angle", linear=True) for n in _Z_NAMES),
+        )
+
+    def design_matrix(
+        self,
+        sin_f: jax.Array,
+        cos_f: jax.Array,
+        dt: jax.Array,
+        sin_psi: jax.Array,
+        cos_psi: jax.Array,
+        parallax_factor: jax.Array,
+        nonlinear_values: dict[str, Any],
+    ) -> jax.Array:
+        """Build the (n_obs, 9) along-scan design matrix.
+
+        :meth:`ThieleInnesGaiaAstrometry.design_matrix`'s columns, the last four
+        mapped to the ``ti_z_*`` amplitudes (``A = Re z+ + Re z-``,
+        ``G = Re z+ - Re z-``, ``B = Im z+ + Im z-``, ``F = Im z- - Im z+``).
+        """
+        X = ThieleInnesGaiaAstrometry().design_matrix(
+            sin_f, cos_f, dt, sin_psi, cos_psi, parallax_factor, nonlinear_values
+        )
+        return jnp.concatenate([X[:, :5], X[:, 5:] @ jnp.asarray(_Z_TO_TI)], axis=-1)
+
+    def sky_orbit(
+        self,
+        nonlinear_values: dict[str, Any],
+        linear_values: dict[str, jax.Array],
+        times: Any,
+    ) -> tuple[jax.Array, jax.Array]:
+        """Sky-plane orbital offsets ``(dRA, dDec)``, through the Thiele-Innes map."""
+        return ThieleInnesGaiaAstrometry().sky_orbit(
+            nonlinear_values, _ti_from_z(linear_values), times
+        )
+
+    def default_prior(
+        self,
+        *,
+        period_min: ScalarQTime | None = None,
+        period_max: ScalarQTime | None = None,
+        sigma_a0: ScalarQLength | None = None,
+        sigma_parallax: ScalarQAngle | None = None,
+        sigma_pos: ScalarQAngle | None = None,
+        sigma_vtan: ScalarQSpeed | None = None,
+        period_ref: ScalarQTime = Q(1.0, "yr"),
+        scale_parallax: ScalarQAngle | None = None,
+        **kwargs: PriorDist | LinearPriorDist,
+    ) -> "HarvPrior":
+        r"""Build a :class:`~harv.models.priors.HarvPrior` with the exact prior.
+
+        Nonlinear priors: ``period``, ``eccentricity``, ``phase_peri`` as
+        :meth:`ThieleInnesGaiaAstrometry.default_prior`; ``ti_u_mixture``
+        ``Uniform(0, 1)`` and ``ti_v_mixture`` ``Beta(1/2, 1/2)``.
+
+        Linear priors: ``ra0``, ``dec0``, ``pmra``, ``pmdec``, ``parallax`` as
+        :meth:`StandardGaiaAstrometry.default_prior` (including ``scale_parallax``);
+        ``ti_z_plus_*`` and ``ti_z_minus_*`` get
+        :class:`~harv.models.priors.callables.MixtureScaledSemiMajorAxisPrior`, of
+        scale :math:`\sigma_a U \sqrt{V}` and :math:`\sigma_a U \sqrt{1 - V}`, with
+        :math:`\sigma_a` the ``semi_major_axis`` width of
+        :class:`StandardGaiaAstrometry`. Overriding an amplitude prior replaces the
+        physical prior with whatever is given; nothing checks it.
+
+        Examples
+        --------
+        >>> from unxt import Q
+        >>> from harv.models.parameterizations import AugmentedThieleInnesGaiaAstrometry
+        >>> prior = AugmentedThieleInnesGaiaAstrometry().default_prior(
+        ...     period_min=Q(10.0, "day"),
+        ...     period_max=Q(1000.0, "day"),
+        ...     sigma_a0=Q(1.0, "AU"),
+        ...     sigma_parallax=Q(5.0, "mas"),
+        ...     sigma_pos=Q(10.0, "mas"),
+        ...     sigma_vtan=Q(50.0, "km/s"),
+        ... )
+        >>> prior.linear_priors["ti_z_minus_imag"].pair
+        'minus'
+        """
+        nonlinear: dict[str, NonlinearPriorDist] = {
+            "period": _make_period_prior(
+                period_min=period_min,
+                period_max=period_max,
+                period=kwargs.pop("period", None),
+            ),
+            "eccentricity": HALF_NORMAL_ECC,
+            "phase_peri": PeriodicUniform(0.0, 1.0),
+            "ti_u_mixture": dist.Uniform(0.0, 1.0),
+            "ti_v_mixture": dist.Beta(0.5, 0.5),
+        }
+        linear_priors: dict[str, LinearPriorDist] = {
+            **_astrometric_linear_priors(
+                kwargs,
+                sigma_pos=sigma_pos,
+                sigma_vtan=sigma_vtan,
+                sigma_parallax=sigma_parallax,
+                scale_parallax=scale_parallax,
+            ),
+        }
+        overrides = {n: kwargs.pop(n) for n in _Z_NAMES if n in kwargs}
+        for name in _Z_NAMES:
+            if name in overrides:
+                linear_priors[name] = overrides[name]
+                continue
+            if sigma_a0 is None:
+                msg = f"Must specify either an explicit {name} prior or sigma_a0"
+                raise TypeError(msg)
+            base = PeriodDependentSemiMajorAxisPrior(
+                sigma_a0=sigma_a0, period_ref=period_ref, scale_parallax=scale_parallax
+            )
+            pair = "plus" if "plus" in name else "minus"
+            linear_priors[name] = MixtureScaledSemiMajorAxisPrior(base, pair=pair)
+        extension_priors: dict[str, PriorDist] = {}
+        _apply_overrides(kwargs, nonlinear, linear_priors, extension_priors)
+        return HarvPrior(
+            nonlinear_priors=nonlinear,
+            linear_priors=linear_priors,
+            extension_priors=extension_priors,
         )
 
 

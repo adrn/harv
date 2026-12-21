@@ -1091,7 +1091,7 @@ nonlinear space from 6-D to 3-D.  This is the approach described in Hsieh et al.
 - Design matrix shape: `(n_obs, 9)`.
 
 **The prior is exactly `StandardGaiaAstrometry`'s.** With the correction on (the
-default, `apply_jacobian_correction=True`) the physical prior is the one
+default, `orientation_prior="exact"`) the physical prior is the one
 `StandardGaiaAstrometry.default_prior` puts on the Campbell elements: `ω` and `Ω`
 uniform, `cos i` uniform, and `a₀` half-normal with scale
 `σ_a = sigma_a0 (P / period_ref)^(2/3) ϖ` (the signed Gaussian on `semi_major_axis`),
@@ -1174,7 +1174,7 @@ analogue of `ThieleInnesRV`'s:
   on the marginalized path, so wherever it cannot apply harv raises rather than
   silently using the reference:
   - `ValueError` (naming the remedy: marginalize all four, use
-    `StandardGaiaAstrometry`, or pass `apply_jacobian_correction=False`) whenever the
+    `StandardGaiaAstrometry`, or pass `orientation_prior="gaussian"`) whenever the
     four constants are not all marginalized while linear priors are in play
     (marginalized or sampled): a `marginalized_names` that omits any, a
     non-Gaussian prior on any (auto mode then samples it),
@@ -1216,32 +1216,32 @@ analogue of `ThieleInnesRV`'s:
     gradient step for a well-detected orbit. Its angles carry the `(ω + π, Ω + π)`
     mirror and the near-face-on `ω`–`Ω` degeneracy, which NUTS does not cross well;
     `ThieleInnesGaiaAstrometry` has neither, since the angles are marginalized.
-  - *`apply_jacobian_correction=False`* costs as much as the Gaussian marginalization
+  - *`orientation_prior="gaussian"`* costs as much as the Gaussian marginalization
     alone but uses the Gaussian prior on the constants, which differs from the
     physical prior most where the prior matters: weak or non-detections, evidence
     comparisons, and short periods: for an unconstrained orbit the marginal
     likelihood with four Gaussian amplitudes falls as `P^(−8/3)` instead of
     `P^(−2/3)`, which pulls the period posterior to the shortest periods (shown in
     the astrometry parameterizations tutorial).
-  - Not implemented: sampling `(U, V)` as two extra nonlinear parameters instead of
-    integrating them. Given `(U, V)` the prior is exactly Gaussian, so each
-    likelihood call costs as much as the Gaussian marginalization, at the price of a
-    5-D instead of 3-D nonlinear space; the posterior of `(U, V)` is broad, so the
-    acceptance cost may be modest (§Absolute and relative astrometry, roadmap
-    item 3).
+  - *`AugmentedThieleInnesGaiaAstrometry`* samples `(U, V)` instead of integrating
+    them (§`AugmentedThieleInnesGaiaAstrometry`): the same prior, a likelihood call
+    as cheap as the Gaussian marginalization, and a 5-D instead of 3-D nonlinear
+    space. Its `(U, V)` posterior is broad for weak and moderate signals, so the
+    two extra dimensions should cost the rejection sampler little there, and more
+    for orbits many `σ_a` out, where `U` piles up against 1.
 
-With `apply_jacobian_correction=False` no correction is applied and the `ti_*`
+With `orientation_prior="gaussian"` no correction is applied and the `ti_*`
 Gaussians *are* the prior (`default_prior` then gives each `N(0, σ_a²)`, as
 before); everything above is skipped and nothing is required of the marginalization.
 `applies_linear_prior_correction` (an `AbstractParameterization` property, `False`
-by default) reports `apply_jacobian_correction`; joint models read it to skip the
+by default) reports `orientation_prior == "exact"`; joint models read it to skip the
 conditional solve and to refuse ties into the component (§Tied linear parameters).
 
 Constructor parameters:
 
 | Parameter                   | Type           | Default | Description                                                             |
 | --------------------------- | -------------- | ------- | ----------------------------------------------------------------------- |
-| `apply_jacobian_correction` | `bool`         | `True`  | Apply the exact physical prior (above); `False` keeps the Gaussian one. |
+| `orientation_prior`         | `str`          | `"exact"` | `"exact"`: the physical prior (above). `"gaussian"`: the `ti_*` Gaussians are the prior. Anything else raises `ValueError`. |
 
 After sampling with this parameterization, convert the Thiele-Innes linear parameters
 to Campbell elements via
@@ -1268,6 +1268,77 @@ sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
   (`scale_parallax=None`), `parallax` stays explicitly sampled and the correction is
   conditional on it; with `scale_parallax` it is marginalized and the truncated
   reference above applies.
+
+### `AugmentedThieleInnesGaiaAstrometry`
+
+The exact prior of `ThieleInnesGaiaAstrometry` with its scale-mixture variables
+`(U, V)` *sampled* instead of integrated. The three Gaia parameterizations put the
+same physical prior on the orbit (`ω`, `Ω`, `cos i` uniform, `a₀` half-normal of scale
+`σ_a`) and have the same evidence; they differ in what is sampled:
+
+| Parameterization | Sampled | Orbit amplitudes (linear) |
+|---|---|---|
+| `StandardGaiaAstrometry` | `period`, `eccentricity`, `phase_peri`, `arg_peri`, `lon_asc_node`, `cos_i` | `semi_major_axis` |
+| `AugmentedThieleInnesGaiaAstrometry` | `period`, `eccentricity`, `phase_peri`, `ti_u_mixture`, `ti_v_mixture` | `ti_z_plus_real`, `ti_z_plus_imag`, `ti_z_minus_real`, `ti_z_minus_imag` |
+| `ThieleInnesGaiaAstrometry` | `period`, `eccentricity`, `phase_peri` | `ti_A`, `ti_B`, `ti_F`, `ti_G` |
+
+Given `(U, V)` the prior on the orbit amplitudes is exactly Gaussian, so each
+likelihood call is a plain Gaussian marginalization (no correction, no quadrature).
+Which of the three reaches a target effective sample size fastest depends on the
+sampler and the data (§`ThieleInnesGaiaAstrometry`, Trade-offs). It is exported from
+`harv.models.parameterizations`, like `ThieleInnesGaiaAstrometry`.
+
+- Nonlinear: `period`, `eccentricity`, `phase_peri`, `ti_u_mixture` (`U`),
+  `ti_v_mixture` (`V`). `U` and `V` are nuisance parameters of the prior with no
+  physical meaning of their own.
+- Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax`, and the real and imaginary
+  parts of `z₊ = (A + G + i(B − F))/2` and `z₋ = (A − G + i(B + F))/2`, the circular
+  components of the Thiele-Innes constants in harv's convention
+  (`thiele_innes_unit`): `z₊ = a₀ (1 + cos i) e^{i(Ω+ω)}/2`,
+  `z₋ = a₀ (1 − cos i) e^{i(Ω−ω)}/2`.
+- Design matrix shape: `(n_obs, 9)`: `ThieleInnesGaiaAstrometry`'s columns mapped
+  through `A = Re z₊ + Re z₋`, `G = Re z₊ − Re z₋`, `B = Im z₊ + Im z₋`,
+  `F = Im z₋ − Im z₊`.
+
+`default_prior(*, period_min, period_max, sigma_a0, sigma_parallax, sigma_pos,
+sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
+`HarvPrior` with:
+
+- Nonlinear: `period`, `eccentricity`, `phase_peri` as `ThieleInnesGaiaAstrometry`;
+  `ti_u_mixture ~ Uniform(0, 1)`, `ti_v_mixture ~ Beta(1/2, 1/2)`.
+- Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax` as
+  `StandardGaiaAstrometry.default_prior`, including `scale_parallax`.
+- Linear (amplitudes): `ti_z_plus_*` get `N(0, σ_a² U² V)` and `ti_z_minus_*` get
+  `N(0, σ_a² U² (1 − V))`, with `σ_a = sigma_a0 (P / period_ref)^(2/3) ϖ` exactly as
+  `PeriodDependentSemiMajorAxisPrior` gives `semi_major_axis` in
+  `StandardGaiaAstrometry`. A callable prior, `MixtureScaledSemiMajorAxisPrior`
+  (`harv.models.priors.callables`), wraps that class and multiplies its scale by
+  `U √V` or `U √(1 − V)`; its `requires` adds `ti_u_mixture` and `ti_v_mixture`.
+  Overriding the amplitude priors replaces the physical prior with whatever is
+  given; nothing checks it.
+
+Marginalizing the four amplitudes or sampling them are both exact: the prior is
+Gaussian given the sampled `(U, V)`, so there is no prior correction
+(`applies_linear_prior_correction` is `False`) and none of
+`ThieleInnesGaiaAstrometry`'s refusals apply. NUTS samples `ti_v_mixture` through
+numpyro's support transform for the Beta, which removes its endpoint singularities.
+
+Converting samples: `a₀ = |z₊| + |z₋|`, `cos i = (|z₊| − |z₋|) / a₀`,
+`Ω + ω = arg z₊`, `Ω − ω = arg z₋`, with the `(ω + π, Ω + π)` mirror chosen as for
+`ThieleInnesGaiaAstrometry`. `samples.convert_parameterization` converts to
+`ThieleInnesGaiaAstrometry` (the linear map above; `ti_u_mixture` and `ti_v_mixture` are
+dropped) and to `StandardGaiaAstrometry` (through it), as does
+`samples.thiele_innes_to_campbell()`. Converting *into* this class raises
+`NotImplementedError`, since nothing supplies `(U, V)`.
+
+Not supported:
+
+- the periodogram, whose marginal likelihood at a fixed period needs `(U, V)`
+  integrated out. The periodogram takes a Fourier `HarvPrior` only, so this
+  class's prior, like `ThieleInnesGaiaAstrometry`'s, is refused by its existing
+  `TypeError` for extra nonlinear priors, which names `FourierGaiaAstrometry`;
+- joint RV + astrometry ties (`JointModel.for_rv_and_gaia`), which need
+  `StandardGaiaAstrometry`, as for `ThieleInnesGaiaAstrometry`.
 
 ### `FourierRV` and `FourierGaiaAstrometry` (Kepler-free)
 
@@ -2093,7 +2164,7 @@ Rules:
 - a tied parameter's component must not apply such a correction, i.e. its
   parameterization's `applies_linear_prior_correction` must be `False`
   (`NotImplementedError`): `ThieleInnesGaiaAstrometry`'s exact prior, applied when
-  `apply_jacobian_correction=True`, needs its four constants to have independent
+  `orientation_prior="exact"`, needs its four constants to have independent
   reference priors;
 - a linear parameter that a tie's `scale` reads from another component (e.g.
   `astro.parallax`) is pinned at the joint level, so `explicit_params` and
@@ -5206,13 +5277,14 @@ data or the IAD of the same source.
      the physical prior's `(U, V)` scale mixture by fixed 2-D quadrature
      (§`ThieleInnesGaiaAstrometry`), replacing the earlier zeroth-order
      correction; tests check it against brute-force integration
-     over `(a₀, ω, Ω, cos i)`. Open: the quadrature makes a likelihood call ~15×
-     the Gaussian marginalization's, so the default is to be settled by a
-     time-to-ESS benchmark against `StandardGaiaAstrometry` (rejection and NUTS),
-     together with two ways to remove most of that cost: screening in the rejection
-     sampler (a cheap low-order correction for every draw, the full rule only for
-     draws within a margin of the best, exact while the margin covers the cheap
-     rule's error), and sampling `(U, V)` as nonlinear parameters instead
+     over `(a₀, ω, Ω, cos i)`. `AugmentedThieleInnesGaiaAstrometry` samples `(U, V)`
+     instead. Open: the quadrature makes a likelihood call ~15× the Gaussian
+     marginalization's, so the defaults and the guidance are to be settled by a
+     time-to-ESS benchmark of the three parameterizations (rejection and NUTS),
+     together with screening in the rejection sampler (a cheap low-order correction
+     for every draw, the full rule only for draws within a margin of the best, exact
+     while the margin covers the cheap rule's error) and sampling `V` while
+     integrating `U` by a 1-D rule as in `ThieleInnesRV`
      (§`ThieleInnesGaiaAstrometry`, Trade-offs).
 4. **Relative astrometry** (separation and position angle, or offsets, of an imaged
    companion from its host). The relative orbit is linear in its Thiele-Innes

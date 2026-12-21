@@ -431,7 +431,7 @@ class TestConvertGaia:
         ti_B = a * B_u
         ti_F = a * F_u
         ti_G = a * G_u
-        ti_X = ThieleInnesGaiaAstrometry(apply_jacobian_correction=False).design_matrix(
+        ti_X = ThieleInnesGaiaAstrometry(orientation_prior="gaussian").design_matrix(
             sin_f,
             cos_f,
             dt,

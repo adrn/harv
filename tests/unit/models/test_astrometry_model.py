@@ -434,7 +434,7 @@ class TestMarginalizedLikelihoodMatchesDenseOracle:
     def test_thiele_innes(self):
         # The Gaussians are the prior here; the exact prior's correction is tested
         # against brute force in test_thiele_innes_exact.py.
-        param = ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
+        param = ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
         marg = ("ra0", "dec0", "pmra", "pmdec", "ti_A", "ti_B", "ti_F", "ti_G")
         nl = {"period": Q(300.0, "day"), "eccentricity": 0.6, "phase_peri": 0.2}
         self._check(param, nl, self._prior(marg), marg)
@@ -470,7 +470,7 @@ class TestScaleParallaxMarginalizesParallaxExactly:
                 1e-8,
             ),
             (
-                ThieleInnesGaiaAstrometry(apply_jacobian_correction=False),
+                ThieleInnesGaiaAstrometry(orientation_prior="gaussian"),
                 {"period": Q(1.0, "yr"), "eccentricity": 0.3, "phase_peri": 0.2},
                 1e-8,
             ),

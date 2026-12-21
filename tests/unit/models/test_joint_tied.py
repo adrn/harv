@@ -382,9 +382,7 @@ def test_rejects_tie_in_single_component_model():
         {
             "rv": RVModel(),
             "astro": AlongScanAstrometryModel(
-                parameterization=ThieleInnesGaiaAstrometry(
-                    apply_jacobian_correction=False
-                )
+                parameterization=ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
             ),
         },
         {
@@ -582,9 +580,7 @@ def test_tie_allowed_into_thiele_innes_without_correction():
         components={
             "rv": RVModel(),
             "astro": AlongScanAstrometryModel(
-                parameterization=ThieleInnesGaiaAstrometry(
-                    apply_jacobian_correction=False
-                )
+                parameterization=ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
             ),
         },
         shared_params=("period", "eccentricity", "phase_peri"),

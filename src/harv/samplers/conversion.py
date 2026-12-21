@@ -4,7 +4,10 @@ This first implementation supports single-component RV and Gaia astrometry
 parameterizations only:
 
 - RV: ``StandardRV <-> SqrtEccRV``, and ``ThieleInnesRV <-> StandardRV``
-- Gaia astrometry: ``StandardGaiaAstrometry <-> ThieleInnesGaiaAstrometry``
+- Gaia astrometry: ``StandardGaiaAstrometry <-> ThieleInnesGaiaAstrometry``, and
+  ``AugmentedThieleInnesGaiaAstrometry -> ThieleInnesGaiaAstrometry`` (and on to
+  ``StandardGaiaAstrometry``); not back, since nothing sets ``ti_u_mixture`` and
+  ``ti_v_mixture``
 
 Parameters not declared by the source parameterization (for example, extension
 parameters such as jitter or polynomial-trend coefficients) are preserved
@@ -26,13 +29,20 @@ from harv.kepler.orbits import (
 )
 from harv.models.parameterizations.base import AbstractParameterization
 from harv.models.parameterizations.gaia import (
+    _Z_NAMES,
+    AugmentedThieleInnesGaiaAstrometry,
     StandardGaiaAstrometry,
     ThieleInnesGaiaAstrometry,
+    _ti_from_z,
 )
 from harv.models.parameterizations.rv import SqrtEccRV, StandardRV, ThieleInnesRV
 
 _RV = (StandardRV, SqrtEccRV)
-_GAIA = (StandardGaiaAstrometry, ThieleInnesGaiaAstrometry)
+_GAIA = (
+    StandardGaiaAstrometry,
+    ThieleInnesGaiaAstrometry,
+    AugmentedThieleInnesGaiaAstrometry,
+)
 
 
 def convert_parameterization(
@@ -92,6 +102,23 @@ def convert_parameterization(
     # parameters) is carried through to the converted output unchanged.
     extra_nl = {k: v for k, v in nonlinear.items() if k not in nonlinear_names}
     extra_lin = {k: v for k, v in linear.items() if k not in linear_names}
+
+    augmented = AugmentedThieleInnesGaiaAstrometry
+    if isinstance(source, augmented) and not isinstance(target, augmented):
+        # z -> (A, B, F, G) is linear; the mixture variables have no counterpart.
+        mixture = ("ti_u_mixture", "ti_v_mixture")
+        nonlinear = {k: v for k, v in nonlinear.items() if k not in mixture}
+        linear = {
+            **{k: v for k, v in linear.items() if k not in _Z_NAMES},
+            **_ti_from_z(linear),
+        }
+        source = ThieleInnesGaiaAstrometry()
+    elif isinstance(target, augmented) and not isinstance(source, augmented):
+        msg = (
+            "Cannot convert to AugmentedThieleInnesGaiaAstrometry: nothing sets "
+            "its ti_u_mixture and ti_v_mixture."
+        )
+        raise NotImplementedError(msg)
 
     if type(source) is type(target):
         base_nl, base_lin = dict(nonlinear), dict(linear)

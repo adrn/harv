@@ -44,6 +44,7 @@ from harv.models.component import (
 )
 from harv.models.extensions.base import ParamInfo
 from harv.models.parameterizations import (
+    AugmentedThieleInnesGaiaAstrometry,
     StandardGaiaAstrometry,
     StandardRV,
     ThieleInnesGaiaAstrometry,
@@ -183,7 +184,10 @@ class JointModel(eqx.Module):
                     f"they share one orbit; {name!r} is "
                     f"{type(comp).__name__}({type(comp.parameterization).__name__})."
                 )
-                if isinstance(comp.parameterization, ThieleInnesGaiaAstrometry):
+                if isinstance(
+                    comp.parameterization,
+                    (ThieleInnesGaiaAstrometry, AugmentedThieleInnesGaiaAstrometry),
+                ):
                     msg += (
                         " To start from a Thiele-Innes fit, convert its samples "
                         "with Samples.thiele_innes_to_campbell() first."

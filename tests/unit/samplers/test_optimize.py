@@ -713,7 +713,7 @@ def ti_sampler(ti_data_and_truth):
         },
     )
     model = AlongScanAstrometryModel(
-        parameterization=ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
+        parameterization=ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
     )
     return NumpyroSampler(prior, model)
 
@@ -934,7 +934,7 @@ def bh3_ti_sampler(bh3_like_data_and_truth):
         },
     )
     model = AlongScanAstrometryModel(
-        parameterization=ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
+        parameterization=ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
     )
     return NumpyroSampler(prior, model)
 
@@ -1016,7 +1016,7 @@ class TestNumpyroSamplerOptimizeThieleInnesSubOrbit:
         dt_yr = data.time.value / 365.25
         pf = data.parallax_factor
 
-        param = ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
+        param = ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
         X = param.design_matrix(
             sin_f, cos_f, dt_yr, sin_psi, cos_psi, pf, {"eccentricity": ecc}
         )

@@ -50,12 +50,19 @@ With NUTS, the extra dimensions cost much less, so the per-call cost weighs more
 `StandardGaiaAstrometry` can be faster per step for a well-detected orbit. On the other
 hand, its angles have the $(\omega + \pi, \Omega + \pi)$ mirror mode and, near face-on,
 a ridge along which only $\omega + \Omega$ is constrained, and NUTS does not move
-between such modes well. The Thiele-Innes parameterization has neither problem. We
-have not yet benchmarked the two against each other on time to a fixed ESS, so if
-speed matters for your data set, it is worth trying both on a few representative
-sources.
+between such modes well. The Thiele-Innes parameterization has neither problem.
 
-`ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)` skips the numerical
+`AugmentedThieleInnesGaiaAstrometry` sits between the two. It has the same prior
+again, but it samples the two variables of the orientation prior's scale mixture
+instead of integrating them, so its likelihood is as cheap as the plain linear
+marginalization, at the cost of five sampled parameters instead of three. Those two
+extra parameters are broad unless the orbit is much larger than the prior scale
+`sigma_a0` sets, so for weak and moderate signals they should cost the rejection
+sampler little. We have not yet benchmarked the three against each other on time to a
+fixed ESS, so if speed matters for your data set, it is worth trying them on a few
+representative sources.
+
+`ThieleInnesGaiaAstrometry(orientation_prior="gaussian")` skips the numerical
 integration and is as fast as the plain linear marginalization, but it then uses
 independent Gaussian priors on the four Thiele-Innes constants, which is a different
 prior on the physical orbit. The difference is largest exactly where the prior matters:

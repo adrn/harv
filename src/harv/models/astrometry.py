@@ -21,6 +21,7 @@ from harv.models.extensions.base import AbstractExtension, ParamInfo
 from harv.models.extensions.perspective import PerspectiveAcceleration
 from harv.models.parameterizations.fourier import FourierGaiaAstrometry
 from harv.models.parameterizations.gaia import (
+    AugmentedThieleInnesGaiaAstrometry,
     StandardGaiaAstrometry,
     ThieleInnesGaiaAstrometry,
 )
@@ -55,7 +56,10 @@ class AlongScanAstrometryModel(AbstractComponentModel):
     """
 
     parameterization: (
-        StandardGaiaAstrometry | ThieleInnesGaiaAstrometry | FourierGaiaAstrometry
+        StandardGaiaAstrometry
+        | ThieleInnesGaiaAstrometry
+        | AugmentedThieleInnesGaiaAstrometry
+        | FourierGaiaAstrometry
     ) = StandardGaiaAstrometry()
     extensions: tuple[AbstractExtension, ...] = ()
     _: KW_ONLY

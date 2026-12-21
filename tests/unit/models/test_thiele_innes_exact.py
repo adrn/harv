@@ -88,8 +88,9 @@ def _data(a, inc, err, baseline, seed=1):
 
 
 def _model(correct=True):
+    orientation = "exact" if correct else "gaussian"
     return AlongScanAstrometryModel(
-        parameterization=ThieleInnesGaiaAstrometry(apply_jacobian_correction=correct)
+        parameterization=ThieleInnesGaiaAstrometry(orientation_prior=orientation)
     )
 
 

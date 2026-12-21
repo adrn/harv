@@ -290,12 +290,12 @@ class TestThieleInnesGaiaAstrometry:
     def test_exact_prior_on_by_default(self):
         """The exact physical prior is the default (spec §ThieleInnesGaiaAstrometry)."""
         p = ThieleInnesGaiaAstrometry()
-        assert p.apply_jacobian_correction is True
+        assert p.orientation_prior == "exact"
         assert p.applies_linear_prior_correction is True
 
-    def test_apply_jacobian_correction_disabled_returns_none(self):
+    def test_gaussian_orientation_prior_returns_none(self):
         """With the switch off, linear_log_prior_correction returns None."""
-        p = ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
+        p = ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
         assert p.applies_linear_prior_correction is False
         assert p.linear_log_prior_correction(_post({})) is None
 

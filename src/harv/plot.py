@@ -22,6 +22,7 @@ from harv.custom_types import BatchQTime, NQAny, NTime, ScalarQTime
 from harv.data import AlongScanAstrometryData, RVData, SourceData, SystemData
 from harv.models.extensions.multi_survey import MultiSurveyOffset
 from harv.models.extensions.multi_survey_jitter import MultiSurveyJitter
+from harv.models.parameterizations.gaia import _Z_NAMES
 from harv.samplers import Samples
 
 # Default styles:
@@ -1110,16 +1111,18 @@ def plot_gaia_sky_orbit(
     }
 
     # Display unit: take from the orbit-amplitude linear param if present.
-    if "semi_major_axis" in linear_unit_map:
-        sma_unit = linear_unit_map["semi_major_axis"]
-    elif "ti_A" in linear_unit_map:
-        sma_unit = linear_unit_map["ti_A"]
-    else:
+    amp = next(
+        (n for n in ("semi_major_axis", "ti_A", _Z_NAMES[0]) if n in linear_unit_map),
+        None,
+    )
+    if amp is None:
         msg = (
-            "plot_gaia_sky_orbit: samples must contain either 'semi_major_axis' "
-            "(Standard) or 'ti_A' (Thiele-Innes) linear params."
+            "plot_gaia_sky_orbit: samples must contain 'semi_major_axis' "
+            "(Standard), 'ti_A' (Thiele-Innes) or 'ti_z_plus_real' (augmented "
+            "Thiele-Innes) linear params."
         )
         raise ValueError(msg)
+    sma_unit = linear_unit_map[amp]
 
     period_q = nl["period"]  # Q[time]
     phase_peri_v = float(ustrip(AllowValue, "", samples["phase_peri"][0]))
