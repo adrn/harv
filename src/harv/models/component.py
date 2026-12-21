@@ -677,7 +677,9 @@ class AbstractComponentModel(eqx.Module):
         # JointModel routes them). Marginalized names without priors are ignored
         # here, as always, except for a parameterization whose exact prior is a
         # correction to the marginalization: it would silently go without it.
-        if marginalized_names:
+        if linear_priors is not None:
+            _require_amplitudes_marginalized(self.parameterization, ())
+        elif marginalized_names:
             _require_linear_priors(self.parameterization, linear_priors)
         if linear_values is None:
             nonlinear_values, linear_values = self._extract_explicit_linear_values(
