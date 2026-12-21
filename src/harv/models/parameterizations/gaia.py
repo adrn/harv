@@ -66,24 +66,29 @@ _TI_TO_Z = 0.5 * np.array(
     ]
 )
 # Quadrature for ThieleInnesGaiaAstrometry's exact prior (docs/spec.md
-# §ThieleInnesGaiaAstrometry), see _ti_outer and _ti_inner. Gauss-Legendre orders of
-# the outer (U) linear and 1/U panels, and of the inner linear, 1/s and ln s panels:
-# ~10^3 nodes, within 1e-4 nats of adaptive quadrature
-# (tests/unit/models/test_thiele_innes_exact.py). numpy, so only the node values are
-# fixed at import.
-# ponytail: fixed orders (~1.2e3 nodes): ~1e-5 in ln Z for realistic cases, degrading
-# at a0 >~ 4 sigma_a; lower orders save only ~25% of total cost. Add one static field
-# (e.g. prior_quadrature) if at-scale runs need it; apply_jacobian_correction=False is
-# the fast path today.
-_TI_ORDERS = {"u_lin": 3, "u_inv": 5, "s_lin": 3, "s_inv": 6, "s_ln": 6}
+# §ThieleInnesGaiaAstrometry): Gauss-Legendre panels of _TI_N nodes whose edges follow
+# the integrand. Outer (U, _ti_outer): _TI_K probes of the log-integrand, max over
+# the x in _TI_PROBE_X and the large-amplitude peak, set _TI_G_U ln-U panels over
+# where it is within _TI_Y_SIG nats of its top, edges where it crosses _TI_LEVELS_U
+# below the top, and a linear panel below where it is _TI_Y_CUT down. Inner (x at
+# each U, _ti_inner_panels): _TI_G_S ln-s panels per half above its pair's effective
+# posterior width, edges at the data cut-off levels _TI_LEVELS_S, and edges _TI_PEAK
+# widths either side of the large-amplitude peak. 40 x 110 nodes; numpy, so only the
+# node values are fixed at import.
+# ponytail: fixed sizes (4.4e3 nodes, ~2x the old rule's time in a large vmap, less
+# under grad): <= 1e-4 nats from brute force for |m| <= 15, cond(S) <= 1e8 and
+# z+/z- correlations up to 1 - 1e-8, ~1e-6 on realistic posteriors
+# (tests/unit/models/test_thiele_innes_exact.py). Add a static accuracy field if
+# at-scale runs need the speed; apply_jacobian_correction=False is the fast path.
+_TI_N = 5
 _TI_GL = {
     n: (0.5 * (1.0 + x), 0.5 * w)
-    for n in set(_TI_ORDERS.values())
+    for n in (_TI_N,)
     for x, w in [np.polynomial.legendre.leggauss(n)]
 }
-# Data cut-off exponents (in units of |m|^2 / 2 s^2) at which panel edges sit, and
-# the fraction of the inner range past which it switches from 1/s to ln s.
-_TI_Y_CUT, _TI_Y_MID, _TI_SPLIT = 20.0, 4.0, 0.25
+_TI_K, _TI_PROBE_X = 48, (0.03, np.pi / 8, np.pi / 4, 3 * np.pi / 8, np.pi / 2 - 0.03)
+_TI_G_U, _TI_LEVELS_U, _TI_Y_SIG, _TI_Y_CUT = 4, (3.0,), 15.0, 45.0
+_TI_G_S, _TI_LEVELS_S, _TI_PEAK = 3, (2.0, 6.0, 15.0), (1.5, 3.5, 7.0)
 # Principal minors of the 4x4 z-block: for each size, the kept indices of every
 # subset and the flat (j, k) slot (j, k = how many of the dropped indices are z+,
 # z-) of the 3x3 coefficient matrix it adds to; see _ti_coeffs.
@@ -740,8 +745,9 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
         ``D = diag(d_+, d_+, d_-, d_-)``, ``d_+ = U^2 V``, ``d_- = U^2 (1 - V)``,
         and the expectation over ``U ~ Uniform(0, 1)``, ``V ~ Beta(1/2, 1/2)``, by
         fixed quadrature (``docs/spec.md`` §ThieleInnesGaiaAstrometry). ``None`` when
-        the exact prior is off or no constant is marginalized (all fixed); raises when
-        only some are.
+        the exact prior is off or no constant is marginalized (all fixed by ``Delta``
+        priors, the only such case the models let through); raises when only some
+        are.
 
         Examples
         --------
@@ -847,13 +853,19 @@ def _ti_problem(posterior: LinearPosterior) -> _TIProblem:
     )
     to_z = jnp.asarray(_TI_TO_Z) / sigma_a
     cross = posterior.cov[:, idx] @ to_z.T
+    S = to_z @ cross[idx]
+    # A posterior pinning a combination of z+ and z- to rounding (correlation within
+    # ~1e-15 of 1, or exactly singular) leaves minors and Schur complements that
+    # round to <= 0. A floor of 1e-14 of the largest variance keeps them positive,
+    # far above rounding and far below any width the data can resolve.
+    floor = jax.lax.stop_gradient(1e-14 * jnp.max(jnp.abs(jnp.diagonal(S))) + 1e-300)
     return _TIProblem(
         idx,
         posterior.mean,
         posterior.cov,
         to_z,
         to_z @ posterior.mean[idx],
-        to_z @ cross[idx],
+        S + floor * jnp.eye(4),
         cross,
         trunc,
         c,
@@ -940,148 +952,266 @@ def _ti_all_coeffs(prob: _TIProblem) -> tuple[jax.Array, ...]:
     return _ti_coeffs(prob.S, pairs)
 
 
+class _TIRule(NamedTuple):
+    """Per-evaluation node-placement data of the ``(U, V)`` rule (no gradient).
+
+    For each pair ``p`` (leading axis; 0: ``z+``, 1: ``z-``) the effective 2x2
+    posterior of :func:`_ti_pair` is ``mean = m_p - v (c / (lam + B))`` and ``cov =
+    S_pp - v diag(1 / (lam + B)) v^T``, with ``lam``, ``q`` the eigenpairs of the
+    other pair's block, ``v = S_pq q`` and ``c = q^T m_q``: elementwise in ``B``.
+    """
+
+    m_p: jax.Array  # (2, 2)
+    S_pp: jax.Array  # (2, 2, 2)
+    v: jax.Array  # (2, 2, 2): [pair, component, eigenvector]
+    lam: jax.Array  # (2, 2)
+    c: jax.Array  # (2, 2)
+    k_peak: jax.Array  # (2 * len(_TI_PEAK),) the peak's edges as _ti_inner_panels keys
+    offset: jax.Array  # the largest probed log-integrand
+
+
 def _ti_panels(
-    kind: str, a: jax.Array, b: jax.Array, n: int
+    a: jax.Array, b: jax.Array, lin: jax.Array
 ) -> tuple[jax.Array, jax.Array]:
     """Gauss-Legendre nodes ``s`` and weights ``ds`` on the panels ``[a, b]``.
 
-    ``kind`` is the variable the rule is uniform in: ``"lin"`` (``s``), ``"inv"``
-    (``1/s``; ``a``, ``b`` then bound ``1/s``) or ``"ln"`` (``ln s``). A trailing
-    node axis is appended to the broadcast shape of ``a``, ``b``.
+    Uniform in ``s`` where ``lin``, else in ``ln s`` (``0 < a``). Flat ``(k * n,)``
+    outputs for ``k`` panels.
     """
-    t, w = _TI_GL[n]
-    a, b = a[..., None], b[..., None]
-    if kind == "lin":
-        return a + (b - a) * t, (b - a) * w
-    if kind == "inv":
-        v = a + (b - a) * t
-        return 1 / v, (b - a) * w / v**2
-    la, lb = jnp.log(a), jnp.log(b)
-    s = jnp.exp(la + (lb - la) * t)
-    return s, (lb - la) * w * s
+    t, w = _TI_GL[_TI_N]
+    lin = lin | (a <= 0)  # a panel from 0 is linear, whatever rounding said
+    a, b, lin = a[:, None], b[:, None], lin[:, None]
+    la, lb = jnp.log(jnp.where(lin, b, a)), jnp.log(b)  # log finite where a = 0
+    s_ln = jnp.exp(la + (lb - la) * t)
+    s = jnp.where(lin, a + (b - a) * t, s_ln)
+    ws = jnp.where(lin, (b - a) * w, (lb - la) * w * s_ln)
+    # Rounding can leave a degenerate panel a hair negative: weight it zero.
+    return s.reshape(-1), jnp.maximum(ws, 0.0).reshape(-1)
 
 
-def _ti_cut(mm: jax.Array, top: jax.Array | float, y: float) -> jax.Array:
-    """Scale ``s <= top`` below which ``exp(-|m|^2 / 2 s^2)`` is ``e^-y`` of its top."""
-    return mm * top / jnp.sqrt(mm**2 + 2 * y * top**2)
+def _ti_crossings(
+    t: jax.Array, psi: jax.Array, levels: jax.Array
+) -> tuple[jax.Array, jax.Array]:
+    """First rising and last falling ``t`` where ``psi`` crosses each of ``levels``.
+
+    ``psi`` is sampled on the grid ``t``; interpolated linearly, and the grid ends
+    where it never does.
+    """
+    k = t.size
+    above = psi[None, :] >= levels[:, None]
+    first = jnp.argmax(above, axis=1)
+    last = k - 1 - jnp.argmax(above[:, ::-1], axis=1)
+
+    def at(i: jax.Array, j: jax.Array) -> jax.Array:
+        pa, pb = psi[i], psi[j]
+        f = jnp.clip((levels - pa) / jnp.where(pb != pa, pb - pa, 1.0), 0.0, 1.0)
+        return t[i] + f * (t[j] - t[i])
+
+    return at(jnp.maximum(first - 1, 0), first), at(last, jnp.minimum(last + 1, k - 1))
 
 
-def _ti_block_scales(
-    m: jax.Array, S: jax.Array, i: int
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """``|m|`` and the smallest and largest posterior std of the 2x2 block at ``i``."""
-    a, b, c = S[i, i], S[i, i + 1], S[i + 1, i + 1]
+def _ti_std2(A: jax.Array) -> jax.Array:
+    """The two standard deviations (ascending, last axis) of 2x2 covariances."""
+    a, b, c = A[..., 0, 0], A[..., 0, 1], A[..., 1, 1]
     mid, h = 0.5 * (a + c), jnp.hypot(0.5 * (a - c), b)
+    # Absolute floor: mid itself can round to <= 0 for a pinned direction.
+    floor = 1e-30 * jnp.abs(mid[..., None]) + 1e-300
+    return jnp.sqrt(jnp.maximum(jnp.stack([mid - h, mid + h], -1), floor))
+
+
+def _ti_pair(
+    m: jax.Array, S: jax.Array, p: int
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Pair ``p``'s (0: ``z+``, 1: ``z-``) posterior given the other's extra prior.
+
+    When the other pair ``q`` has prior variance ``B`` on top of the reference, pair
+    ``p`` has mean ``m_p - v (c / (lam + B))`` and covariance ``S_pp - v diag(1 /
+    (lam + B)) v^T``: the effective 2x2 problem of the inner rule. Returns ``(m_p,
+    S_pp, v, lam, c)``; ``B = inf`` is the marginal, ``B = 0`` the conditional.
+    """
+    i, j = (0, 2) if p == 0 else (2, 0)
+    lam, q = jnp.linalg.eigh(S[j : j + 2, j : j + 2])
+    lam = jnp.maximum(lam, 1e-30 * jnp.abs(lam[-1]) + 1e-300)  # 1 / (lam + 0) used
     return (
-        jnp.hypot(m[i], m[i + 1]),
-        jnp.sqrt(jnp.maximum(mid - h, 1e-30 * mid)),
-        jnp.sqrt(mid + h),
+        m[i : i + 2],
+        S[i : i + 2, i : i + 2],
+        S[i : i + 2, j : j + 2] @ q,
+        lam,
+        q.T @ m[j : j + 2],
     )
+
+
+def _ti_pair_at(rule: _TIRule, B: jax.Array | float) -> tuple[jax.Array, jax.Array]:
+    """Both pairs' effective means ``(2, 2)`` and covariances ``(2, 2, 2)`` at ``B``."""
+    w = 1 / (rule.lam + B)  # (pair, eigenvector)
+    mean = rule.m_p - jnp.sum(rule.v * (rule.c * w)[:, None, :], axis=-1)
+    vw = rule.v * w[:, None, :]
+    cov = rule.S_pp - jnp.sum(vw[:, :, None, :] * rule.v[:, None, :, :], axis=-1)
+    return mean, cov
 
 
 def _ti_outer(
-    m: jax.Array, S: jax.Array
-) -> tuple[jax.Array, jax.Array, tuple[tuple[jax.Array, ...], ...]]:
-    r"""Outer (``U``) nodes and weights of the ``(U, V)`` rule, and the pairs' scales.
+    prob: _TIProblem, coeffs: tuple[jax.Array, ...]
+) -> tuple[jax.Array, jax.Array, _TIRule]:
+    r"""Outer (``U``) nodes and weights of the ``(U, V)`` rule, and the inner data.
 
     The rule is in polar coordinates ``V = sin^2 x`` (uniform ``x``, so no Beta
     endpoint singularity): this outer rule in ``U``, and per ``U`` node the inner
-    rule of :func:`_ti_inner`. Each axis is Gauss-Legendre in ``s`` below its
-    smallest scale (where the data cut-off ``exp(-|m|^2 / 2 s^2)`` reaches ``e^-20``,
-    or half the posterior width), then in ``1/s``, where a Gaussian cut-off and
-    power-law tails are smooth, with edges at the pairs' ``|m|`` and widths. Node
+    rule of :func:`_ti_inner_panels`. The integrand changes at the posterior's
+    scales (every eigen-, pair and conditional width, so correlations between the
+    pairs count), at the data cut-offs ``exp(-|m|^2 / 2 U^2)``, and far from the
+    origin it peaks sharply at ``U -> 1``. So ``_TI_K`` probes of the log-integrand
+    (max over a few ``x``), spaced in ``ln(U / (1 - U))`` from below the smallest
+    scale to ``1 - U = 1 / 20 (|m_+| + |m_-|)^2``, place ln-``U`` panels: evenly
+    over where it is within ``_TI_Y_SIG`` of its top, plus edges where it crosses
+    ``_TI_LEVELS_U`` below the top, and one linear panel below where it is
+    ``_TI_Y_CUT`` down (or below the smallest scale, where it is flat). Node
     placement carries no gradient.
     """
-    m, S = jax.lax.stop_gradient(m), jax.lax.stop_gradient(S)
-    pairs = (_ti_block_scales(m, S, 0), _ti_block_scales(m, S, 2))
-    mt = jnp.linalg.norm(m)
-    lo1 = [jnp.maximum(_ti_cut(mm, 1.0, _TI_Y_CUT), wl / 2) for mm, wl, _ in pairs]
-    hi1 = [
-        jnp.maximum(jnp.maximum(lo, mm), wh)
-        for lo, (mm, _, wh) in zip(lo1, pairs, strict=True)
-    ]
-    lo_u = jnp.clip(
-        jnp.maximum(jnp.minimum(*lo1), _ti_cut(mt, 1.0, _TI_Y_CUT)), 1e-12, 1.0
+    m, S = jax.lax.stop_gradient(prob.m), jax.lax.stop_gradient(prob.S)
+    lam = jnp.linalg.eigvalsh(S)
+    m_p, S_pp, v, lam_q, c = (
+        jnp.stack(a) for a in zip(*(_ti_pair(m, S, p) for p in (0, 1)), strict=True)
     )
-    mids = jnp.stack([jnp.maximum(*lo1), hi1[0], hi1[1], _ti_cut(mt, 1.0, _TI_Y_MID)])
+    rule = _TIRule(m_p, S_pp, v, lam_q, c, jnp.zeros(2 * len(_TI_PEAK)), jnp.zeros(()))
+    scales = jnp.concatenate(
+        [
+            jnp.sqrt(jnp.maximum(lam, 1e-30 * jnp.abs(lam[-1]) + 1e-300)),
+            _ti_std2(rule.S_pp).reshape(-1),  # marginal pair widths
+            _ti_std2(_ti_pair_at(rule, 0.0)[1]).reshape(-1),  # and conditional
+        ]
+    )
+    s_min = jnp.min(scales)
+    rp, rm = jnp.hypot(m[0], m[1]), jnp.hypot(m[2], m[3])
+    # Far from the origin the integrand peaks at U = 1, V = r+ / (r+ + r-), with
+    # width ~1 / sqrt(h'') in x for h = (r+^2 / sin^2 x + r-^2 / cos^2 x) / 2.
+    x_peak = jnp.arctan2(jnp.sqrt(rp), jnp.sqrt(rm))
+    sn, cs = jnp.maximum(jnp.sin(x_peak), 1e-3), jnp.maximum(jnp.cos(x_peak), 1e-3)
+    h2 = rp**2 * (3 * cs**2 / sn**4 + 1 / sn**2) + rm**2 * (
+        3 * sn**2 / cs**4 + 1 / cs**2
+    )
+    # Probes, in ln(U / (1 - U)) up to 1 - U = 1 / (20 R^2).
+    tau = jnp.linspace(
+        jnp.log(s_min / 4), jnp.log(jnp.maximum((rp + rm) ** 2, 1.0) * 20.0), _TI_K
+    )
+    U = jax.nn.sigmoid(tau)
+    x = jnp.concatenate([jnp.asarray(_TI_PROBE_X), x_peak[None]])
+    lf = jax.lax.stop_gradient(
+        _ti_ln_integrand(
+            prob, coeffs, (U[:, None] * jnp.sin(x)) ** 2, (U[:, None] * jnp.cos(x)) ** 2
+        )
+    )
+    lf = jnp.where(jnp.isfinite(lf), lf, -1e30)  # -inf: the box mass underflowed
+    psi = logsumexp(lf, axis=1) + jnp.log(U) + jnp.log1p(-U)  # per unit tau
+    top = jnp.max(psi)
+    i_cut = jnp.argmax(psi >= top - _TI_Y_CUT)
+    lo = jnp.clip(jnp.maximum(s_min / 2, U[jnp.maximum(i_cut - 1, 0)]), 1e-12, 0.999)
+    sig_lo, sig_hi = _ti_crossings(tau, psi, top - jnp.asarray([_TI_Y_SIG]))
+    ends = jnp.clip(jax.nn.sigmoid(jnp.concatenate([sig_lo, sig_hi])), lo, 1.0)
+    grid = jnp.exp(
+        jnp.log(ends[0])
+        + (jnp.log(ends[1]) - jnp.log(ends[0])) * jnp.linspace(0, 1, _TI_G_U + 1)
+    )
+    up, down = _ti_crossings(tau, psi, top - jnp.asarray(_TI_LEVELS_U))
     edges = jnp.sort(
-        jnp.concatenate([jnp.ones(1), 1 / jnp.clip(mids, lo_u, 1.0), 1 / lo_u[None]])
+        jnp.concatenate(
+            [
+                jnp.zeros(1),
+                jnp.ones(1),
+                grid,
+                jnp.clip(jax.nn.sigmoid(jnp.concatenate([up, down])), lo, 1.0),
+            ]
+        )
     )
-    u_lin, w_lin = _ti_panels("lin", jnp.zeros(()), lo_u, _TI_ORDERS["u_lin"])
-    u_inv, w_inv = _ti_panels("inv", edges[:-1], edges[1:], _TI_ORDERS["u_inv"])
-    u = jnp.concatenate([u_lin, u_inv.reshape(-1)])
-    wu = jnp.concatenate([w_lin, w_inv.reshape(-1)]) * (2 / np.pi)
-    return u, wu, pairs
+    u, wu = _ti_panels(edges[:-1], edges[1:], jnp.arange(edges.size - 1) == 0)
+    k = jnp.asarray(_TI_PEAK) / jnp.sqrt(h2 + 1.0)
+    x_edges = jnp.clip(jnp.concatenate([x_peak - k, x_peak + k]), 0.0, np.pi / 2)
+    offset = jnp.max(lf)
+    rule = rule._replace(
+        k_peak=jnp.where(
+            x_edges <= np.pi / 4,
+            2 - 1 / jnp.sin(x_edges) ** 2,
+            1 / jnp.cos(x_edges) ** 2 - 2,
+        ),
+        offset=jnp.where(offset > -1e29, offset, 0.0),
+    )
+    return u, wu * (2 / np.pi), rule
 
 
-def _ti_inner(
-    u: jax.Array, pairs: tuple[tuple[jax.Array, ...], ...]
-) -> list[tuple[jax.Array, jax.Array, jax.Array]]:
-    """Inner nodes at one ``U``: groups of ``(d_+, d_-, weight / weight_U)``.
+def _ti_inner_panels(u: jax.Array, rule: _TIRule) -> tuple[jax.Array, ...]:
+    """Inner panels at one ``U``: ``(s_a, s_b, linear, first_half)`` per panel.
 
-    In the smaller scale ``s = U sin x`` (or ``U cos x``) on ``[0, U / sqrt 2]``,
-    with ``dx = ds / sqrt(U^2 - s^2)``: linear below the pair's smallest scale, in
-    ``1/s`` up to a quarter of the range, then in ``ln s``, where the other pair's
-    scale changes.
+    Panels in ``V = sin^2 x`` on ``[0, 1]``, each Gauss-Legendre in the smaller scale
+    ``s = U sin x`` (or ``U cos x``, past ``V = 1/2``), with ``dx = ds / sqrt(U^2 -
+    s^2)``. In the half where ``z+`` (``z-``) has the smaller prior variance ``s^2``,
+    the other's is at least ``U^2 / 2``, so that pair sees an effective 2x2 posterior
+    (:func:`_ti_pair`) whose widths and mean set the panels: linear below half its
+    smallest width (where the integrand is flat), ``_TI_G_S`` ln-``s`` panels above,
+    and edges where its data cut-off is ``_TI_LEVELS_S`` below the top. Plus edges
+    at ``_TI_PEAK`` widths around the large-amplitude peak. Elementwise but for one
+    small sort, as it runs once per outer node.
     """
     top = u / np.sqrt(2.0)
-    split = _TI_SPLIT * top
-    groups = []
-    for pair, (mm, wl, wh) in enumerate(pairs):
-        lo = jnp.clip(
-            jnp.maximum(_ti_cut(mm, top, _TI_Y_CUT), wl / 2), 1e-12 * top, split
+    mean, cov = _ti_pair_at(rule, 0.5 * u**2 / (1 - 0.5 * u**2))
+    sd = _ti_std2(cov)  # (pair, 2)
+    lo = jnp.clip(sd[:, 0] / 2, 1e-12 * top, top)  # (pair,)
+    # where |mean|^2 / 2 (sd^2 + s^2) is a level above its value at the top
+    lv, r2, v = jnp.asarray(_TI_LEVELS_S), jnp.sum(mean**2, -1), sd[:, 1] ** 2
+    cut2 = 1 / (2 * lv / jnp.maximum(r2, 1e-300)[:, None] + 1 / (v + top**2)[:, None])
+    cut = jnp.clip(jnp.sqrt(jnp.maximum(cut2 - v[:, None], 0.0)), lo[:, None], top)
+    t = jnp.linspace(0.0, 1.0, _TI_G_S + 1)
+    grid = jnp.exp(jnp.log(lo)[:, None] * (1 - t) + jnp.log(top) * t)
+    # Sort key, increasing in x and exact near both ends: 2 - U^2 / s^2 in the first
+    # half (-inf at x = 0, 0 at pi/4), U^2 / s^2 - 2 in the second (inf at pi/2).
+    q = (u / jnp.concatenate([grid, cut], -1)) ** 2
+    key = jnp.sort(
+        jnp.concatenate(
+            [jnp.asarray([-jnp.inf, 0.0, jnp.inf]), 2 - q[0], q[1] - 2, rule.k_peak]
         )
-        hi = jnp.clip(jnp.maximum(jnp.maximum(lo, mm), wh), lo, split)
-        s_inv, w_inv = _ti_panels(
-            "inv",
-            jnp.stack([1 / split, 1 / hi]),
-            jnp.stack([1 / hi, 1 / lo]),
-            _TI_ORDERS["s_inv"],
-        )
-        for s, ws in (
-            _ti_panels("lin", jnp.zeros(()), lo, _TI_ORDERS["s_lin"]),
-            (s_inv.reshape(-1), w_inv.reshape(-1)),
-            _ti_panels("ln", split, top, _TI_ORDERS["s_ln"]),
-        ):
-            small, big = s**2, u**2 - s**2
-            w = ws / jnp.sqrt(big)
-            groups.append((small, big, w) if pair == 0 else (big, small, w))
-    return groups
+    )
+    ka, kb = key[:-1], key[1:]
+    first = kb <= 0  # the half where z+ is the small pair
+    sa = u / jnp.sqrt(jnp.where(first, 2 - ka, kb + 2))
+    sb = u / jnp.sqrt(jnp.where(first, 2 - kb, ka + 2))
+    return sa, sb, sb <= jnp.where(first, lo[0], lo[1]) * (1 + 1e-9), first
+
+
+def _ti_inner_nodes(
+    u: jax.Array, sa: jax.Array, sb: jax.Array, lin: jax.Array, first: jax.Array
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Inner nodes ``(d_+, d_-, weight / weight_U)`` on :func:`_ti_inner_panels`."""
+    s, ws = _ti_panels(sa, sb, lin)
+    small, big = s**2, u**2 - s**2
+    first = jnp.repeat(first, _TI_N)
+    return (
+        jnp.where(first, small, big),
+        jnp.where(first, big, small),
+        ws / jnp.sqrt(big),
+    )
 
 
 def _ti_ln_correction(prob: _TIProblem) -> jax.Array:
     r"""``ln E_{U,V}[Z(U, V)] - ln Z_ref`` by the fixed rule of :func:`_ti_outer`.
 
-    A scan over the outer nodes, so a batch never holds every node at once, summing
-    in linear space against a per-call offset: the largest log-integrand at a few
-    fixed probe points. The integrand is a convex combination of minors over the
-    Savage-Dickey-like ``det``, so no node exceeds the offset by more than a few tens
-    of nats unless the data put the orbit tens of ``sigma_a`` out, where the clamp
-    only loses what is already ``e^-700``.
+    A scan over the outer panels (``_TI_N`` nodes a step), so a batch never holds
+    every node at once, summing in linear space against the largest probed
+    log-integrand. Nodes resolve the peak the probes bracket, so none exceeds it by
+    more than a few nats; the clamp only guards overflow.
     """
     coeffs = _ti_all_coeffs(prob)
-    probe = jnp.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.5, 0.5], [0.25, 0.25]])
-    offset = jax.lax.stop_gradient(
-        jnp.max(_ti_ln_integrand(prob, coeffs, probe[:, 0], probe[:, 1]))
-    )
-    offset = jnp.where(jnp.isfinite(offset), offset, 0.0)  # all -inf: total is 0
-    u, wu, pairs = _ti_outer(prob.m, prob.S)
+    u, wu, rule = _ti_outer(prob, coeffs)
 
     def body(total: jax.Array, uw: tuple[jax.Array, jax.Array]) -> tuple:
-        u_i, w_i = uw
-        inner = sum(
-            jnp.sum(
-                w
-                * jnp.exp(
-                    jnp.minimum(_ti_ln_integrand(prob, coeffs, dp, dm) - offset, 700.0)
-                )
-            )
-            for dp, dm, w in _ti_inner(u_i, pairs)
-        )
-        return total + w_i * inner, None
+        u_p, w_p = uw
+        panels = jax.vmap(_ti_inner_panels, (0, None))(u_p, rule)
+        dp, dm, w = jax.vmap(_ti_inner_nodes)(u_p, *panels)
+        ln_f = _ti_ln_integrand(prob, coeffs, dp, dm) - rule.offset
+        inner = jnp.sum(w * jnp.exp(jnp.minimum(ln_f, 700.0)), axis=-1)
+        return total + jnp.sum(w_p * inner), None
 
-    total, _ = jax.lax.scan(body, jnp.zeros((), dtype=prob.m.dtype), (u, wu))
-    return jnp.log(total) + offset
+    uw = (u.reshape(-1, _TI_N), wu.reshape(-1, _TI_N))
+    total, _ = jax.lax.scan(body, jnp.zeros((), dtype=prob.m.dtype), uw)
+    return jnp.log(total) + rule.offset
 
 
 def _ti_sample(
@@ -1099,11 +1229,10 @@ def _ti_sample(
     ``cov - cross (S + E_i)^-1 cross^T``.
     """
     coeffs = _ti_all_coeffs(prob)
-    u, wu, pairs = _ti_outer(prob.m, prob.S)
-    groups = jax.vmap(_ti_inner, (0, None))(u, pairs)
-    dp = jnp.concatenate([g[0].reshape(-1) for g in groups])
-    dm = jnp.concatenate([g[1].reshape(-1) for g in groups])
-    w = jnp.concatenate([(wu[:, None] * g[2]).reshape(-1) for g in groups])
+    u, wu, rule = _ti_outer(prob, coeffs)
+    panels = jax.vmap(_ti_inner_panels, (0, None))(u, rule)
+    dp, dm, w = jax.vmap(_ti_inner_nodes)(u, *panels)
+    dp, dm, w = dp.reshape(-1), dm.reshape(-1), (wu[:, None] * w).reshape(-1)
     ln_w = jnp.log(w) + _ti_ln_integrand(prob, coeffs, dp, dm)
     # Every node -inf (the reference box mass underflowed): log_prob is -inf, so
     # the draw is rejected; equal weights keep it finite, as for the generalized

@@ -6,6 +6,7 @@ analytically) averaged over a fine, uniform omega grid.
 """
 
 from collections.abc import Iterator
+from typing import ClassVar
 
 import jax
 import jax.numpy as jnp
@@ -487,3 +488,182 @@ def test_extra_model_refuses(fixed, marginalized):
         return
     with pytest.raises(ValueError, match="StandardRV"):
         run()
+
+
+class TestActualMarginalizedSetIsChecked:
+    """Amplitudes requested as marginalized but made explicit later, by a value or a
+    ``Delta`` prior, are refused too: the check reads the marginalized set actually
+    built, on every path (spec §ThieleInnesRV)."""
+
+    ALL = (*_AMPS, "v_sys")
+    VALUES: ClassVar = {n: jnp.asarray(1.0) for n in _AMPS}
+
+    def _calls(self, how):
+        """``(log_prob, sample_conditional_linear)`` thunks for one bypass route."""
+        model, data = RVModel(parameterization=ThieleInnesRV()), _data(*CASES["weak"])
+        nl, extra = NL, {}
+        kw = {"linear_priors": TI_PRIORS, "marginalized_names": self.ALL}
+        if how == "auto_values":  # auto mode: values in the parameter dict
+            kw = {"linear_priors": TI_PRIORS}
+            nl = {**NL, **self.VALUES}
+        elif how == "manual_values":
+            extra = dict(self.VALUES)
+        elif how == "value_and_delta":
+            kw["linear_priors"] = {**TI_PRIORS, "rv_ksinw": dist.Delta(1.0)}
+            extra = {"rv_kcosw": jnp.asarray(1.0)}
+        else:  # one_delta
+            kw["linear_priors"] = {**TI_PRIORS, "rv_ksinw": dist.Delta(1.0)}
+        return (
+            lambda: model.log_prob(nl, data, linear_values=extra or None, **kw),
+            lambda: model.sample_conditional_linear(
+                nl, data, key=jr.key(0), explicit_linear=extra or None, **kw
+            ),
+        )
+
+    # Auto-mode sampling ignores values of marginalized names, so it has no
+    # "auto_values" route.
+    @pytest.mark.parametrize(
+        ("how", "path"),
+        [
+            ("auto_values", 0),
+            *(
+                (how, path)
+                for how in ("manual_values", "value_and_delta", "one_delta")
+                for path in (0, 1)
+            ),
+        ],
+    )
+    def test_refuses(self, how, path):
+        with pytest.raises(ValueError, match="StandardRV"):
+            self._calls(how)[path]()
+
+    @pytest.mark.parametrize("wrap", [False, True], ids=["Delta", "QD_Delta"])
+    @pytest.mark.parametrize("joint", [False, True], ids=["single", "JointModel"])
+    @pytest.mark.parametrize("manual", [False, True], ids=["auto", "manual"])
+    def test_both_fixed_by_delta_is_allowed(self, manual, joint, wrap):
+        """Both fixed: no prior on them is needed, so no correction, in every mode
+        (spec): a finite likelihood, and draws that keep the fixed values."""
+        data = _data(*CASES["weak"])
+        delta = {
+            n: QD(dist.Delta(1.0), "km/s") if wrap else dist.Delta(1.0) for n in _AMPS
+        }
+        priors = {**TI_PRIORS, **delta}
+        model = RVModel(parameterization=ThieleInnesRV())
+        sd = data
+        if joint:
+            sd = SystemData(a=data, b=data)
+            model = hm.JointModel(
+                components={"a": model, "b": RVModel()},
+                shared_params=("period", "eccentricity", "phase_peri"),
+            )
+            priors = {
+                **{f"a.{k}": v for k, v in priors.items()},
+                **{f"b.{k}": v for k, v in STD_PRIORS.items()},
+            }
+        kw = {"linear_priors": priors}
+        if manual:
+            kw["marginalized_names"] = tuple(priors) if joint else self.ALL
+        nl = {**NL, "b.arg_peri": Q(1.0, "rad")} if joint else NL
+        lp = model.log_prob(nl, sd, **kw)
+        out = model.sample_conditional_linear(nl, sd, key=jr.key(0), **kw)
+        out = out["a"] if joint else out
+        assert bool(jnp.isfinite(lp))
+        assert all(float(out[n]) == pytest.approx(1.0) for n in _AMPS)
+
+    def test_marginalizing_without_priors_raises(self):
+        """Marginalized names without linear_priors raise for the exact prior,
+        rather than silently evaluating explicitly without it (review, PR 132)."""
+        data = _data(*CASES["weak"])
+        given = {n: jnp.asarray(1.0) for n in self.ALL}
+        model = RVModel(parameterization=ThieleInnesRV())
+        joint = hm.JointModel(
+            components={"a": model, "b": RVModel()},
+            shared_params=("period", "eccentricity", "phase_peri"),
+        )
+        values = {
+            **NL,
+            "b.arg_peri": Q(1.0, "rad"),
+            "b.rv_semiamp": jnp.asarray(1.0),
+            "b.v_sys": jnp.asarray(1.0),
+            **{f"a.{n}": v for n, v in given.items()},
+        }
+        sd = SystemData(a=data, b=data)
+        calls = (
+            lambda: model.log_prob(
+                NL, data, marginalized_names=self.ALL, linear_values=given
+            ),
+            lambda: model.log_prob(
+                NL, data, marginalized_names=("v_sys",), linear_values=given
+            ),
+            lambda: joint.log_prob(
+                values, sd, marginalized_names=("a.v_sys", "b.v_sys")
+            ),
+        )
+        for call in calls:
+            with pytest.raises(ValueError, match="pass linear_priors"):
+                call()
+        assert bool(jnp.isfinite(model.log_prob(NL, data, linear_values=given)))
+
+    @pytest.mark.parametrize("all_fixed", [True, False], ids=["all", "one"])
+    def test_auto_mode_delta_with_given_values(self, all_fixed):
+        """Auto mode with Delta-fixed amplitudes whose values also sit in the values
+        dict (a posterior row from a fixed run): all fixed gives the Delta-fixed
+        likelihood, as on HEAD; one fixed still raises (review round 8)."""
+        model, data = RVModel(parameterization=ThieleInnesRV()), _data(*CASES["weak"])
+        priors = dict(TI_PRIORS)
+        fixed = _AMPS if all_fixed else _AMPS[:1]
+        priors.update({n: dist.Delta(1.0) for n in fixed})
+        given = {**NL, **{n: jnp.asarray(1.0) for n in fixed}}
+        if all_fixed:
+            want = model.log_prob(NL, data, linear_priors=priors)
+            got = model.log_prob(given, data, linear_priors=priors)
+            assert float(got) == pytest.approx(float(want))
+        else:
+            with pytest.raises(ValueError, match="StandardRV"):
+                model.log_prob(given, data, linear_priors=priors)
+
+    @pytest.mark.parametrize("n_delta", [2, 1])
+    def test_delta_with_empty_marginalized_names(self, n_delta):
+        """marginalized_names=() with priors raises, even with every amplitude
+        Delta-fixed: that call never applies the Delta values (review round 7).
+        All-Delta works where they are applied, through marginalization
+        (test_all_fixed_by_delta_is_allowed)."""
+        model, data = RVModel(parameterization=ThieleInnesRV()), _data(*CASES["weak"])
+        delta = {n: dist.Delta(1.0) for n in _AMPS[:n_delta]}
+        priors = {**TI_PRIORS, **delta}
+        values = {**NL, **self.VALUES, "v_sys": jnp.asarray(1.0)}
+        calls = (
+            lambda: model.log_prob(
+                values, data, linear_priors=priors, marginalized_names=()
+            ),
+            lambda: model.sample_conditional_linear(
+                values, data, key=jr.key(0), linear_priors=priors, marginalized_names=()
+            ),
+        )
+        for call in calls:
+            with pytest.raises(ValueError, match="StandardRV"):
+                call()
+
+    @pytest.mark.parametrize("path", [0, 1], ids=["log_prob", "sample"])
+    def test_joint_model_one_delta_refuses(self, path):
+        """The per-component path (the joint one refuses ThieleInnesRV outright);
+        JointModel drops values of marginalized names, so Delta is its route."""
+        data = _data(*CASES["weak"])
+        model = hm.JointModel(
+            components={"a": RVModel(parameterization=ThieleInnesRV()), "b": RVModel()},
+            shared_params=("period", "eccentricity", "phase_peri"),
+        )
+        priors = {
+            **{f"a.{k}": v for k, v in TI_PRIORS.items()},
+            "a.rv_ksinw": dist.Delta(1.0),
+            **{f"b.{k}": v for k, v in STD_PRIORS.items()},
+        }
+        kw = {"linear_priors": priors, "marginalized_names": tuple(priors)}
+        nl = {**NL, "b.arg_peri": Q(1.0, "rad")}
+        sd = SystemData(a=data, b=data)
+        calls = (
+            lambda: model.log_prob(nl, sd, **kw),
+            lambda: model.sample_conditional_linear(nl, sd, key=jr.key(0), **kw),
+        )
+        with pytest.raises(ValueError, match="StandardRV"):
+            calls[path]()

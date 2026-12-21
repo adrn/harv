@@ -220,17 +220,42 @@ class AbstractParameterization(eqx.Module):
 
 
 def _require_amplitudes_marginalized(
-    parameterization: AbstractParameterization, marginalized_names: tuple[str, ...]
+    parameterization: AbstractParameterization,
+    marginalized_names: tuple[str, ...],
+    delta_fixed: tuple[str, ...] = (),
 ) -> None:
     """Raise unless ``parameterization``'s prior correction can apply.
 
     A parameterization whose exact prior is a correction to the Gaussian
     marginalization (``ThieleInnesRV``, ``ThieleInnesGaiaAstrometry``) needs the
-    corrected linear parameters marginalized; sampled ones would silently get the
-    reference prior instead (spec §ThieleInnesRV, §ThieleInnesGaiaAstrometry).
-    Called wherever the marginalized names are settled; a no-op for every other
-    parameterization.
+    corrected linear parameters marginalized; sampled or given ones would silently
+    get the reference prior instead (spec §ThieleInnesRV,
+    §ThieleInnesGaiaAstrometry). The one exception is all of them fixed by
+    ``Delta`` priors (``delta_fixed``), which needs no prior on them. Called on the
+    marginalized set actually built (``_build_marg_blocks``, which every
+    marginalized path goes through), with ``()`` where nothing is marginalized, and
+    on the requested names in auto mode, where that names the common cause sooner;
+    a no-op for every other parameterization.
     """
     names, msg = parameterization._required_marginalized()
-    if not set(names) <= set(marginalized_names):
+    if not set(names) <= set(marginalized_names) and not set(names) <= set(delta_fixed):
+        raise ValueError(msg)
+
+
+def _require_linear_priors(
+    parameterization: AbstractParameterization, linear_priors: dict | None
+) -> None:
+    """Raise if ``parameterization``'s exact prior would go without ``linear_priors``.
+
+    Its exact prior is a correction to marginalizing its linear parameters, which
+    needs priors; without them the result would silently carry no prior on them.
+    A no-op with priors, and for every other parameterization.
+    """
+    if linear_priors is None and parameterization.applies_linear_prior_correction:
+        msg = (
+            f"{type(parameterization).__name__}'s exact prior needs its linear "
+            "parameters marginalized, which cannot be done without linear_priors: "
+            "pass linear_priors, or use marginalized_names=() for the bare "
+            "likelihood at the given linear values."
+        )
         raise ValueError(msg)

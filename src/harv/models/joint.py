@@ -52,6 +52,7 @@ from harv.models.parameterizations import (
 from harv.models.parameterizations.base import (
     LinearPosterior,
     _require_amplitudes_marginalized,
+    _require_linear_priors,
 )
 from harv.models.rv import RVModel
 from harv.models.ties import TiedPrior, rv_semiamp_per_semi_major_axis, tied
@@ -573,6 +574,29 @@ class JointModel(eqx.Module):
         ]
         return ustrip(unit(target_unit) / unit(units[source[1]]), tie.scale(values))
 
+    def _apply_default_ties(
+        self, comp_nl: dict[str, dict[str, Any]], data: AbstractDatasetContainer
+    ) -> None:
+        """Explicit evaluation (no linear_priors): set each default tie's target.
+
+        A tie in :attr:`default_linear_priors` (e.g. :meth:`for_rv_and_gaia`'s
+        ``K = c a``) is part of the model, so explicit evaluation derives the
+        target from its source's given value, as the marginalized path folds it
+        into the source's column (spec §Tied linear parameters).
+        """
+        ties = self._ties(self.default_linear_priors or None)
+        for (t_comp, t_name), (tie, (s_comp, s_name)) in ties.items():
+            if s_name not in comp_nl[s_comp]:
+                msg = (
+                    f"{t_comp}.{t_name} is tied to {s_comp}.{s_name}; explicit "
+                    f"evaluation needs a value for {s_comp}.{s_name}."
+                )
+                raise ValueError(msg)
+            scale = self._tie_scale(
+                tie, (t_comp, t_name), (s_comp, s_name), comp_nl, data
+            )
+            comp_nl[t_comp][t_name] = scale * comp_nl[s_comp][s_name]
+
     def _base_nonlinear_names(self) -> frozenset[str]:
         """Base (non-extension) nonlinear parameter names across all components."""
         names: set[str] = set()
@@ -711,7 +735,6 @@ class JointModel(eqx.Module):
         self,
         nonlinear_values: dict[str, Any],
         comp_nl: dict[str, dict[str, Any]],
-        per_comp_lp: dict[str, dict[str, Any] | None],
         marginalized_names: dict[str, tuple[str, ...]],
     ) -> None:
         """Copy explicit-linear values from *nonlinear_values* to per-component dicts.
@@ -720,19 +743,19 @@ class JointModel(eqx.Module):
         appear as bare names in *nonlinear_values*. This method routes them to the
         correct component.
         """
+        # Every component, priors or not: without linear_priors this is explicit
+        # evaluation, which needs the given values (else predict uses 0).
         for comp_name, comp in self.components.items():
-            comp_lp = per_comp_lp[comp_name]
-            if comp_lp:
-                explicit_name_set = set(comp._all_linear_names()) - set(
-                    marginalized_names.get(comp_name, ())
-                )
-                for name in comp._all_linear_names():
-                    if name in explicit_name_set:
-                        qualified = f"{comp_name}.{name}"
-                        if qualified in nonlinear_values:
-                            comp_nl[comp_name][name] = nonlinear_values[qualified]
-                        elif name in nonlinear_values:
-                            comp_nl[comp_name][name] = nonlinear_values[name]
+            explicit_name_set = set(comp._all_linear_names()) - set(
+                marginalized_names.get(comp_name, ())
+            )
+            for name in comp._all_linear_names():
+                if name in explicit_name_set:
+                    qualified = f"{comp_name}.{name}"
+                    if qualified in nonlinear_values:
+                        comp_nl[comp_name][name] = nonlinear_values[qualified]
+                    elif name in nonlinear_values:
+                        comp_nl[comp_name][name] = nonlinear_values[name]
 
     def _resolve_component_marginalized_names(
         self,
@@ -840,11 +863,6 @@ class JointModel(eqx.Module):
                     target_comp: (*per_comp_marg[target_comp], target),
                 }
         any_shared_marg = any_shared_marg or bool(ties)
-        # An exact-prior parameterization needs its constants marginalized on
-        # either path; the per-component path also checks, the joint one relies on
-        # this (spec §ThieleInnesRV, §ThieleInnesGaiaAstrometry).
-        for name, comp in self.components.items():
-            _require_amplitudes_marginalized(comp.parameterization, per_comp_marg[name])
         return per_comp_marg, any_shared_marg
 
     def _build_joint_marginalized_linear(  # noqa: C901
@@ -1107,8 +1125,9 @@ class JointModel(eqx.Module):
         data
             Per-component data, indexed by component name.
         linear_priors
-            Flat merged linear-prior dict. ``None`` means treat all linear params as
-            marginalizable.
+            Flat merged linear-prior dict. ``None`` is explicit evaluation at the
+            linear values in ``nonlinear_values``, with default ties applied
+            (spec §Three ``log_prob`` calling conventions).
         marginalized_names
             Optional linear parameter names to marginalize. Component-qualified names
             are accepted (e.g. ``"rv.parallax"`` or just ``"parallax"`` if unambiguous).
@@ -1118,23 +1137,37 @@ class JointModel(eqx.Module):
             Scalar log-likelihood.
         """
         linear_priors = self._merged_linear_priors(linear_priors)
-        per_comp_lp: dict[str, dict[str, Any] | None] = (
-            self._per_component_linear_prior(linear_priors)
-            if linear_priors is not None
-            else dict.fromkeys(self.component_names)
-        )
         shared_nl = self._shared_param_names()
         per_comp_nl = self._per_component_nonlinear_names()
-        per_comp_marg, any_shared_marg = self._resolve_marginalization(
-            marginalized_names, linear_priors
-        )
-
         comp_nl = _split_nl_values(
             nonlinear_values, shared_nl, self.component_names, per_comp_nl
         )
-        self._route_explicit_linear(
-            nonlinear_values, comp_nl, per_comp_lp, per_comp_marg
+        if linear_priors is None:
+            # Explicit evaluation: nothing is marginalized, every given value is
+            # routed (shared ones to each component), default ties applied. Names
+            # the caller asked to marginalize reach each component, which ignores
+            # them unless its exact prior needs priors (spec §Three log_prob
+            # calling conventions).
+            self._route_explicit_linear(nonlinear_values, comp_nl, {})
+            self._apply_default_ties(comp_nl, data)
+            asked = self._resolve_component_marginalized_names(marginalized_names)
+            return jnp.sum(
+                jnp.stack(
+                    [
+                        comp.log_prob(
+                            comp_nl[name],
+                            data[name],
+                            marginalized_names=(asked or {}).get(name, ()),
+                        )
+                        for name, comp in self.components.items()
+                    ]
+                )
+            )
+        per_comp_lp = self._per_component_linear_prior(linear_priors)
+        per_comp_marg, any_shared_marg = self._resolve_marginalization(
+            marginalized_names, linear_priors
         )
+        self._route_explicit_linear(nonlinear_values, comp_nl, per_comp_marg)
 
         if any_shared_marg:
             # Joint path: a single MarginalizedLinear spanning all components,
@@ -1220,9 +1253,7 @@ class JointModel(eqx.Module):
         comp_nl = _split_nl_values(
             nonlinear_values, shared_nl, self.component_names, per_comp_nl
         )
-        self._route_explicit_linear(
-            nonlinear_values, comp_nl, per_comp_lp, per_comp_marg
-        )
+        self._route_explicit_linear(nonlinear_values, comp_nl, per_comp_marg)
 
         if any_shared_marg:
             # Joint path: sample from one big conditional posterior over all
@@ -1361,6 +1392,8 @@ class JointModel(eqx.Module):
         marginalized_names: tuple[str, ...] | None = None,
     ) -> Callable[[], None]:
         """Build a marginalized numpyro model for the joint model."""
+        for comp in self.components.values():
+            _require_linear_priors(comp.parameterization, linear_priors)
         joint = self
         shared = self._shared_param_names()
         per_comp_nl = self._per_component_nonlinear_names()
@@ -1372,6 +1405,12 @@ class JointModel(eqx.Module):
         per_comp_marginalized_names, any_shared_marg = self._resolve_marginalization(
             marginalized_names, linear_priors
         )
+        # At build time, not only when the model is traced (log_prob checks again
+        # on the set actually built).
+        for comp_name, comp in self.components.items():
+            _require_amplitudes_marginalized(
+                comp.parameterization, per_comp_marginalized_names[comp_name]
+            )
 
         # Identify shared linear params that are explicitly sampled (non-Gaussian
         # prior).  These must be sampled exactly *once* at the top of the model
@@ -1488,7 +1527,7 @@ class JointModel(eqx.Module):
                 nonlinear_values, shared, joint.component_names, per_comp_nl
             )
             joint._route_explicit_linear(
-                nonlinear_values, comp_nl, per_comp_lp, per_comp_marginalized_names
+                nonlinear_values, comp_nl, per_comp_marginalized_names
             )
 
             # 5. Compute the marginalized log-likelihood.

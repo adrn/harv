@@ -784,3 +784,36 @@ def test_component_fit_warm_starts_qualified_base_sites():
     )
     assert float(init["astro.cos_i"]) == pytest.approx(0.4)
     assert "cos_i" not in init
+
+
+@pytest.mark.parametrize("marginalized_names", [(), None])
+def test_explicit_evaluation_applies_default_tie(marginalized_names):
+    """No linear_priors: the bare likelihood, with the model's tie K = c a (it
+    used the given or a zero K). Review, PR 132."""
+    model, data = _model(), _data()
+    a = 1.3
+    lin = {
+        "astro.ra0": 0.1,
+        "astro.dec0": -0.2,
+        "astro.pmra": 0.3,
+        "astro.pmdec": 0.1,
+        "astro.semi_major_axis": a,
+        "rv.v_sys": 0.5,
+    }
+    values = {**_values(), **{k: jnp.asarray(v) for k, v in lin.items()}}
+    got = model.log_prob(values, data, marginalized_names=marginalized_names)
+    nl = {k: v for k, v in _values().items() if k != "astro.parallax"}
+    rv_nl = {k: nl[k] for k in ("period", "eccentricity", "phase_peri", "arg_peri")}
+    want = model.components["rv"].log_prob(
+        rv_nl,
+        data["rv"],
+        linear_values={"rv_semiamp": jnp.asarray(_factor(nl) * a), "v_sys": 0.5},
+    ) + model.components["astro"].log_prob(
+        nl,
+        data["astro"],
+        linear_values={
+            **{k.split(".")[1]: jnp.asarray(v) for k, v in lin.items() if "astro" in k},
+            "parallax": jnp.asarray(PARALLAX),
+        },
+    )
+    assert float(got) == pytest.approx(float(want))

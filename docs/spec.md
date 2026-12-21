@@ -1001,14 +1001,25 @@ Gaussian prior on the amplitudes has that shape (two Gaussians give a Rayleigh l
   marginalized path, so wherever it cannot apply harv raises rather than silently
   using the Gaussian amplitudes as the prior:
   - `ValueError` (naming the remedy: marginalize both amplitudes, or use
-    `StandardRV`) whenever `rv_kcosw` and `rv_ksinw` are not both marginalized: a
+    `StandardRV`) whenever linear priors are in play (marginalized or sampled) and
+    `rv_kcosw` and `rv_ksinw` are not both marginalized: a
     `marginalized_names` that omits either, a non-Gaussian prior on either (auto mode
     then samples it), `numpyro_model(..., marginalized=False)` (also for a
     `JointModel` holding a `ThieleInnesRV` component), the `RejectionSampler` or
-    `NumpyroSampler` with such `marginalized_names`, and an `extra_model` that sets
-    either amplitude or leaves them unmarginalized. Inside the correction hooks, a
-    posterior holding neither amplitude (both fixed by `Delta` priors) gets no
-    correction; one holding only one raises.
+    `NumpyroSampler` with such `marginalized_names`, an `extra_model` that sets
+    either amplitude or leaves them unmarginalized, and an amplitude requested as
+    marginalized but then given a value (`linear_values`, `explicit_linear`, or in
+    auto mode the parameter dict) or a `Delta` prior. The check reads the set
+    actually marginalized, once every value and `Delta` prior has taken its name
+    out, on every marginalized path (single component and `JointModel`). The one
+    exception is both amplitudes fixed by `Delta` priors, which needs no prior on
+    them, where the fixed values go through marginalization (auto mode, or both
+    listed in `marginalized_names`): the correction hooks then see a posterior
+    holding neither and apply no correction (one holding only one raises). With
+    `marginalized_names=()` and priors given, it raises: that call never applies
+    the `Delta` values. Explicit evaluation without
+    `linear_priors` is the bare likelihood, with no linear prior at all, so it is
+    not refused (§Three `log_prob` calling conventions).
   - A runtime error (`eqx.error_if`) unless the two amplitudes' reference priors are
     zero-mean with equal scales, the isotropic case the correction covers.
     `default_prior` raises `TypeError` when only one of `rv_kcosw`, `rv_ksinw` is
@@ -1117,19 +1128,36 @@ analogue of `ThieleInnesRV`'s:
   `(d₊, d₋)`, quadratic in each, whose coefficients are principal minors of `S`
   computed once per evaluation. When the data carry no information (`m = 0`,
   `S = I`) the correction is exactly zero.
-- **Quadrature.** `(U, V)` are integrated with fixed Gauss-Legendre panels
+- **Quadrature.** `(U, V)` are integrated with fixed-size Gauss-Legendre panels
   (module constants, so the path stays `jit`/`vmap`/`grad` safe), in polar
   coordinates `V = sin² x` (which removes the Beta endpoint singularities): an outer
-  rule in `U` and, for each `U` node, an inner rule in the smaller of the two scales
-  `s = U sin x` or `U cos x` on `[0, U/√2]`. Panel edges come from each pair's
-  posterior scales (`|m±|` and the widths of `S`'s 2×2 blocks, all under
-  `stop_gradient`): Gauss-Legendre in `s` below the smallest scale, in `1/s` above it
-  (where the data's exponential cut-off is Gaussian and power-law tails are
-  polynomial), and in `ln s` near the top of the inner range. About 10³ nodes; a test
-  pins the result against adaptive quadrature to `≤ 1e-4` nats for posteriors within a
-  few `σ_a` of the origin, including near face-on, edge-on, sub-orbit and
-  non-detection cases. Beyond that (data demanding `a₀ ≳ 4σ_a`, already penalized
-  by several nats) the error grows to `10⁻³`–`10⁻¹` nats.
+  rule in `U` and, for each `U` node, an inner rule in `x`, each panel uniform in the
+  smaller scale `s = U sin x` or `U cos x` (or in `ln s`). Panel edges follow the
+  integrand, all under `stop_gradient`:
+  - *Outer.* A few dozen probes of the log-integrand (max over a few `x`), spaced in
+    `ln(U / (1 − U))` from below the smallest posterior width (every eigen-, pair and
+    conditional width of `S`, so correlations between `z₊` and `z₋` count) to
+    `1 − U ≈ 1 / 20(|m₊| + |m₋|)²`, place `ln U` panels evenly over where the
+    integrand is within 15 nats of its top, with extra edges where it is 3 nats down
+    and a linear panel below where it is negligible (or flat).
+  - *Inner.* In the half of `x` where one pair has the smaller prior variance `s²`,
+    the other's is at least `U²/2`, so the first sees an effective 2×2 posterior
+    (`S`'s block conditioned on that prior); its widths and mean place a linear
+    panel below half its smallest width, `ln s` panels above, and edges at its data
+    cut-off levels. Far from the origin the integrand peaks at `U → 1`,
+    `V = |m₊| / (|m₊| + |m₋|)`, with a width `∝ 1 / |m|` in `x`; edges at a few
+    widths either side of it resolve the peak.
+  About 4.4·10³ nodes. Tests pin the result to `≤ 10⁻⁴` nats against independent
+  references (a dense graded rule, the same expectation written in `z` space, and
+  adaptive quadrature): for posteriors up to `|m| = 15` (data demanding
+  `a₀ = 15σ_a`), conditioning up to `10⁸`, and `z₊`/`z₋` correlations up to
+  `1 − 10⁻⁸`, including near face-on, edge-on, sub-orbit and non-detection cases;
+  realistic posteriors come out within `~10⁻⁶` (measured). `S` is floored at
+  `10⁻¹⁴` of its largest variance, above rounding: a combination of `z` pinned
+  tighter than that (a `z₊`/`z₋` correlation within ~`10⁻¹⁴` of 1, or a singular
+  `S`) is treated as pinned at that level, so the value and its gradient stay
+  finite. With `m = 0` the exact value grows like `ln(1/ε)` as the pinning `ε`
+  tightens, so there it is capped rather than exact.
 - **Posterior draws** use the same representation: the conditional posterior is the
   mixture over the quadrature nodes of the Gaussians obtained by adding precision
   `D⁻¹ − I` on `z`, with weights proportional to the integrand. Draw a node with
@@ -1147,12 +1175,19 @@ analogue of `ThieleInnesRV`'s:
   silently using the reference:
   - `ValueError` (naming the remedy: marginalize all four, use
     `StandardGaiaAstrometry`, or pass `apply_jacobian_correction=False`) whenever the
-    four constants are not all marginalized: a `marginalized_names` that omits any, a
+    four constants are not all marginalized while linear priors are in play
+    (marginalized or sampled): a `marginalized_names` that omits any, a
     non-Gaussian prior on any (auto mode then samples it),
     `numpyro_model(..., marginalized=False)` (also for a `JointModel` holding such a
-    component), and the samplers with such `marginalized_names`. Inside the hooks, a
-    posterior holding none of them (all fixed by `Delta` priors) gets no correction;
-    one holding only some raises.
+    component), the samplers with such `marginalized_names`, and a constant
+    requested as marginalized but then given a value or a `Delta` prior. As for
+    `ThieleInnesRV`, the check reads the set actually marginalized, on every
+    marginalized path; the one exception is all four fixed by `Delta` priors that go
+    through marginalization (auto mode, or listed in `marginalized_names`), where
+    the hooks see none of them and apply no correction (some only raises). With
+    `marginalized_names=()` and priors given, it raises, as for `ThieleInnesRV`.
+    Explicit evaluation without `linear_priors` is the bare likelihood and is not
+    refused, as for `ThieleInnesRV`.
   - A runtime error (`eqx.error_if`) unless the four reference priors are zero-mean
     with equal scales. `default_prior` raises `TypeError` when only some of the four
     are overridden.
@@ -1160,8 +1195,10 @@ analogue of `ThieleInnesRV`'s:
     component may apply a correction (`NotImplementedError` otherwise: two
     components' blocks are correlated, so their corrections do not add). That
     component's correction and draws use the full joint posterior.
-- **Cost.** About 10³ cheap node evaluations per likelihood call, a few µs on a CPU,
-  which is several times the Gaussian marginalization itself for typical Gaia data.
+- **Cost.** About 4.4·10³ cheap node evaluations per likelihood call: ~25 µs per
+  evaluation in a large CPU `vmap` (the rejection sampler), about 15 times the
+  Gaussian marginalization itself for typical Gaia data, and ~0.3 ms for a single
+  value-and-gradient call (NUTS).
 
 With `apply_jacobian_correction=False` no correction is applied and the `ti_*`
 Gaussians *are* the prior (`default_prior` then gives each `N(0, σ_a²)`, as
@@ -1845,7 +1882,19 @@ must be JAX-traceable: no Python branching on parameter *values*. Branching on d
    flat dict containing nonlinear params and any explicit-linear params.
 1. **Manual marginalization**: pass `marginalized_names` to control exactly
    which linear params to marginalize.
-1. **Explicit evaluation**: pass `linear_values` without `marginalized_names`.
+1. **Explicit evaluation**: no `linear_priors`. The bare likelihood at the given
+   linear values, from `linear_values` or, as in auto mode, the values dict (a
+   `JointModel` routes each component's, shared names included, and derives each
+   default tie's target from its source, e.g. `K = c a` for
+   `JointModel.for_rv_and_gaia`); a missing one is `0`. It applies no linear prior,
+   exact or reference, for any parameterization: priors live in the numpyro model
+   and the samplers. Nothing is marginalized, so `marginalized_names` are ignored
+   (a `JointModel` uses each shared linear value in every component that has it),
+   except for a parameterization that applies a linear prior correction
+   (`ThieleInnesRV`, `ThieleInnesGaiaAstrometry`): there a non-empty
+   `marginalized_names` raises `ValueError` naming the fix (pass `linear_priors`,
+   or `marginalized_names=()` for the bare likelihood), as does building a
+   marginalized numpyro model for it without `linear_priors`.
 
 ### Predicting the model at arbitrary times
 

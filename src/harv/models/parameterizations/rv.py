@@ -544,7 +544,8 @@ class ThieleInnesRV(AbstractParameterization):
         with ``(m, S)`` the amplitudes' block of the conditional posterior and
         ``sigma_K`` the reference scale of ``rv_kcosw`` (``docs/spec.md``
         §ThieleInnesRV). ``None`` when neither amplitude is marginalized (both
-        fixed, e.g. by ``Delta`` priors); raises when only one is.
+        fixed by ``Delta`` priors, the only such case the models let through);
+        raises when only one is.
 
         Examples
         --------

@@ -6,9 +6,12 @@ half-normal a_0), integrated as a (U, V) Gaussian scale mixture by fixed quadrat
 The oracles here never use that mixture: the evidence is checked against a brute-force
 integral over (a_0, omega, Omega, cos i) through harv's own ``thiele_innes_unit`` (and
 once through StandardGaiaAstrometry itself), the quadrature against adaptive
-quadrature of the same integrand, and the draws against importance-reweighted
-reference draws.
+quadrature of the same integrand, a dense graded rule, and the same expectation
+written in z space, and the draws against importance-reweighted reference draws and
+that dense rule.
 """
+
+from typing import ClassVar
 
 import jax
 import jax.numpy as jnp
@@ -22,7 +25,7 @@ from scipy import integrate
 from unxt import Q
 
 import harv.models as hm
-from harv.data import SourceData
+from harv.data import RVData, SourceData
 from harv.distributions import QuantityDistribution as QD
 from harv.kepler.orbits import thiele_innes_unit
 from harv.models.astrometry import AlongScanAstrometryModel
@@ -32,6 +35,7 @@ from harv.models.parameterizations.gaia import (
     StandardGaiaAstrometry,
     ThieleInnesGaiaAstrometry,
 )
+from harv.models.rv import RVModel
 from harv.samplers.numpyro import _build_extra_numpyro_model
 from harv.samplers.rejection import RejectionSampler
 from harv.simulate.astrometry import simulate_gaia_epoch_astrometry
@@ -181,6 +185,62 @@ def _z_block(post):
     return R @ m, R @ S @ R.T
 
 
+def _posterior_z(m, S) -> LinearPosterior:
+    """The ``ti_*`` posterior whose ``z / sigma_a`` block is ``N(m, S)`` (sigma_a 1)."""
+    Ri = np.linalg.inv(_TI_TO_Z)
+    return LinearPosterior(
+        TI,
+        jnp.asarray(Ri @ m),
+        jnp.asarray(Ri @ S @ Ri.T),
+        jnp.full(4, np.sqrt(2.0)),
+        jnp.zeros(4),
+    )
+
+
+@jax.jit
+def _correction_z(m, S):
+    """The correction for the z-block ``N(m, S)``, jitted: one compile for all."""
+    post = LinearPosterior(TI, m, S, jnp.full(4, np.sqrt(2.0)), jnp.zeros(4))
+    return ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
+
+
+_correction_z_grad = jax.jit(jax.grad(_correction_z, argnums=(0, 1)))
+
+
+def _correction_at(m, S):
+    post = _posterior_z(m, S)
+    return float(_correction_z(post.mean, post.cov))
+
+
+def _ln_ratio_z(m, S, n=16):
+    """The correction in z space, independent of the (U, V) mixture (spec).
+
+    The physical over reference prior density of ``z / sigma_a`` is
+    ``sqrt(2/pi) exp(-r+ r-) / (r+ r- (r+ + r-))``, ``r+- = |z+-|``; its expectation
+    under ``N(m, S)`` by tensor Gauss-Hermite in ``S``'s eigenbasis. Only for ``N(m,
+    S)`` many widths from ``r+ = 0`` and ``r- = 0``, where that is smooth.
+    """
+    lam, Q = np.linalg.eigh(S)
+    t, w = np.polynomial.hermite_e.hermegauss(n)
+    grid = np.stack(np.meshgrid(*([t] * 4), indexing="ij"), -1).reshape(-1, 4)
+    ln_w = np.log(w / w.sum())[np.indices((n,) * 4).reshape(4, -1)].sum(0)
+    z = m + (grid * np.sqrt(lam)) @ Q.T
+    rp, rm = np.hypot(z[:, 0], z[:, 1]), np.hypot(z[:, 2], z[:, 3])
+    ln_h = -rp * rm - np.log(rp * rm * (rp + rm))
+    return 0.5 * np.log(2 / np.pi) + float(logsumexp(ln_h + ln_w))
+
+
+def _cross_S(eps, *vs: np.ndarray) -> np.ndarray:
+    """Identity squeezed to variance ``eps`` along each (orthonormal) ``v``."""
+    return np.eye(4) - (1 - eps) * sum(np.outer(v, v) for v in vs)
+
+
+_V45 = np.array([1.0, 0.0, 1.0, 0.0]) / np.sqrt(2)  # Re z+ + Re z-: across the pairs
+_V45B = np.array([0.0, 1.0, 0.0, -1.0]) / np.sqrt(2)
+_V22 = np.array([np.cos(np.pi / 8), 0.0, np.sin(np.pi / 8), 0.0])
+_M = np.array([0.3, -0.2, 0.1, 0.4])
+
+
 @pytest.fixture(scope="module")
 def posteriors():
     return {name: _reference_posterior(_data(*case)) for name, case in CASES.items()}
@@ -274,6 +334,78 @@ class TestQuadrature:
         got = ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
         assert float(got) == pytest.approx(_ln_integral_adaptive(m, S), abs=1e-4)
 
+    # Reference values: a dense composite Gauss-Legendre rule in (U, x), panels
+    # graded geometrically to U = 0, U = 1, x = 0 and x = pi/2 (~7e6 nodes; doubling
+    # it changes nothing at 1e-15), which agrees with _ln_ratio_z to 1e-14 where both
+    # apply. The rule before the fix used only the 2x2 blocks' widths and missed the
+    # narrow cross-pair direction: off by 0.08 nats at eps = 1e-4, 0.7 at 1e-8.
+    @pytest.mark.parametrize(
+        ("eps", "m", "vs", "want"),
+        [
+            (1e-2, 0, (_V45,), 1.3258361511210104),
+            (1e-4, 0, (_V45,), 1.946363385107152),
+            (1e-8, 0, (_V45,), 2.603838463689178),
+            (1e-2, 1, (_V45,), 0.38679834589707224),
+            (1e-4, 1, (_V45,), 0.3105960572499799),
+            (1e-8, 1, (_V45,), 0.3099845203306681),
+            (1e-6, 1, (_V22,), 0.18207577821812276),
+            (1e-8, 2, (_V45, _V45B), 1.489470978290094),
+        ],
+    )
+    def test_cross_pair_correlation(self, eps, m, vs, want):
+        """z+ and z- correlated up to 1 - 1e-8 (Copilot, PR 132)."""
+        m = (np.zeros(4), _M, np.array([0.5, 0.1, -0.2, 0.3]))[m]
+        assert _correction_at(m, _cross_S(eps, *vs)) == pytest.approx(want, abs=1e-4)
+
+    @pytest.mark.parametrize("a", [4.0, 6.0, 8.0, 10.0, 15.0])
+    @pytest.mark.parametrize("direction", ["tilted", "edge_on", "correlated"])
+    def test_far_from_origin(self, a, direction):
+        """Data putting a_0 many sigma_a out: the integrand is a narrow peak at U -> 1.
+
+        Against the z-space form, which shares nothing with the (U, V) rule. The rule
+        before the fix was off by 1e-3 nats at |m| = 4 and 0.3 at 8.
+        """
+        rng = np.random.default_rng(3)
+        Q, _ = np.linalg.qr(rng.normal(size=(4, 4)))
+        S = 1e-3 * np.eye(4)
+        d = np.array([1.0, 0.0, 0.3, 0.0])
+        if direction == "edge_on":
+            d = np.ones(4)
+        elif direction == "correlated":
+            S = 1e-3 * Q @ np.diag([1e-2, 0.1, 1.0, 3.0]) @ Q.T
+            d = np.array([0.6, -0.5, 0.3, 0.4])
+        m = a * d / np.linalg.norm(d)
+        assert _correction_at(m, S) == pytest.approx(_ln_ratio_z(m, S), abs=1e-4)
+
+    @pytest.mark.parametrize("eps", [1e-15, 1e-16, 0.0])
+    @pytest.mark.parametrize("vs", ["v45", "random", "rank2"])
+    @pytest.mark.parametrize("m", [0, 1], ids=["m0", "m"])
+    def test_pinned_combination_is_finite(self, eps, vs, m):
+        """z+ and z- correlated to within rounding of 1, or exactly singular S:
+        value and gradient stay finite (review, PR 132: the conditional widths
+        rounded <= 0 and gave NaN; an exactly singular S did before the fix too)."""
+        rng = np.random.default_rng(7)
+        v = rng.normal(size=4)
+        v /= np.linalg.norm(v)
+        w = rng.normal(size=4)
+        w -= (w @ v) * v
+        w /= np.linalg.norm(w)
+        dirs = {"v45": (_V45,), "random": (v,), "rank2": (v, w)}[vs]
+        m = (np.zeros(4), _M)[m]
+        post = _posterior_z(m, _cross_S(eps, *dirs))
+        val = _correction_z(post.mean, post.cov)
+        grads = _correction_z_grad(post.mean, post.cov)
+        assert bool(jnp.isfinite(val))
+        assert all(bool(jnp.all(jnp.isfinite(g))) for g in grads)
+        if vs == "v45" and m.any():
+            # insensitive to how tightly the combination is pinned: as at 1e-8
+            assert float(val) == pytest.approx(0.3099845203306681, abs=1e-4)
+        if vs == "v45" and not m.any():
+            # with m = 0 the exact value grows like ln(1 / eps) without bound;
+            # S is floored at 1e-14 of its largest variance (spec), so it is
+            # finite and above the eps = 1e-8 value
+            assert float(val) > 2.603838463689178  # the eps = 1e-8 value
+
 
 class TestPosteriorDraws:
     N = 40_000
@@ -337,6 +469,77 @@ class TestPosteriorDraws:
         want = w @ ref
         vec = jnp.array([got[n] for n in names])
         assert jnp.allclose(vec, want, atol=3e-3)
+
+    @staticmethod
+    def _dense_mixture_moments(m, S) -> tuple[np.ndarray, np.ndarray]:
+        """Posterior mean and covariance of ``z`` from a dense ``(U, x)`` rule.
+
+        Given ``(U, V)`` the posterior is ``N(m - S (S + E)^-1 m, S - S (S + E)^-1
+        S)``, ``E = D (I - D)^-1``, weighted by the integrand (spec); here on ~2.6e5
+        composite Gauss-Legendre nodes graded to both ends of both axes, an
+        independent check of the fixed rule's nodes.
+        """
+        t, w = np.polynomial.legendre.leggauss(8)
+
+        def nodes(edges):
+            a, b = edges[:-1, None], edges[1:, None]
+            return ((a + b) / 2 + (b - a) / 2 * t).ravel(), ((b - a) / 2 * w).ravel()
+
+        geo = np.geomspace(1e-6, 1, 25)
+        u, wu = nodes(np.unique(np.r_[0, geo, 1 - geo[:-1] / 2]))
+        x, wx = nodes(np.unique(np.r_[np.linspace(0, np.pi / 2, 65), geo * np.pi / 4]))
+        U, X = (a.ravel() for a in np.meshgrid(u, x, indexing="ij"))
+        W = np.outer(wu, wx).ravel()
+        d = np.stack([np.sin(X)] * 2 + [np.cos(X)] * 2, -1) ** 2 * U[:, None] ** 2
+        c = np.sqrt(1 - d)
+        M = c[:, :, None] * S * c[:, None, :] + d[:, :, None] * np.eye(4)
+        _, logdet = np.linalg.slogdet(M)
+        cm = c * m
+        ln_f = -0.5 * logdet - 0.5 * np.einsum(
+            "ni,ni->n", cm, np.linalg.solve(M, cm[..., None])[..., 0]
+        )
+        p = W * np.exp(ln_f - ln_f.max())
+        p /= p.sum()
+        K = np.linalg.solve(S + np.eye(4) * (d / (1 - d))[:, None, :], S)  # (S+E)^-1 S
+        means = m - np.einsum("nij,j->ni", np.swapaxes(K, 1, 2), m)
+        covs = S - S @ K
+        mu = p @ means
+        cov = np.einsum("n,nij->ij", p, covs + means[:, :, None] * means[:, None, :])
+        return mu, cov - np.outer(mu, mu)
+
+    @pytest.mark.parametrize(
+        ("m", "S"),
+        [
+            (_M, _cross_S(1e-4, _V45)),  # z+, z- correlated to 1 - 1e-4
+            (8 * np.array([1.0, 0.0, 0.3, 0.0]) / np.sqrt(1.09), 1e-3 * np.eye(4)),
+        ],
+        ids=["cross_pair", "far_from_origin"],
+    )
+    def test_draws_and_mean_match_dense_rule(self, m, S):
+        post = _posterior_z(m, S)
+        p = ThieleInnesGaiaAstrometry()
+        R = jnp.asarray(_TI_TO_Z)
+        L = jnp.linalg.cholesky(post.cov)
+
+        @jax.jit
+        @jax.vmap
+        def draw(key):
+            k1, k2 = jr.split(key)
+            ref = post.mean + L @ jr.normal(k1, (4,))
+            return R @ p.sample_linear_posterior(post, k2, ref)
+
+        n = 40_000
+        z = draw(jr.split(jr.key(0), n))
+        want_mu, want_cov = self._dense_mixture_moments(m, S)
+        mean = R @ p.sample_linear_posterior(post, jr.key(1), post.mean, use_mean=True)
+        sd = np.sqrt(np.diag(want_cov))
+        # The mean is a sum over the same mixture: exact to the quadrature (the rule
+        # before the fix was 1e-4 sd off here, 1e-2 sd far from the origin).
+        assert np.allclose(mean, want_mu, atol=1e-6 * sd.max())
+        assert np.allclose(z.mean(0), want_mu, atol=5 * sd.max() / np.sqrt(n))
+        assert np.allclose(np.cov(z.T), want_cov, atol=0.03 * sd.max() ** 2)
+        # ...and the exact prior moved the posterior visibly
+        assert not np.allclose(m, want_mu, atol=5 * sd.max() / np.sqrt(n))
 
     def test_truncated_reference_draws(self):
         """scale_parallax marginalizes parallax under a HalfNormal: a truncated box."""
@@ -685,3 +888,383 @@ def test_joint_path_refuses_unmarginalized_constants():
             linear_priors=priors,
             marginalized_names=marg,
         )
+
+
+class TestActualMarginalizedSetIsChecked:
+    """Constants requested as marginalized but made explicit later, by a value or a
+    ``Delta`` prior, are refused too: the check reads the marginalized set actually
+    built, on every path (spec §ThieleInnesGaiaAstrometry)."""
+
+    ALL = ("ra0", "dec0", "pmra", "pmdec", "parallax", *TI)
+    VALUES: ClassVar = {n: jnp.asarray(0.1) for n in TI}
+    DELTA: ClassVar = {n: dist.Delta(0.1) for n in TI}
+
+    def _calls(self, how):
+        """``(log_prob, sample_conditional_linear)`` thunks for one bypass route."""
+        model, data = _model(), _data(*CASES["weak"])
+        if how == "auto_values":  # auto mode: values in the parameter dict
+            kw = {"linear_priors": PRIORS}
+            nl, extra = {**NL, **self.VALUES}, {}
+        elif how == "manual_values":
+            kw = {"linear_priors": PRIORS, "marginalized_names": self.ALL}
+            nl, extra = NL, dict(self.VALUES)
+        else:  # some by value, the rest (or one) by Delta prior
+            n_delta = 1 if how == "one_delta" else 3
+            delta = dict(list(self.DELTA.items())[-n_delta:])
+            priors = {**PRIORS, **delta}
+            kw = {"linear_priors": priors, "marginalized_names": self.ALL}
+            nl = NL
+            extra = {} if how == "one_delta" else {"ti_A": jnp.asarray(0.1)}
+        return (
+            lambda: model.log_prob(nl, data, linear_values=extra or None, **kw),
+            lambda: model.sample_conditional_linear(
+                nl, data, key=jr.key(0), explicit_linear=extra or None, **kw
+            ),
+        )
+
+    # Auto-mode sampling ignores values of marginalized names, so it has no
+    # "auto_values" route.
+    @pytest.mark.parametrize(
+        ("how", "path"),
+        [
+            ("auto_values", 0),
+            *(
+                (how, path)
+                for how in ("manual_values", "value_and_deltas", "one_delta")
+                for path in (0, 1)
+            ),
+        ],
+    )
+    def test_refuses(self, how, path):
+        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+            self._calls(how)[path]()
+
+    @pytest.mark.parametrize("wrap", [False, True], ids=["Delta", "QD_Delta"])
+    @pytest.mark.parametrize("joint", [False, True], ids=["single", "JointModel"])
+    @pytest.mark.parametrize("manual", [False, True], ids=["auto", "manual"])
+    def test_all_fixed_by_delta_is_allowed(self, manual, joint, wrap):
+        """All four fixed: no prior on them is needed, so no correction, in every
+        mode (spec): the likelihood is the uncorrected model's at those values."""
+        data = _data(*CASES["weak"])
+        delta = {n: QD(dist.Delta(0.1), "mas") if wrap else dist.Delta(0.1) for n in TI}
+        priors = {**PRIORS, **delta}
+        if joint:
+            sd = SourceData(a=data, b=data)
+
+            def make(*, correct: bool) -> hm.JointModel:
+                return hm.JointModel(
+                    components={
+                        "a": _model(correct=correct),
+                        "b": _model(correct=False),
+                    },
+                    shared_params=("period", "eccentricity", "phase_peri"),
+                )
+
+            model, plain = make(correct=True), make(correct=False)
+            priors = {
+                **{f"a.{k}": v for k, v in priors.items()},
+                **{f"b.{k}": v for k, v in PRIORS.items()},
+            }
+            kw = {"linear_priors": priors}
+            if manual:
+                kw["marginalized_names"] = tuple(priors)
+        else:
+            sd, model, plain = data, _model(), _model(correct=False)
+            kw = {"linear_priors": priors}
+            if manual:
+                kw["marginalized_names"] = self.ALL
+        lp = model.log_prob(NL, sd, **kw)
+        out = model.sample_conditional_linear(NL, sd, key=jr.key(0), **kw)
+        out = out["a"] if joint else out
+        assert float(lp) == pytest.approx(float(plain.log_prob(NL, sd, **kw)))
+        assert all(float(out[n]) == pytest.approx(0.1) for n in TI)
+
+    @pytest.mark.parametrize("correct", [True, False], ids=["exact", "gaussian"])
+    def test_marginalizing_without_priors_raises(self, correct):
+        """Marginalized names without linear_priors raise for the exact prior,
+        rather than silently evaluating explicitly without it (review, PR 132);
+        with the correction off they are ignored, as for any other
+        parameterization; plain explicit evaluation works either way."""
+        data = _data(*CASES["weak"])
+        given = {n: jnp.asarray(0.1) for n in (*TI, "pmra", "pmdec", "parallax")}
+        model = _model(correct=correct)
+        joint = hm.JointModel(
+            components={"a": _model(correct=correct), "b": _model(correct=correct)},
+            shared_params=("period", "eccentricity", "phase_peri"),
+        )
+        values = {**NL, **{f"{c}.{n}": v for c in "ab" for n, v in given.items()}}
+        sd = SourceData(a=data, b=data)
+        calls = (
+            lambda: model.log_prob(
+                NL, data, marginalized_names=self.ALL, linear_values=given
+            ),
+            lambda: model.log_prob(
+                NL, data, marginalized_names=("ra0",), linear_values=given
+            ),
+            lambda: joint.log_prob(values, sd, marginalized_names=("a.ra0",)),
+        )
+        for call in calls:
+            if correct:
+                with pytest.raises(ValueError, match="pass linear_priors"):
+                    call()
+            else:
+                assert bool(jnp.isfinite(call()))
+        assert bool(jnp.isfinite(model.log_prob(NL, data, linear_values=given)))
+
+    @pytest.mark.parametrize("all_fixed", [True, False], ids=["all", "one"])
+    def test_auto_mode_delta_with_given_values(self, all_fixed):
+        """Auto mode with Delta-fixed amplitudes whose values also sit in the values
+        dict (a posterior row from a fixed run): all fixed gives the Delta-fixed
+        likelihood, as on HEAD; one fixed still raises (review round 8)."""
+        model, data, priors = _model(), _data(*CASES["weak"]), dict(PRIORS)
+        fixed = TI if all_fixed else TI[:1]
+        priors.update({n: dist.Delta(0.1) for n in fixed})
+        given = {**NL, **{n: jnp.asarray(0.1) for n in fixed}}
+        if all_fixed:
+            want = model.log_prob(NL, data, linear_priors=priors)
+            got = model.log_prob(given, data, linear_priors=priors)
+            assert float(got) == pytest.approx(float(want))
+        else:
+            with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+                model.log_prob(given, data, linear_priors=priors)
+
+    @pytest.mark.parametrize("n_delta", [4, 1])
+    def test_delta_with_empty_marginalized_names(self, n_delta):
+        """marginalized_names=() with priors raises, even with every amplitude
+        Delta-fixed: that call never applies the Delta values (review round 7).
+        All-Delta works where they are applied, through marginalization
+        (test_all_fixed_by_delta_is_allowed)."""
+        model, data = _model(), _data(*CASES["weak"])
+        priors = {**PRIORS, **dict(list(self.DELTA.items())[:n_delta])}
+        values = {**NL, **{n: jnp.asarray(0.1) for n in model._all_linear_names()}}
+        calls = (
+            lambda: model.log_prob(
+                values, data, linear_priors=priors, marginalized_names=()
+            ),
+            lambda: model.sample_conditional_linear(
+                values, data, key=jr.key(0), linear_priors=priors, marginalized_names=()
+            ),
+        )
+        for call in calls:
+            with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+                call()
+
+    @pytest.mark.parametrize("shared", [(), ("parallax",)], ids=["per_comp", "joint"])
+    @pytest.mark.parametrize("path", [0, 1], ids=["log_prob", "sample"])
+    def test_joint_model_one_delta_refuses(self, shared, path):
+        """JointModel drops values of marginalized names, so Delta is its route."""
+        data = _data(*CASES["weak"])
+        model = hm.JointModel(
+            # Only one component may correct on the joint path.
+            components={"a": _model(), "b": _model(correct=False)},
+            shared_params=("period", "eccentricity", "phase_peri"),
+            shared_linear_params=shared,
+        )
+        priors = {
+            f"{c}.{k}": v
+            for c in "ab"
+            for k, v in PRIORS.items()
+            if not (shared and k == "parallax")
+        }
+        priors = {**priors, "a.ti_G": dist.Delta(0.1)}
+        if shared:
+            priors["parallax"] = OTHER["parallax"]
+        marg = tuple(priors)  # a.ti_G requested, then fixed by its Delta prior
+        sd = SourceData(a=data, b=data)
+        kw = {"linear_priors": priors, "marginalized_names": marg}
+        calls = (
+            lambda: model.log_prob(NL, sd, **kw),
+            lambda: model.sample_conditional_linear(NL, sd, key=jr.key(0), **kw),
+        )
+        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+            calls[path]()
+
+
+class TestExplicitWithoutPriors:
+    """Without linear_priors, log_prob is the bare likelihood at the given linear
+    values: no linear prior, exact or reference (spec §Three log_prob calling
+    conventions). Review, PR 132."""
+
+    @staticmethod
+    def _rv_data() -> RVData:
+        t = Q(jnp.linspace(0.0, 1500.0, 12), "day")
+        rv = 3.0 * jnp.sin(2 * jnp.pi * t.ustrip("day") / PERIOD)
+        return RVData(time=t, rv=Q(rv, "km/s"), rv_err=Q(jnp.full(12, 0.5), "km/s"))
+
+    def test_empty_marginalized_names_is_explicit_evaluation(self):
+        model, data = _model(), _data(*CASES["weak"])
+        values = {**NL, **{n: jnp.asarray(0.2) for n in model._all_linear_names()}}
+        bare = model.log_prob(values, data)
+        assert float(model.log_prob(values, data, marginalized_names=())) == float(bare)
+        # with priors in play, marginalizing none of the constants still raises
+        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+            model.log_prob(values, data, linear_priors=PRIORS, marginalized_names=())
+
+    @pytest.mark.parametrize("ti", [False, True], ids=["standard", "thiele_innes"])
+    def test_joint_uses_given_values(self, ti):
+        """JointModel explicit evaluation equals the sum of its components' at the
+        same values, shared linear names included (it used 0 for every one)."""
+        gaia = _data(*CASES["weak"])
+        astro = _model() if ti else AlongScanAstrometryModel(StandardGaiaAstrometry())
+        comps = {
+            "rv": RVModel(),
+            "a": astro,
+            "b": AlongScanAstrometryModel(StandardGaiaAstrometry()),
+        }
+        joint = hm.JointModel(
+            components=comps,
+            shared_params=("period", "eccentricity", "phase_peri"),
+            shared_linear_params=("parallax",),
+        )
+        data = SourceData(rv=self._rv_data(), a=gaia, b=gaia)
+        rng = np.random.default_rng(4)
+        nl = {"arg_peri": Q(0.7, "rad"), "lon_asc_node": Q(2.1, "rad"), "cos_i": 0.5}
+        per = {}
+        values = dict(NL)
+        for name, comp in comps.items():
+            extra = {k: v for k, v in nl.items() if k in comp._all_nonlinear_names()}
+            lin = {n: jnp.asarray(rng.normal()) for n in comp._all_linear_names()}
+            lin["parallax"] = jnp.asarray(10.0) if "parallax" in lin else None
+            lin = {k: v for k, v in lin.items() if v is not None}
+            per[name] = (extra, lin)
+            values.update({f"{name}.{k}": v for k, v in extra.items()})
+            values.update({f"{name}.{k}": v for k, v in lin.items() if k != "parallax"})
+        values["parallax"] = jnp.asarray(10.0)
+        want = sum(
+            float(comp.log_prob({**NL, **per[n][0]}, data[n], linear_values=per[n][1]))
+            for n, comp in comps.items()
+        )
+        got = joint.log_prob(values, data, marginalized_names=())
+        assert float(got) == pytest.approx(want)
+        # No priors is explicit evaluation however marginalized_names is left:
+        # the default call too, shared parallax used once per component
+        assert float(joint.log_prob(values, data)) == pytest.approx(want)
+
+    @pytest.mark.parametrize("joint", [False, True], ids=["single", "JointModel"])
+    def test_marginalized_numpyro_model_needs_priors(self, joint):
+        """For the exact prior it would carry no prior at all; refused up front."""
+        data = _data(*CASES["weak"])
+        model = _model()
+        if joint:
+            model = hm.JointModel(
+                components={"a": model, "b": _model()},
+                shared_params=("period", "eccentricity", "phase_peri"),
+            )
+            data = SourceData(a=data, b=data)
+        with pytest.raises(ValueError, match="without linear_priors"):
+            model.numpyro_model(
+                {"period": dist.Uniform(10, 100)}, data, None, marginalized_names=()
+            )
+
+
+class TestSamplersWithoutLinearPriors:
+    """Round 5 of the PR 132 review: samplers pass no linear priors (None) when the
+    prior has none. Standard parameterizations run as before (explicit at 0 linear
+    values, untouched by this PR); ThieleInnes ones raise, naming the fix."""
+
+    @staticmethod
+    def _joint(ti: bool) -> hm.JointModel:
+        std = AlongScanAstrometryModel(StandardGaiaAstrometry())
+        return hm.JointModel(
+            components={"a": _model() if ti else std, "b": std},
+            shared_params=("period", "eccentricity", "phase_peri"),
+        )
+
+    @pytest.mark.filterwarnings("ignore::UserWarning")
+    def test_rejection_sampler_standard_runs(self):
+        """A JointModel of Standard parameterizations and a prior with no linear
+        priors: the sampler passes None, and the run goes through as on HEAD."""
+        data = _data(*CASES["weak"])
+        angles = {
+            "arg_peri": QD(dist.Uniform(0.0, 6.0), "rad"),
+            "lon_asc_node": QD(dist.Uniform(0.0, 6.0), "rad"),
+            "cos_i": dist.Uniform(-1.0, 1.0),
+        }
+        prior = hm.HarvPrior(
+            nonlinear_priors={
+                "period": QD(dist.Uniform(300.0, 500.0), "day"),
+                "eccentricity": dist.Uniform(0.0, 0.5),
+                "phase_peri": dist.Uniform(0.0, 1.0),
+                **{f"{c}.{k}": v for c in "ab" for k, v in angles.items()},
+            },
+            linear_priors={},
+        )
+        samples = RejectionSampler(prior, self._joint(ti=False), batch_size=200).run(
+            SourceData(a=data, b=data), n_prior_samples=200, key=jr.key(0)
+        )
+        assert samples.n_samples >= 1
+
+    def test_extra_model_standard_runs(self):
+        data = _data(*CASES["weak"])
+        model = AlongScanAstrometryModel(StandardGaiaAstrometry())
+        priors = {
+            "period": QD(dist.Uniform(300.0, 500.0), "day"),
+            "eccentricity": dist.Uniform(0.0, 0.5),
+            "phase_peri": dist.Uniform(0.0, 1.0),
+            "arg_peri": QD(dist.Uniform(0.0, 6.0), "rad"),
+            "lon_asc_node": QD(dist.Uniform(0.0, 6.0), "rad"),
+            "cos_i": dist.Uniform(-1.0, 1.0),
+        }
+        fn = _build_extra_numpyro_model(
+            model,
+            priors,
+            lambda _: {"ra0": jnp.asarray(0.0)},
+            marginalized=True,
+            marginalized_names=None,
+            data=data,
+            effective_linear_prior=None,
+        )
+        tr = numpyro.handlers.trace(numpyro.handlers.seed(fn, jr.key(0))).get_trace()
+        site = tr["ln_lik"]
+        assert bool(jnp.all(jnp.isfinite(site["fn"].log_prob(site["value"]))))
+
+    def test_thiele_innes_without_priors_raises(self):
+        data = _data(*CASES["weak"])
+        joint = self._joint(ti=True)
+        sd = SourceData(a=data, b=data)
+        values = {
+            **NL,
+            "b.arg_peri": Q(0.7, "rad"),
+            "b.lon_asc_node": Q(2.1, "rad"),
+            "b.cos_i": 0.5,
+        }
+        # The default call is explicit evaluation, the bare likelihood: the sum
+        # of the components' at the same values
+        comps = joint.components
+        nl_b = {k.split(".")[1]: v for k, v in values.items() if k.startswith("b.")}
+        want = comps["a"].log_prob(NL, data) + comps["b"].log_prob({**NL, **nl_b}, data)
+        assert float(joint.log_prob(values, sd)) == pytest.approx(float(want))
+        # Asking to marginalize the constants without priors still raises
+        with pytest.raises(ValueError, match="pass linear_priors"):
+            joint.log_prob(values, sd, marginalized_names=("a.ti_A",))
+        with pytest.raises(ValueError, match="without linear_priors"):
+            joint.numpyro_model({"period": dist.Uniform(10, 100)}, sd, None)
+        fn = _build_extra_numpyro_model(
+            _model(),
+            {"period": QD(dist.Uniform(300.0, 500.0), "day")},
+            lambda _: {},
+            marginalized=True,
+            marginalized_names=None,
+            data=data,
+            effective_linear_prior=None,
+        )
+        with pytest.raises(ValueError, match="pass linear_priors"):
+            numpyro.handlers.seed(fn, jr.key(0))()
+
+    @pytest.mark.parametrize("joint", [False, True], ids=["single", "JointModel"])
+    def test_numpyro_model_refuses_unmarginalized_constants_at_build(self, joint):
+        """numpyro_model itself raises, not only its trace (review round 5)."""
+        data = _data(*CASES["weak"])
+        model, priors, marg = _model(), PRIORS, ("ra0", "dec0", "pmra", "pmdec")
+        if joint:
+            model = hm.JointModel(
+                components={"a": model, "b": _model(correct=False)},
+                shared_params=("period", "eccentricity", "phase_peri"),
+            )
+            data = SourceData(a=data, b=data)
+            priors = {f"{c}.{k}": v for c in "ab" for k, v in PRIORS.items()}
+            marg = tuple(f"{c}.{n}" for c in "ab" for n in marg)
+        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+            model.numpyro_model(
+                {"period": dist.Uniform(10, 100)}, data, priors, marginalized_names=marg
+            )
