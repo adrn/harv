@@ -1050,7 +1050,9 @@ def _build_marginalized_component_model(
     # At build time, not only when the model is traced (log_prob checks again on
     # the set actually built).
     _require_amplitudes_marginalized(
-        component.parameterization, requested_marginalized_names
+        component.parameterization,
+        requested_marginalized_names,
+        tuple(n for n, d in lp_dict.items() if _is_delta(d)),
     )
     explicit_linear_prior = {
         name: prior_dist

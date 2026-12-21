@@ -1117,10 +1117,19 @@ def _ti_box(prob: _TIProblem) -> tuple[ResolvedLinearPrior, int]:
 def _ti_ln_box(prob: _TIProblem, mu: jax.Array, var: jax.Array) -> jax.Array:
     """Log mass inside the truncation box of ``N(mu, var)`` on the constrained one."""
     t, c = _ti_box(prob)
-    sd = jnp.sqrt(var)
+    # A node whose variance rounds to 0 is a point mass: 0 inside the box, -inf
+    # outside. Its sd is replaced by 1 so the division adds no NaN gradient.
+    pos = var > 0
+    sd = jnp.sqrt(jnp.where(pos, var, 1.0))
+    inside = jnp.ones_like(mu, dtype=bool)
+    if t.low_finite[c]:
+        inside = inside & (mu >= t.low[c])
+    if t.high_finite[c]:
+        inside = inside & (mu <= t.high[c])
     lo = (t.low[c] - mu) / sd if t.low_finite[c] else jnp.full_like(mu, -jnp.inf)
     hi = (t.high[c] - mu) / sd if t.high_finite[c] else jnp.full_like(mu, jnp.inf)
-    return _ln_ndtr_interval(lo, hi)
+    point = jnp.where(inside, 0.0, -jnp.inf)
+    return jnp.where(pos, _ln_ndtr_interval(lo, hi), point)
 
 
 def _ti_ln_integrand(
@@ -1135,13 +1144,15 @@ def _ti_ln_integrand(
     mu = prob.mean[c] - _ti_poly(coeffs[2], dp, dm) / P
     var = prob.cov[c, c] - _ti_poly(coeffs[3], dp, dm) / P
     ln_ref = _ti_ln_box(prob, prob.mean[c], prob.cov[c, c])
-    # The reference box mass underflows to -inf when the conditional sits far
-    # outside the box; the generalized marginalization gives such a draw
+    # The reference box mass underflows to -inf only absurdly far outside the
+    # box (_ln_ndtr_interval); the generalized marginalization gives such a draw
     # log_prob = -inf, and so does this (not -inf - -inf = NaN). Double where, so
     # the unselected branch adds no NaN gradient.
     ok = jnp.isfinite(ln_ref)
     ln_node = out + _ti_ln_box(prob, mu, jnp.maximum(var, 0.0))
-    return jnp.where(ok, ln_node - jnp.where(ok, ln_ref, 0.0), -jnp.inf)
+    val = ln_node - jnp.where(ok, ln_ref, 0.0)
+    # A node term that is not a number (or +inf) gets no weight, not NaN.
+    return jnp.where(ok & (val < jnp.inf), val, -jnp.inf)  # NaN < inf is False
 
 
 def _ti_all_coeffs(prob: _TIProblem) -> tuple[jax.Array, ...]:
@@ -1267,8 +1278,21 @@ def _ti_outer(
     ``_TI_LEVELS_U`` below the top, and one linear panel below where it is
     ``_TI_Y_CUT`` down (or below the smallest scale, where it is flat). Node
     placement carries no gradient.
+
+    With a truncated reference whose mean lies outside its box, the box acts as
+    data at its edge, pulling ``z`` along its cross-covariance (spec
+    §ThieleInnesGaiaAstrometry, Truncated references), so the rule is placed for
+    ``z``'s mean and covariance given the constrained parameter at the box's
+    nearest edge.
     """
-    m, S = jax.lax.stop_gradient(prob.m), jax.lax.stop_gradient(prob.S)
+    m, S = prob.m, prob.S
+    if prob.c is not None:
+        t, c = _ti_box(prob)
+        a, var = prob.cross[c], prob.cov[c, c]
+        edge = jnp.clip(prob.mean[c], t.low[c], t.high[c])
+        m = m + a * (edge - prob.mean[c]) / var
+        S = jnp.where(edge != prob.mean[c], S - jnp.outer(a, a) / var, S)
+    m, S = jax.lax.stop_gradient(m), jax.lax.stop_gradient(S)
     lam = jnp.linalg.eigvalsh(S)
     m_p, S_pp, v, lam_q, c = (
         jnp.stack(a) for a in zip(*(_ti_pair(m, S, p) for p in (0, 1)), strict=True)
@@ -1434,9 +1458,10 @@ def _ti_sample(
     dp, dm, w = jax.vmap(_ti_inner_nodes)(u, *panels)
     dp, dm, w = dp.reshape(-1), dm.reshape(-1), (wu[:, None] * w).reshape(-1)
     ln_w = jnp.log(w) + _ti_ln_integrand(prob, coeffs, dp, dm)
-    # Every node -inf (the reference box mass underflowed): log_prob is -inf, so
-    # the draw is rejected; equal weights keep it finite, as for the generalized
-    # conditional.
+    # A non-finite node gets no weight, without changing the others. Every node
+    # -inf (the reference box mass underflowed): log_prob is -inf, so the draw is
+    # rejected; equal weights keep it finite, as for the generalized conditional.
+    ln_w = jnp.where(jnp.isfinite(ln_w), ln_w, -jnp.inf)
     ln_w = jnp.where(jnp.isfinite(logsumexp(ln_w)), ln_w, 0.0)
     e = jnp.stack([dp, dp, dm, dm], -1) / (1 - jnp.stack([dp, dp, dm, dm], -1))
 

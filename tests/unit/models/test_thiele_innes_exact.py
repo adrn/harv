@@ -29,11 +29,14 @@ from harv.data import RVData, SourceData
 from harv.distributions import QuantityDistribution as QD
 from harv.kepler.orbits import thiele_innes_unit
 from harv.models.astrometry import AlongScanAstrometryModel
+from harv.models.parameterizations import gaia as gaia_mod
 from harv.models.parameterizations.base import LinearPosterior
 from harv.models.parameterizations.gaia import (
     _TI_TO_Z,
     StandardGaiaAstrometry,
     ThieleInnesGaiaAstrometry,
+    _ti_ln_box,
+    _ti_problem,
 )
 from harv.models.rv import RVModel
 from harv.samplers.numpyro import _build_extra_numpyro_model
@@ -801,6 +804,38 @@ def test_extra_model_refuses(fixed, marginalized):
         run()
 
 
+@pytest.mark.parametrize("marginalized", [False, True])
+@pytest.mark.parametrize("fixed", [(), ("ti_A",), TI])
+def test_extra_model_without_linear_priors(fixed, marginalized):
+    """Without a linear-prior dict, constants extra_model leaves out are refused.
+
+    They would otherwise sit at 0 in the bare likelihood, with no prior. Setting
+    all four is the user's own reparameterization and runs.
+    """
+    priors = {
+        "period": QD(dist.Uniform(300.0, 500.0), "day"),
+        "eccentricity": dist.Uniform(0.0, 0.5),
+        "phase_peri": dist.Uniform(0.0, 1.0),
+    }
+    fn = _build_extra_numpyro_model(
+        _model(),
+        priors,
+        lambda _: {n: jnp.asarray(1.0) for n in fixed},
+        marginalized,
+        None,
+        _data(*CASES["weak"]),
+        None,
+    )
+    run = numpyro.handlers.seed(fn, jr.key(0))
+    if fixed == TI and not marginalized:
+        site = numpyro.handlers.trace(run).get_trace()["ln_lik"]
+        assert bool(jnp.isfinite(site["fn"].log_prob(site["value"])))
+        return
+    # marginalized=True with no priors also refuses the rest (no linear_priors).
+    with pytest.raises(ValueError, match=r"StandardGaiaAstrometry|linear_priors"):
+        run()
+
+
 class TestTruncatedUnderflow:
     """A truncated reference whose box mass underflows must not give NaN."""
 
@@ -832,23 +867,151 @@ class TestTruncatedUnderflow:
             prior,
         )
 
-    def test_reference_box_underflow_gives_minus_inf(self):
-        post = self._posterior(plx_mean=-60.0, corr=0.0, m_z=0.5)
-        c = ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
-        assert float(c) == -jnp.inf
+    @staticmethod
+    def _correction_and_grad(post) -> tuple[float, jax.Array]:
+        def f(mean):
+            return ThieleInnesGaiaAstrometry().linear_log_prior_correction(
+                post._replace(mean=mean)
+            )
+
+        return float(f(post.mean)), jax.grad(f)(post.mean)
+
+    def test_reference_box_far_out_is_finite_and_exact(self):
+        # Uncorrelated: every node's box mass equals the reference's, so the value
+        # is the one with the parallax well inside its box. Its mass is e^-1800,
+        # which used to round to 0 and give -inf.
+        far = self._posterior(plx_mean=-60.0, corr=0.0, m_z=0.5)
+        inside = self._posterior(plx_mean=5.0, corr=0.0, m_z=0.5)
+        val, grad = self._correction_and_grad(far)
+        assert val == pytest.approx(self._correction_and_grad(inside)[0], abs=1e-10)
+        assert bool(jnp.all(jnp.isfinite(grad)))
         draw = ThieleInnesGaiaAstrometry().sample_linear_posterior(
-            post, jr.key(0), post.mean
+            far, jr.key(0), far.mean
         )
         assert bool(jnp.all(jnp.isfinite(draw)))
+
+    def test_reference_box_underflow_gives_minus_inf(self):
+        # A box mass below e^-1.8e308 does underflow; -inf, not NaN.
+        post = self._posterior(plx_mean=-1e160, corr=0.0, m_z=0.5)
+        c = ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
+        assert float(c) == -jnp.inf
+
+    @staticmethod
+    def _z_posterior(corr) -> LinearPosterior:
+        """Parallax 30 sd below its box, correlated ``corr`` with Re z+; S_z = 0.8 I."""
+        names = ("parallax", *TI)
+        cov_z = np.diag([1.0, 0.8, 0.8, 0.8, 0.8])
+        cov_z[0, 1] = cov_z[1, 0] = corr * np.sqrt(0.8)
+        to_ti = np.eye(5)
+        to_ti[1:, 1:] = 2.0 * _TI_TO_Z.T  # (A, B, F, G) from z, sigma_a = 1
+        prior = ResolvedLinearPrior(
+            loc=jnp.zeros((1, 5)),
+            scale=jnp.asarray([[10.0, *([np.sqrt(2.0)] * 4)]]),
+            ln_weights=jnp.zeros(1),
+            low=jnp.array([0.0, *([-jnp.inf] * 4)]),
+            high=jnp.full(5, jnp.inf),
+            low_finite=(True, False, False, False, False),
+            high_finite=(False,) * 5,
+            names=names,
+        )
+        return LinearPosterior(
+            names,
+            jnp.asarray([-30.0, 0.0, 0.0, 0.0, 0.0]),
+            jnp.asarray(to_ti @ cov_z @ to_ti.T),
+            prior.scale[0],
+            prior.loc[0],
+            prior,
+        )
+
+    @pytest.mark.parametrize(
+        ("corr", "ref"),
+        [
+            (0.99, -9.849409590725358),
+            (0.999, -9.876593350591204),
+            (0.9999, -9.87929821079506),
+        ],
+    )
+    def test_box_far_out_and_correlated(self, corr, ref):
+        """The box sits 30 sd above a parallax correlated with Re z+.
+
+        m_z = 0 and S_z = 0.8 I, so only the box pulls z out: the integrand sits
+        in the corner U, V -> 1 where the parallax variance given z returns to
+        1, far past where the data alone would put the rule (U = 20/21). The
+        box masses underflowed (-inf), and with them fixed the rule missed the
+        corner by 0.21 nats (corr 0.99). Reference: a dense graded
+        Gauss-Legendre rule of the same integrand (24 nodes on ~1.5e3 panels per
+        axis, graded to 1 - U = 1e-14 and to within 1e-8 of x = 0 and pi/2),
+        stable to 1e-14 against ~1.9e3 panels per axis.
+        """
+        post = self._z_posterior(corr)
+        val, grad = self._correction_and_grad(post)
+        assert val == pytest.approx(ref, abs=1e-5)
+        assert bool(jnp.all(jnp.isfinite(grad)))
+        # The gradient is the rule's own derivative: check it by central difference.
+        h = 1e-4
+        e = jnp.zeros(5).at[0].set(h)
+        fd = (
+            self._correction_and_grad(post._replace(mean=post.mean + e))[0]
+            - self._correction_and_grad(post._replace(mean=post.mean - e))[0]
+        ) / (2 * h)
+        assert float(grad[0]) == pytest.approx(fd, rel=1e-5)
+
+    def test_zero_variance_node_is_a_point_mass(self):
+        """A node variance that rounds to 0: 0 inside the box, -inf below, no NaN."""
+        prob = _ti_problem(self._z_posterior(0.99))
+
+        def f(mu):
+            return _ti_ln_box(prob, mu, jnp.zeros(()))
+
+        assert float(f(jnp.asarray(-1.0))) == -jnp.inf
+        assert float(f(jnp.asarray(1.0))) == 0.0
+        assert np.isfinite(float(jax.grad(f)(jnp.asarray(-1.0))))
+
+    def test_non_finite_nodes_get_no_weight(self, monkeypatch):
+        """NaN node terms are dropped one by one, not made uniform.
+
+        NaN is injected into the box mass of the nodes whose parallax variance
+        is below 0.05; those hold ~e^-9000 of the weight (their box sits 130 sd
+        out), so dropping them must leave the value and the posterior mean of
+        the rule unchanged.
+        """
+        post = self._z_posterior(0.99)
+        p = ThieleInnesGaiaAstrometry()
+        val = float(p.linear_log_prior_correction(post))
+        mean = p.sample_linear_posterior(post, jr.key(0), post.mean, use_mean=True)
+        orig = gaia_mod._ti_ln_box
+
+        def bad(prob, mu, var):
+            return jnp.where(var < 0.05, jnp.nan, orig(prob, mu, var))
+
+        monkeypatch.setattr(gaia_mod, "_ti_ln_box", bad)
+        assert float(p.linear_log_prior_correction(post)) == pytest.approx(
+            val, abs=1e-10
+        )
+        got = p.sample_linear_posterior(post, jr.key(0), post.mean, use_mean=True)
+        np.testing.assert_allclose(got, mean, rtol=1e-8, atol=1e-10)
+        draws = jax.vmap(lambda k: p.sample_linear_posterior(post, k, post.mean))(
+            jr.split(jr.key(1), 64)
+        )
+        assert bool(jnp.all(jnp.isfinite(draws)))
+        assert bool(jnp.all(draws[:, 0] >= 0))  # inside the parallax box
 
     def test_use_mean_ignores_nodes_with_underflowing_box(self):
         # The reference box mass is fine, but nodes that pin z near 0 shift the
         # parallax tens of sigma below the box.
         post = self._posterior(plx_mean=-3.0, corr=0.95, m_z=2.0)
         p = ThieleInnesGaiaAstrometry()
-        assert bool(jnp.isfinite(p.linear_log_prior_correction(post)))
+        val, grad = self._correction_and_grad(post)
+        assert np.isfinite(val)
+        assert bool(jnp.all(jnp.isfinite(grad)))
         mean = p.sample_linear_posterior(post, jr.key(0), post.mean, use_mean=True)
         assert bool(jnp.all(jnp.isfinite(mean)))
+        jac = jax.jacobian(
+            lambda mu: p.sample_linear_posterior(
+                post._replace(mean=mu), jr.key(0), mu, use_mean=True
+            )
+        )(post.mean)
+        assert bool(jnp.all(jnp.isfinite(jac)))
         draw = p.sample_linear_posterior(post, jr.key(1), post.mean)
         assert bool(jnp.all(jnp.isfinite(draw)))
 

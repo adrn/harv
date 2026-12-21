@@ -215,6 +215,63 @@ class TestQuadrature:
             got = logsumexp(_inv_k_terms(jnp.asarray(m), jnp.asarray(S))[1])
             assert float(got) == pytest.approx(_ln_integral_quad(m, S), abs=1e-8)
 
+    @staticmethod
+    def _ln_integral_eig(lam) -> float:
+        """``ln int g`` for ``m = 0`` from ``S``'s eigenvalues alone: no ``det(S)``."""
+        lam = np.asarray(lam)
+
+        def h(x):
+            return np.exp(x - 0.5 * np.sum(np.log1p(np.exp(2 * x) * lam)))
+
+        pts = np.sort(-0.5 * np.log(lam))
+        val, _ = integrate.quad(
+            h, pts[0] - 40, pts[-1] + 40, points=pts, limit=1000, epsrel=1e-12
+        )
+        return np.log(val)
+
+    @staticmethod
+    def _rotated(lam, th=0.6) -> np.ndarray:
+        R = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
+        return R @ np.diag(lam) @ R.T
+
+    @pytest.mark.parametrize("ratio", [1e-4, 1e-8, 1e-10])
+    def test_correlated_zero_mean(self, ratio):
+        """A correlated S against the integral written in its eigenvalues.
+
+        m = 0 is the hard case, where g's tail reaches u = 1/sqrt(eig_min); the
+        reference never forms det(S), which cancels as S's correlation -> 1.
+        """
+        got = logsumexp(
+            _inv_k_terms(jnp.zeros(2), jnp.asarray(self._rotated([1.0, ratio])))[1]
+        )
+        assert float(got) == pytest.approx(
+            self._ln_integral_eig([1.0, ratio]), abs=1e-8
+        )
+
+    def test_near_singular_is_capped_at_the_floor(self):
+        """Eigenvalues 1 and ~1.3e-16: the smaller is rounding, and is floored.
+
+        det(S) cancels to a few significant digits here, so the value is that of
+        S with its smaller eigenvalue raised to 1e-14 of the largest variance,
+        and value and gradient stay finite.
+        """
+        S = np.array(
+            [
+                [0.9126678074548391, 0.2823212366975176],
+                [0.2823212366975176, 0.08733219254516093],
+            ]
+        )
+        f = lambda m, S: logsumexp(_inv_k_terms(m, S)[1])  # noqa: E731
+        got = f(jnp.zeros(2), jnp.asarray(S))
+        lam_max = np.trace(S)  # to ~1e-16
+        floor = 1e-14 * S[0, 0]
+        ref = self._ln_integral_eig([floor * np.trace(S) / lam_max, lam_max])
+        assert float(got) == pytest.approx(ref, abs=1e-6)
+        for m in (jnp.zeros(2), jnp.asarray([0.3, -0.3])):
+            gm, gS = jax.grad(f, argnums=(0, 1))(m, jnp.asarray(S))
+            assert jnp.all(jnp.isfinite(gm))
+            assert jnp.all(jnp.isfinite(gS))
+
     def test_grad_finite_at_zero_mean(self):
         """No-information and isotropic S: eigh and log|m| must not leak NaN."""
         f = lambda m, S: logsumexp(_inv_k_terms(m, S)[1])  # noqa: E731
@@ -488,6 +545,97 @@ def test_extra_model_refuses(fixed, marginalized):
         return
     with pytest.raises(ValueError, match="StandardRV"):
         run()
+
+
+@pytest.mark.parametrize("marginalized", [False, True])
+@pytest.mark.parametrize("fixed", [(), ("rv_kcosw",), _AMPS])
+def test_extra_model_without_linear_priors(fixed, marginalized):
+    """Without a linear-prior dict, amplitudes extra_model leaves out are refused.
+
+    They would otherwise sit at 0 in the bare likelihood, with no prior. Setting
+    both is the user's own reparameterization and runs.
+    """
+    model = RVModel(parameterization=ThieleInnesRV())
+    priors = {
+        "period": QD(dist.Uniform(40.0, 60.0), "day"),
+        "eccentricity": dist.Uniform(0.0, 0.5),
+        "phase_peri": dist.Uniform(0.0, 1.0),
+    }
+    fn = _build_extra_numpyro_model(
+        model,
+        priors,
+        lambda _: {n: jnp.asarray(1.0) for n in fixed},
+        marginalized,
+        None,
+        _data(*CASES["weak"]),
+        None,
+    )
+    run = numpyro.handlers.seed(fn, jr.key(0))
+    if fixed == _AMPS and not marginalized:
+        site = numpyro.handlers.trace(run).get_trace()["ln_lik"]
+        assert bool(jnp.isfinite(site["fn"].log_prob(site["value"])))
+        return
+    # marginalized=True with no priors also refuses v_sys (no linear_priors).
+    with pytest.raises(ValueError, match=r"StandardRV|linear_priors"):
+        run()
+
+
+@pytest.mark.parametrize("builder", ["extra_model", "numpyro_model"])
+def test_amplitudes_fixed_by_delta_priors_build(builder):
+    """Both amplitudes fixed by Delta priors, only v_sys marginalized: allowed.
+
+    The build-time checks must count Delta priors as fixed, as
+    ``_build_marg_blocks`` does; one Delta alone is still refused.
+    """
+    model = RVModel(parameterization=ThieleInnesRV())
+    data = _data(*CASES["weak"])
+    priors = {
+        "period": QD(dist.Uniform(40.0, 60.0), "day"),
+        "eccentricity": dist.Uniform(0.0, 0.5),
+        "phase_peri": dist.Uniform(0.0, 1.0),
+    }
+
+    def build(lp):
+        if builder == "numpyro_model":
+            return model.numpyro_model(priors, data, lp, marginalized_names=("v_sys",))
+        return _build_extra_numpyro_model(
+            model,
+            priors,
+            lambda _: {},
+            marginalized=True,
+            marginalized_names=("v_sys",),
+            data=data,
+            effective_linear_prior=lp,
+        )
+
+    one = {**TI_PRIORS, "rv_kcosw": dist.Delta(jnp.asarray(1.0))}
+    both = {**one, "rv_ksinw": dist.Delta(jnp.asarray(0.5))}
+    tr = numpyro.handlers.trace(numpyro.handlers.seed(build(both), jr.key(0)))
+    site = tr.get_trace()["ln_lik"]
+    assert bool(jnp.isfinite(site["fn"].log_prob(site["value"])))
+    with pytest.raises(ValueError, match="StandardRV"):
+        numpyro.handlers.seed(build(one), jr.key(0))()
+
+
+def test_extra_model_without_linear_priors_standard_runs():
+    """The check is a no-op for StandardRV: the bare likelihood runs as before."""
+    priors = {
+        "period": QD(dist.Uniform(40.0, 60.0), "day"),
+        "eccentricity": dist.Uniform(0.0, 0.5),
+        "phase_peri": dist.Uniform(0.0, 1.0),
+        "arg_peri": QD(dist.Uniform(0.0, 6.0), "rad"),
+    }
+    fn = _build_extra_numpyro_model(
+        RVModel(),
+        priors,
+        lambda _: {},
+        marginalized=False,
+        marginalized_names=None,
+        data=_data(*CASES["weak"]),
+        effective_linear_prior=None,
+    )
+    site = numpyro.handlers.trace(numpyro.handlers.seed(fn, jr.key(0))).get_trace()
+    assert bool(jnp.isfinite(site["ln_lik"]["fn"].log_prob(site["ln_lik"]["value"])))
 
 
 class TestActualMarginalizedSetIsChecked:

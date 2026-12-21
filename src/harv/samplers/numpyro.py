@@ -42,10 +42,12 @@ from harv.models._helpers import (
 from harv.models.component import (
     AbstractComponentModel,
     _apply_unit_conversions,
+    _is_delta,
     _resolve_linear_priors,
     _sample_nonlinear_params,
 )
 from harv.models.joint import JointModel
+from harv.models.parameterizations.base import _require_amplitudes_marginalized
 from harv.models.priors import HarvPrior
 from harv.samplers._prior_resolution import explicit_linear_names
 from harv.samplers.base import AbstractSampler, _validate_data
@@ -456,6 +458,17 @@ def _build_extra_numpyro_model(
             )
         else:
             requested_marginalized_names = ()
+        # Corrected amplitudes neither marginalized nor all set by extra_model would
+        # get no prior at all here when there is no linear-prior dict (the bare
+        # likelihood); log_prob refuses the rest once priors are given.
+        _require_amplitudes_marginalized(
+            component.parameterization,
+            requested_marginalized_names,
+            delta_fixed=(
+                *fixed_linear,
+                *(n for n, d in linear_priors.items() if _is_delta(d)),
+            ),
+        )
 
         explicit_names = tuple(
             name for name in free_names if name not in set(requested_marginalized_names)

@@ -43,8 +43,11 @@ from harv.stats.eccentricity import HALF_NORMAL_ECC
 
 # Quadrature for ThieleInnesRV's E_post[1/K] (docs/spec.md §ThieleInnesRV), see
 # _inv_k_terms. numpy, not jax, so only the node values are fixed at import (as in
-# harv.stats.marginalized). 16 nodes a panel keep the log integral within 1e-9 for
-# posterior std ratios up to 1e8 (tests/unit/models/parameterizations).
+# harv.stats.marginalized). 16 nodes a panel keep the log integral within 1e-8 of
+# adaptive quadrature for posterior std ratios up to 1e8 when m != 0. With m ~ 0 the
+# cancellation in det(S) dominates: within 1e-9 up to cond(S) = 1e8 (std ratio 1e4),
+# ~2e-8 at 1e12, ~1e-6 at 1e13, and capped by the 1e-14 eigenvalue floor beyond
+# (measured; tests/unit/models/test_thiele_innes_rv.py).
 _INV_K_GL_NODES, _INV_K_GL_WEIGHTS = np.polynomial.legendre.leggauss(16)
 _LN_INV_K_GL_WEIGHTS = np.log(_INV_K_GL_WEIGHTS)
 # Past the u where the exponent of the integrand exceeds this, it is < e^-40.
@@ -614,13 +617,19 @@ def _inv_k_terms(m: jax.Array, S: jax.Array) -> tuple[jax.Array, jax.Array]:
     panels go: in ``u`` below the smallest scale, where ``g`` is smooth from
     ``g(0) = 1``; in ``ln u`` between consecutive scales; and in ``1/u`` above the
     largest, where ``g u^2`` is smooth to ``u = inf``. The panel edges only place
-    nodes, so they carry no gradient.
+    nodes, so they carry no gradient. ``det S`` cancels for a highly correlated
+    ``S``, to ~``eps cond(S) / 4`` relative (no better in ``S``'s eigenbasis,
+    measured), so the smaller eigenvalue is floored at ``1e-14`` of the largest
+    variance (spec §ThieleInnesRV): a near-singular ``S`` gives a finite value and
+    gradient, capped rather than exact, and better-conditioned ``S`` are unbiased.
 
     Returns the nodes ``u`` and the log of each node's term; the integral is
     ``exp(logsumexp(terms))``.
     """
+    # The eigenvalue floor (docstring), as a clamp on det below, not added to S.
+    floor = jax.lax.stop_gradient(1e-14 * jnp.max(jnp.abs(jnp.diagonal(S))) + 1e-300)
     lam, vec = jnp.linalg.eigh(jax.lax.stop_gradient(S))
-    lam = jnp.maximum(lam, lam[-1] * 1e-24)  # PD in exact arithmetic
+    lam = jnp.maximum(lam, floor)
     mu2 = (vec.T @ jax.lax.stop_gradient(m)) ** 2
     x_lo = -0.5 * jnp.log(jnp.maximum(lam[-1], jnp.sum(mu2)))
     # u^2 m^T (I + u^2 S)^-1 m >= mu_i^2 / (u^-2 + lam_i): past this it is > CUT.
@@ -652,7 +661,7 @@ def _inv_k_terms(m: jax.Array, S: jax.Array) -> tuple[jax.Array, jax.Array]:
 
     u2 = u**2
     tr = S[0, 0] + S[1, 1]
-    det = jnp.maximum(S[0, 0] * S[1, 1] - S[0, 1] ** 2, 0.0)
+    det = jnp.maximum(S[0, 0] * S[1, 1] - S[0, 1] ** 2, floor * tr)
     D = 1.0 + u2 * tr + u2**2 * det  # det(I + u^2 S)
     # m^T adj(I + u^2 S) m, with adj(S) = tr(S) I - S for a 2x2
     m_adj_m = S[1, 1] * m[0] ** 2 + S[0, 0] * m[1] ** 2 - 2 * S[0, 1] * m[0] * m[1]

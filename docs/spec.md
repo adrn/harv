@@ -989,8 +989,18 @@ Gaussian prior on the amplitudes has that shape (two Gaussians give a Rayleigh l
   of each term. The 1-D integral is smooth and bounded; it is evaluated with a fixed
   Gauss-Legendre rule after mapping `u` to a finite interval (a module constant, so
   the path stays `jit`/`vmap`/`grad` safe, as for §Support-constrained and mixture
-  linear priors), with a test pinning its accuracy against adaptive quadrature over
-  weak, strong and degenerate (`S` near-singular) cases. When the data carry no
+  linear priors), with tests pinning its accuracy against adaptive quadrature over
+  weak, strong and degenerate (`S` near-singular) cases, and against the same
+  integral written in `S`'s eigenvalues (no `det S`). `det S` cancels as the
+  amplitudes' correlation tends to 1, to about `ε cond(S) / 4` relative, which
+  matters only for `m ≈ 0` (otherwise the integrand is cut off at `u ~ 1/|m|`):
+  there the result is within `10⁻⁹` nats up to `cond(S) = 10⁸` (a posterior std
+  ratio of `10⁴`), `~2·10⁻⁸` at `10¹²` and `~10⁻⁶` at `10¹³` (measured). The
+  smaller eigenvalue is floored at `10⁻¹⁴` of the largest variance (a clamp on
+  `det S`), so a combination pinned tighter than that, or a singular `S`, is
+  treated as pinned at that level and the value and its gradient stay finite;
+  with `m = 0` the exact value grows like `ln(1/ε)` as the pinning `ε` tightens,
+  so there it is capped rather than exact. When the data carry no
   information (`m = 0`, `S = σ_K² I`) the correction is exactly zero.
 - **Posterior draws** of the amplitudes use the same representation: the conditional
   posterior is the mixture over `u` of the Gaussians `N(m_u, S_u)` obtained by adding
@@ -1019,7 +1029,9 @@ Gaussian prior on the amplitudes has that shape (two Gaussians give a Rayleigh l
     `marginalized_names=()` and priors given, it raises: that call never applies
     the `Delta` values. Explicit evaluation without
     `linear_priors` is the bare likelihood, with no linear prior at all, so it is
-    not refused (§Three `log_prob` calling conventions).
+    not refused (§Three `log_prob` calling conventions). An `extra_model` without
+    linear priors is refused too unless it sets both amplitudes (its own prior on
+    them): an amplitude it leaves out would otherwise sit at 0 with no prior.
   - A runtime error (`eqx.error_if`) unless the two amplitudes' reference priors are
     zero-mean with equal scales, the isotropic case the correction covers.
     `default_prior` raises `TypeError` when only one of `rv_kcosw`, `rv_ksinw` is
@@ -1167,9 +1179,19 @@ analogue of `ThieleInnesRV`'s:
   Gaussian prior (`parallax` under `scale_parallax`), the reference conditional is a
   truncated Gaussian. Each node's term is then multiplied by its posterior mass inside
   the box over that of the reference (`Φ_node / Φ_ref`), and draws come from the
-  node's truncated Gaussian. One constrained parameter is supported;
-  `NotImplementedError` for more, and for a mixture prior on any marginalized
-  parameter.
+  node's truncated Gaussian. Both masses are taken in the tail away from the mass
+  (§Support-constrained and mixture linear priors, Numerics), so a reference many σ
+  outside its box stays finite. Such a box acts as data at its edge, pulling `z`
+  along its cross-covariance, so the rule's panels (probe range, outer and inner
+  edges, large-amplitude peak) are placed for `z`'s conditional mean and
+  covariance given the truncated parameter at the box's nearest edge (`m`, `S`
+  when the reference mean is inside the box). Tests pin a parallax 30σ below its
+  box, correlated 0.99 to 0.9999 with `Re z₊`, to `10⁻⁵` nats of a dense
+  reference. A node whose conditional variance rounds to 0 is a point mass (box
+  mass 1 or 0), and a node term that is not a number gets no weight, in the
+  correction and in the draws, without changing the other nodes' weights. One constrained parameter is
+  supported; `NotImplementedError` for more, and for a mixture prior on any
+  marginalized parameter.
 - **It never runs with the Gaussian `ti_*` as the prior.** The correction exists only
   on the marginalized path, so wherever it cannot apply harv raises rather than
   silently using the reference:
@@ -1179,7 +1201,8 @@ analogue of `ThieleInnesRV`'s:
     (marginalized or sampled): a `marginalized_names` that omits any, a
     non-Gaussian prior on any (auto mode then samples it),
     `numpyro_model(..., marginalized=False)` (also for a `JointModel` holding such a
-    component), the samplers with such `marginalized_names`, and a constant
+    component), the samplers with such `marginalized_names`, an `extra_model` that
+    sets some of them or leaves them unmarginalized, and a constant
     requested as marginalized but then given a value or a `Delta` prior. As for
     `ThieleInnesRV`, the check reads the set actually marginalized, on every
     marginalized path; the one exception is all four fixed by `Delta` priors that go
@@ -1187,7 +1210,8 @@ analogue of `ThieleInnesRV`'s:
     the hooks see none of them and apply no correction (some only raises). With
     `marginalized_names=()` and priors given, it raises, as for `ThieleInnesRV`.
     Explicit evaluation without `linear_priors` is the bare likelihood and is not
-    refused, as for `ThieleInnesRV`.
+    refused, and an `extra_model` without linear priors must set all four, as for
+    `ThieleInnesRV`.
   - A runtime error (`eqx.error_if`) unless the four reference priors are zero-mean
     with equal scales. `default_prior` raises `TypeError` when only some of the four
     are overridden.
@@ -4265,9 +4289,18 @@ Four numerical properties are contractual, and each is pinned by tests:
   into the log as `ln|arcsin rho|`, whose derivative is infinite there. Both
   forms give the same value, but the second gives `NaN` gradients at a point a
   joint model reaches routinely.
+- **A box far in a tail is tiny, not empty.** The univariate box mass
+  `ln[Φ(hi) − Φ(lo)]` is evaluated on the reflected interval `[−hi, −lo]` when
+  `lo > 0`, so both bounds sit in the lower tail, where `log_ndtr` is accurate.
+  Otherwise a box many σ above the mean would round both `Φ` to 1 and give
+  `ln 0 = -inf` (and `NaN` gradients) for a mass that is merely small. A bound
+  beyond `10¹⁵⁰` σ is treated as infinite and kept off `log_ndtr`'s derivative,
+  so second derivatives stay finite too. An interval with no mass (zero width,
+  or both bounds past that range) is `-inf` with a finite gradient, never `NaN`.
 - **A degenerate normalizer scores `-inf`, never `+inf` or `NaN`.** `ln Z_prior`
-  underflows once a finite bound standardizes far enough from the prior mean,
-  and every component's `ln Z_post` can collapse at once by the guard above.
+  underflows only for a box absurdly far out (past `10¹⁵⁰` σ, above), and every
+  component's `ln Z_post` can collapse at once by the
+  guard above.
   Both are reported as `-inf`, and the conditional's component weights and
   truncated mean fall back to finite values whose draws are rejected on their
   log-prob. A `NaN` escaping either would propagate through the rejection

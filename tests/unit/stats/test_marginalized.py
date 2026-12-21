@@ -14,6 +14,7 @@ import numpy as np
 import numpyro.distributions as dist
 import pytest
 from scipy import integrate
+from scipy.special import erfcx
 from scipy.stats import multivariate_normal as smvn
 from scipy.stats import norm, truncnorm
 
@@ -90,6 +91,41 @@ def test_ln_ndtr_interval_matches_scipy(lo, hi):
         else np.log(norm.sf(lo) - norm.sf(hi))
     )
     assert got == pytest.approx(ref, abs=1e-12)
+
+
+def _ln_sf(x):
+    """``ln(1 - Phi(x))`` via the scaled erfc, accurate far into the upper tail."""
+    return np.log(erfcx(x / np.sqrt(2)) / 2) - x * x / 2
+
+
+@pytest.mark.parametrize(
+    ("lo", "hi"), [(40.0, INF), (60.0, INF), (30.0, 30.5), (100.0, 101.0)]
+)
+def test_ln_ndtr_interval_deep_upper_tail(lo, hi):
+    """An upper-tail interval is tiny, not empty, and its gradient is finite.
+
+    Both ``log_ndtr`` values round to 0 there, which used to give ``log(0)``.
+    """
+    ref = _ln_sf(lo) + (np.log1p(-np.exp(_ln_sf(hi) - _ln_sf(lo))) if hi < INF else 0)
+    f = lambda a: _ln_ndtr_interval(a, jnp.asarray(hi))  # noqa: E731
+    assert float(f(jnp.asarray(lo))) == pytest.approx(ref, rel=1e-12)
+    # d/dlo ln[Phi(hi) - Phi(lo)] = -phi(lo) / (Phi(hi) - Phi(lo))
+    dref = -np.exp(-lo * lo / 2 - ref) / np.sqrt(2 * np.pi)
+    assert float(jax.grad(f)(jnp.asarray(lo))) == pytest.approx(dref, rel=1e-9)
+    assert np.isfinite(float(jax.grad(jax.grad(f))(jnp.asarray(lo))))
+
+
+@pytest.mark.parametrize(("lo", "hi"), [(INF, INF), (1e200, INF), (1.0, 1.0)])
+def test_ln_ndtr_interval_without_mass_is_neg_inf(lo, hi):
+    """No mass is -inf with a finite gradient, never NaN.
+
+    ``lo = +inf`` comes from a box bound over a zero sd; past ~1e150 both
+    reflected ``log_ndtr`` values are -inf and their difference was NaN.
+    """
+    f = lambda a: _ln_ndtr_interval(a, jnp.asarray(hi))  # noqa: E731
+    assert float(f(jnp.asarray(lo))) == -INF
+    if np.isfinite(lo):
+        assert np.isfinite(float(jax.grad(f)(jnp.asarray(lo))))
 
 
 def test_ln_ndtr_interval_zero_width_is_neg_inf():
@@ -687,16 +723,45 @@ def test_log_prob_is_neg_inf_when_the_prior_normalizer_underflows(problem):
     It used to score ``+inf`` (or NaN when ``Z_post`` had gone too), and either
     propagates through the rejection sampler's ``logsumexp`` evidence and top-k
     comparison across the entire batch. ``-inf`` is the direction this module
-    always errs in.
+    always errs in. The box mass is taken in the tail away from the mass, so it
+    only underflows absurdly far out (``ln Z_prior < -1.8e308``).
     """
     design, _, obs, data_dist = problem
-    prior = _prior([0.0, -INF], [INF, INF], loc=[[-5.0, 0.0]], scale=[[0.05, 5.0]])
+    prior = _prior([0.0, -INF], [INF, INF], loc=[[-1e160, 0.0]], scale=[[1.0, 5.0]])
     got = float(
         build_marginalized(jnp.asarray(design), prior, data_dist).log_prob(
             jnp.asarray(obs)
         )
     )
     assert got == -INF
+
+
+def test_log_prob_is_finite_for_a_box_far_in_the_prior_tail(problem):
+    """A box 100 sigma out holds ``e**-5000`` of the prior: tiny, not empty.
+
+    Both box masses used to underflow to ``-inf``. Reference: the untruncated
+    evidence plus the log ratio of the posterior and prior box masses, from
+    numpy algebra and scipy's ``logsf``.
+    """
+    design, err, obs, data_dist = problem
+    loc, scale = np.array([-5.0, 0.0]), np.array([0.05, 5.0])
+
+    prior = _prior([0.0, -INF], [INF, INF], loc=[loc], scale=[scale])
+    marg = build_marginalized(jnp.asarray(design), prior, data_dist)
+
+    cinv = np.diag(err**-2.0)
+    prec = design.T @ cinv @ design + np.diag(scale**-2.0)
+    cov = np.linalg.inv(prec)
+    mean = cov @ (design.T @ cinv @ obs + loc / scale**2)
+    ref = (
+        smvn.logpdf(
+            obs, design @ loc, np.diag(err**2) + design @ np.diag(scale**2) @ design.T
+        )
+        + norm.logsf(0.0, mean[0], np.sqrt(cov[0, 0]))
+        - norm.logsf(0.0, loc[0], scale[0])
+    )
+    assert float(marg.log_prob(jnp.asarray(obs))) == pytest.approx(ref, abs=1e-8)
+    assert np.all(np.isfinite(jax.grad(marg.log_prob)(jnp.asarray(obs))))
 
 
 def test_quadrature_constants_are_not_pinned_to_an_import_time_dtype():

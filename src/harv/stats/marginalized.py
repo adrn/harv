@@ -126,16 +126,41 @@ def _ln_ndtr_interval(lo_z: jax.Array, hi_z: jax.Array) -> jax.Array:
     Evaluated as ``log_ndtr(hi) + log(-expm1(log_ndtr(lo) - log_ndtr(hi)))``,
     which stays accurate both when the interval covers almost all the mass
     (the difference of the two ``log_ndtr`` values is near zero) and when it
-    sits deep in a tail. Infinite bounds fall out of the same expression:
-    ``lo = -inf`` gives ``log_ndtr(lo) = -inf`` and hence ``log(-expm1(-inf)) = 0``.
+    sits deep in the lower tail. An interval in the upper tail (``lo > 0``) is
+    first reflected to ``[-hi, -lo]``, which has the same mass: there both
+    ``log_ndtr`` values round to ``0`` and the difference would give
+    ``log(0) = -inf`` (and NaN gradients) for a mass that is merely tiny.
+    Infinite bounds fall out of the same expression: ``lo = -inf`` gives
+    ``log_ndtr(lo) = -inf`` and hence ``log(-expm1(-inf)) = 0``.
 
-    A zero-width interval correctly returns ``-inf``; callers are responsible
+    An interval with no mass (zero width, or both bounds past ``log_ndtr``'s
+    range, 1e150) returns ``-inf``, never NaN; callers are responsible
     for rejecting ``low >= high`` before it reaches the likelihood (see
     :func:`harv.models._helpers._resolve_linear_priors`).
     """
-    ln_hi = log_ndtr(hi_z)
-    ln_lo = log_ndtr(lo_z)
-    return ln_hi + jnp.log(-jnp.expm1(ln_lo - ln_hi))
+    flip = lo_z > 0
+    lo_z, hi_z = jnp.where(flip, -hi_z, lo_z), jnp.where(flip, -lo_z, hi_z)
+    ln_hi = _log_ndtr_inf(hi_z)
+    ln_lo = _log_ndtr_inf(lo_z)
+    # No mass (lo >= hi, or both bounds past log_ndtr's range, -inf - -inf = NaN):
+    # -inf, with the unselected branch fed a safe value so it adds no NaN gradient.
+    ok = ln_lo < ln_hi
+    diff = jnp.where(ok, ln_lo - ln_hi, -1.0)
+    return jnp.where(ok, ln_hi + jnp.log(-jnp.expm1(diff)), -jnp.inf)
+
+
+def _log_ndtr_inf(x: jax.Array) -> jax.Array:
+    """``log_ndtr``, with an infinite or huge ``x`` kept off its derivative.
+
+    A literal infinite bound reflected through ``jnp.where`` carries a zero
+    tangent, and ``log_ndtr``'s derivative, infinite there and NaN past ~1e154,
+    would make it NaN. ``|x| > 1e150`` is treated as infinite (``log_ndtr`` is
+    then ~-5e299 or 0 anyway).
+    """
+    inf = jnp.abs(x) > 1e150
+    return jnp.where(
+        inf, jnp.where(x > 0, 0.0, -jnp.inf), log_ndtr(jnp.where(inf, 0.0, x))
+    )
 
 
 def _ln_phi2(a: jax.Array, b: jax.Array, rho: jax.Array) -> jax.Array:
@@ -752,16 +777,15 @@ class GeneralizedMarginalizedLinear(eqx.Module):
         )
         ln_z_prior = _ln_prior_normalizer(self.prior)
         ln_w = self.prior.ln_weights
-        # ``ln Z_prior`` collapses to -inf once a finite bound standardizes past
-        # ~38 sigma of the prior mean, where both ``log_ndtr`` values underflow
-        # to -0.0. Subtracting it would give +inf, or NaN when ``ln Z_post``
-        # underflowed too, and either poisons the sampler's ``logsumexp``
-        # evidence and top-k comparison across the whole batch. -inf is the
-        # honest answer and the direction this module always errs in: a prior
-        # keeping ``e**-316`` of its own mass inside the box describes a draw
-        # that should be rejected. Written as a double ``where`` so the
-        # unselected branch cannot contribute a ``0 * inf`` gradient (the same
-        # reason :func:`_standardize_bounds` sanitizes before dividing).
+        # ``ln Z_prior`` collapses to -inf only for a box absurdly far out (past
+        # 1e150 sigma, where ``log_ndtr`` is treated as overflowing; see
+        # :func:`_ln_ndtr_interval`). Subtracting it would give +inf, or NaN when
+        # ``ln Z_post`` underflowed too, and either poisons the sampler's
+        # ``logsumexp`` evidence and top-k comparison across the whole batch.
+        # -inf is the direction this module always errs in. Written as a double
+        # ``where`` so the unselected branch cannot contribute a ``0 * inf``
+        # gradient (the same reason :func:`_standardize_bounds` sanitizes before
+        # dividing).
         den = logsumexp(ln_w + ln_z_prior)
         ok = jnp.isfinite(den)
         num = logsumexp(ln_w + ln_p + ln_z_post)
