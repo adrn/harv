@@ -81,6 +81,18 @@ for the library drawn, but a chunked library is a different random draw from an
 unchunked one with the same key. It must be a multiple of `batch_size`. An HDF5 cache
 passed to `run_with_samples` is always streamed this way.
 
+`n_requested_samples`
+: If you know how many posterior samples you want but not how many prior draws it will
+take, pass `n_requested_samples` to `run` or `run_with_samples`. The library is then
+drawn in chunks that double in size, starting at `batch_size`, and the run stops as
+soon as that many samples are accepted. `n_prior_samples` (or the length of the library
+you pass in) becomes the most it will draw, and `metadata["n_prior_samples"]` records
+how many it actually drew. A weakly constrained source stops after a chunk or two,
+while a well-constrained one uses the whole budget and warns you that it came up
+short. The returned samples are an exact rejection sample of the library that was
+drawn, so the usual caveat applies: a small library may never have sampled near the
+peak, so check the under-resolution warning.
+
 Prior library backend
 : Use an in-memory `Samples` library when it fits in RAM. `make_prior_cache` writes a
 library larger than RAM to an HDF5 file and `run_with_samples` streams it back in
