@@ -47,11 +47,11 @@ under 2 seconds. `AugmentedThieleInnesGaiaAstrometry` has the cheapest likelihoo
 it needs 2 to 5 times more prior samples than `ThieleInnesGaiaAstrometry` for orbits
 within the baseline, and 6 to 20 times more for partial orbits and joint Hipparcos and
 *Gaia* fits, where `ThieleInnesGaiaAstrometry` can be the faster of the two. The gap
-also grows with the signal: on the Gaia-4 astrometry in the
-{doc}`parameterizations tutorial <tutorials/astrometry/1-parameterizations>`, it was
-roughly 60 times. How much more the numerical integral in `ThieleInnesGaiaAstrometry`
-costs than the plain linear marginalization depends on the CPU (between 4 and 30 times
-in our tests), so if speed matters for your data set, benchmark both on your hardware.
+also grows with the signal: on the Gaia-4 astrometry from the DR4 pre-release (fit
+without a jitter term), it was roughly 60 times. How much more the numerical integral
+in `ThieleInnesGaiaAstrometry` costs than the plain linear marginalization depends on
+the CPU (between 4 and 30 times in our tests), so if speed matters for your data set,
+benchmark both on your hardware.
 
 We do not recommend `StandardGaiaAstrometry` with the rejection sampler for detected
 orbits. It samples the three orientation angles $(\omega, \Omega, \cos i)$ on top of

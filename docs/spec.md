@@ -1275,8 +1275,8 @@ analogue of `ThieleInnesRV`'s:
     space. Measured under rejection sampling, it needed 2–5× more prior draws than
     `ThieleInnesGaiaAstrometry` for orbits inside the baseline and 6–20× more for
     partial orbits and the joint Hipparcos + DR4 fit (and roughly 60× on the Gaia-4
-    astrometry without jitter in the parameterizations tutorial, a strong detection
-    where rejection sampling is not the recommended path), so which of the two is
+    pre-release astrometry fit without jitter, 10⁷ draws: a strong detection where
+    rejection sampling is not the recommended path), so which of the two is
     faster there depends on the CPU's cost ratio (see Cost). Under NUTS it is the
     fastest of the three (above).
 
