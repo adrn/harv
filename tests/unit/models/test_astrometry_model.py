@@ -515,7 +515,9 @@ class TestScaleParallaxMarginalizesParallaxExactly:
         # The integrand is smooth and ~0 at both ends, where the trapezoid rule
         # reduces to a plain sum.
         grid = jnp.linspace(0.0, 60.0, 30_001)
-        ln_f = jax.jit(jax.vmap(ln_integrand))(grid)
+        # In batches: vmapping the exact prior's quadrature over all 30k points
+        # at once took several GB.
+        ln_f = jax.jit(lambda g: jax.lax.map(ln_integrand, g, batch_size=1_000))(grid)
         numeric = jax.scipy.special.logsumexp(ln_f) + jnp.log(grid[1] - grid[0])
 
         assert float(analytic) == pytest.approx(float(numeric), rel=1e-9, abs=atol)

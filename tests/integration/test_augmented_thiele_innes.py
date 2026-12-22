@@ -48,7 +48,9 @@ def runs():
     out = {}
     for param in (ThieleInnesGaiaAstrometry(), AugmentedThieleInnesGaiaAstrometry()):
         model = AlongScanAstrometryModel(parameterization=param)
-        s = RejectionSampler(param.default_prior(**SCALES), model).run(
+        s = RejectionSampler(
+            param.default_prior(**SCALES), model, batch_size=10_000
+        ).run(
             data,
             n_prior_samples=N_PRIOR,
             max_posterior_samples=N_PRIOR,

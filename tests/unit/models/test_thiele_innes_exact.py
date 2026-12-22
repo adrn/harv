@@ -445,11 +445,15 @@ class TestPosteriorDraws:
     def test_draws_match_importance_reweighted_reference(self):
         data = _data(*CASES["strong"])
         model = _model()
+        # lax.map in batches: each draw weights every quadrature node, so one
+        # vmap over all N draws held several GB (CI runners share 16 GB).
         draws = jax.jit(
-            jax.vmap(
+            lambda keys: jax.lax.map(
                 lambda k: model.sample_conditional_linear(
                     NL, data, key=k, linear_priors=PRIORS
-                )
+                ),
+                keys,
+                batch_size=2_000,
             )
         )(jr.split(jr.key(0), self.N))
         ref, names, w = self._reference_draws(data, 400_000, jr.key(1))
@@ -525,13 +529,13 @@ class TestPosteriorDraws:
         R = jnp.asarray(_TI_TO_Z)
         L = jnp.linalg.cholesky(post.cov)
 
-        @jax.jit
-        @jax.vmap
-        def draw(key):
+        def draw_one(key):
             k1, k2 = jr.split(key)
             ref = post.mean + L @ jr.normal(k1, (4,))
             return R @ p.sample_linear_posterior(post, k2, ref)
 
+        # In batches, for memory (see test_draws_match_importance_reweighted_reference).
+        draw = jax.jit(lambda keys: jax.lax.map(draw_one, keys, batch_size=2_000))
         n = 40_000
         z = draw(jr.split(jr.key(0), n))
         want_mu, want_cov = self._dense_mixture_moments(m, S)
@@ -630,7 +634,7 @@ def test_rejection_sampler_recovers_orbit():
         scale_parallax=Q(10.0, "mas"),
     )
     model = AlongScanAstrometryModel(parameterization=param)
-    sampler = RejectionSampler(prior, model, batch_size=20_000)
+    sampler = RejectionSampler(prior, model, batch_size=5_000)
     samples = sampler.run(data, n_prior_samples=200_000, key=jr.key(0))
     conv = samples.thiele_innes_to_campbell()
     period = float(jnp.median(conv["period"].ustrip("day")))
