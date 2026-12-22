@@ -2561,7 +2561,7 @@ sampling efficient.
 | `verbose`            | `bool` (static)                        | Emit advisory warnings (default: `False`)                    |
 | `batch_size`         | `int` (static)                         | Samples vmapped at once (default: 100,000)                   |
 | `min_evidence_ess`   | `float` (static)                       | Evidence-ESS bar for the under-resolution warning (default: 3.0; see "Interpreting acceptance") |
-| `max_samples_in_memory` | `int \| None` (static)             | Most prior draws `run` holds at once; above it `run` works in chunks (default: `None`, no limit; see §`run`) |
+| `max_samples_in_memory` | `int \| None` (static)             | Most prior draws `run` holds at once; above it `run` works in chunks (default: `None`, no limit; see §`run`). With `n_requested_samples`, only the chunk cap (§Iterative rejection) |
 
 `get_extensions()` walks the attached model: returns `model.extensions` for a
 single component model, or `dict[component_name, tuple[Extension, ...]]` for a
@@ -2573,7 +2573,9 @@ single component model, or `dict[component_name, tuple[Extension, ...]]` for a
 1. **Prior sampling.** Draw `n_prior_samples` from the nonlinear priors in
    `HarvPrior`. Also samples any non-Gaussian explicit linear params and
    jitter parameters from their priors. With `max_samples_in_memory` set and
-   exceeded, steps 1-3 run chunk by chunk (see §`run`).
+   exceeded, steps 1-3 run chunk by chunk (see §`run`). With
+   `n_requested_samples` set, they run in doubling chunks that stop once
+   enough samples are accepted (see §Iterative rejection).
 
 1. **Likelihood evaluation** (batched). For each batch of `batch_size` samples,
    wrap unit-bearing parameters as `Quantity` objects and evaluate
@@ -2622,6 +2624,7 @@ sampler.run(
     *,
     key: jax.Array,              # required -- harv draws no entropy of its own
     n_prior_samples: int,
+    n_requested_samples: int | None = None,
     max_posterior_samples: int | None = None,
     top_k: int | None = None,
     ignore_non_finite: bool = False,
@@ -2637,6 +2640,10 @@ requires an `AbstractDatasetContainer` (`SystemData`, `SourceData`) keyed by
 component name (e.g. `SourceData(rv=rv_data, astro=astro_data)`). Passing a bare
 `dict` or any other object raises `TypeError`.
 
+- `n_requested_samples` -- when set, draw the library in doubling chunks and
+  stop as soon as this many samples are accepted, returning exactly this many;
+  `n_prior_samples` is then the most draws the run may make (see §Iterative
+  rejection). Default: `None` (draw all `n_prior_samples` at once).
 - `max_posterior_samples` -- cap on the number of accepted samples returned.
   Mutually exclusive with `top_k`; passing both raises `ValueError`.
 - `top_k` -- when set, skip rejection and return exactly `top_k` samples by
@@ -2713,12 +2720,86 @@ copies the earlier ones, which are re-tested only when the maximum rises.
 Under a nearly flat likelihood most rows pass the
 rejection test, so the rejection candidates can still grow toward the whole
 library; `top_k` keeps exactly `top_k` rows.
-`run_with_samples` ignores the field: an in-memory library is already in
-memory, and an HDF5 library is always streamed `batch_size` rows at a time
+`run_with_samples` ignores the field, except as the chunk cap for
+`n_requested_samples` (§Iterative rejection): an in-memory library is already
+in memory, and an HDF5 library is always streamed `batch_size` rows at a time
 through the same reduction (§`run_with_samples`). Errors: `ValueError` at
 construction if `max_samples_in_memory` is not a positive integer multiple of
 `batch_size`, and from `run` if `top_k` exceeds it.
 
+### Iterative rejection (`n_requested_samples`)
+
+A constraining dataset accepts a handful of draws per million, a weak one
+accepts thousands. `n_requested_samples=N` asks for `N` posterior samples
+without guessing the library size up front, as The Joker's
+`iterative_rejection_sample` does: `n_prior_samples` becomes the maximum
+library size, and `run` draws only as much of it as it needs.
+
+`run` draws and evaluates the library in chunks whose sizes double. Chunk `i`
+has `min(batch_size · 2^i, C, remaining)` draws, where `remaining` is
+`n_prior_samples` less the draws already made and `C`, the chunk cap, is
+`max_samples_in_memory`, or when that is `None`, `2^20` rounded down to a
+multiple of `batch_size` (at least `batch_size`). Each chunk goes through the
+same running reduction as the `max_samples_in_memory` path (§`run`): its draws
+come from `jax.random.fold_in(sample_key, i)` and its uniforms from
+`jax.random.fold_in(rej_key, i)`, and the kept candidates are retested whenever
+the running maximum rises. After each chunk:
+
+- if at least `N` rows pass the test against the current maximum, `run` stops
+  and returns exactly `N` of them, a uniform subsample drawn with the same
+  `_subsample_indices` call `max_posterior_samples` uses;
+- if the library has reached `n_prior_samples` with fewer than `N` accepted,
+  `run` returns every accepted row and emits a `UserWarning` giving the count
+  and the remedies: raise `n_prior_samples`, or draw the posterior with
+  `NumpyroSampler(prior, model).run(data, init_samples=samples)` from this
+  rejection warm start.
+
+**Exactness.** The returned rows are an exact rejection sample of the library
+actually drawn: every candidate is retested against the final running maximum,
+so they are the rows the one-shot test would accept on that library. The
+stopping rule, which looks at the accepted count, only decides how large that
+library is. The caveat is The Joker's: the library is smaller than
+`n_prior_samples`, and the acceptance bar is the maximum over the draws made so
+far. A sharply peaked likelihood that the first chunks never sample near clears
+`N` against a low maximum and stops early with a localization, not a posterior
+(§Interpreting acceptance). The under-resolution warning still fires on
+`ln_Z_int_ess`, computed over the library drawn. A `NaN` log-likelihood without
+`ignore_non_finite` makes the maximum `NaN`, which accepts nothing, so the run
+draws the whole budget and warns.
+
+**Compiles.** Chunk sizes are `batch_size` times a power of two, so their
+compiles are shared across rounds, calls and datasets. The cap, when it is not
+such a multiple, adds one shape, and the final partial chunk adds one more,
+drawn and padded as on the `max_samples_in_memory` path. A run that stops at
+chunk `i` returns the same rows for any `n_prior_samples` that leaves chunks
+`0..i` whole.
+
+**Interactions.**
+
+- Mutually exclusive with `top_k` and with `max_posterior_samples`: combining
+  them raises `ValueError`, as does `n_requested_samples < 1`.
+- `max_samples_in_memory` is used only as the chunk cap. The iterative path
+  always streams, whatever `n_prior_samples` is.
+- `metadata["n_prior_samples"]` records the size of the library drawn, and is
+  written whenever `n_requested_samples` is set, so a caller can see how far
+  the run went. `return_evidence_stats` adds the other evidence statistics,
+  computed over that library.
+- The output differs from a non-iterative run with the same key: the chunks are
+  a different draw (equally valid), as on the `max_samples_in_memory` path.
+
+`run_with_samples` takes the same argument; the cap is the library's length.
+
+- **In memory** (`Samples`): the library is read in library order, in the same
+  doubling chunks, evaluated chunk by chunk, with chunk `i`'s uniforms from
+  `jax.random.fold_in(rej_key, i)`. The rows after the stopping chunk are never
+  evaluated. `randomize_prior_order` is ignored, as it is without
+  `n_requested_samples`.
+- **HDF5:** the cache is already read and reduced one `batch_size` batch at a
+  time, in the order `randomize_prior_order` sets, with the batch at file
+  position `b` taking its uniforms from `jax.random.fold_in(rej_key, b)`. The
+  stopping rule is checked after every batch, and the rest of the file is not
+  read. Doubling buys nothing here: the batch shape is already fixed and the
+  loop already waits for the device after each batch.
 
 ### Interpreting acceptance
 
@@ -2904,6 +2985,7 @@ sampler.run_with_samples(
     prior_samples: Samples | str | os.PathLike,
     *,
     key: jax.Array,              # required
+    n_requested_samples: int | None = None,
     max_posterior_samples: int | None = None,
     top_k: int | None = None,
     ignore_non_finite: bool = False,
@@ -2952,7 +3034,8 @@ batch is still a single contiguous h5py slice — no random seeks, no read
 amplification. Set to `False` for strictly sequential reads (reproducibility /
 debugging).
 
-The other keyword arguments behave exactly as on `run`. This is the intended
+The other keyword arguments behave exactly as on `run`; for
+`n_requested_samples` see §Iterative rejection. This is the intended
 entry point for `top_k`: one shared prior library, one call per system, exactly
 `top_k` rows out of every call. Top-K selection depends only on the
 log-likelihoods, so it selects the same library draws whatever
@@ -3272,6 +3355,8 @@ shape, `to_hdf5` writes the dict entries one-for-one as HDF5 attrs, and
 - `ln_Z_int`, `ln_Z_int_mcse`, `ln_Z_int_ess`, `max_ln_likelihood` (`float`)
   and `n_prior_samples` (`int`) -- written by `RejectionSampler` when
   `return_evidence_stats=True` or `top_k` is set. See §`run` method.
+  `n_prior_samples` alone is also written when `n_requested_samples` is set
+  (§Iterative rejection).
 - `weight_captured` (`float`) -- written by `RejectionSampler` when `top_k` is
   set. See §Top-K selection.
 
@@ -4725,11 +4810,6 @@ The planned design separates prior sampling from likelihood evaluation:
   control memory usage, and be designed with **multi-device and GPU parallelism** in
   mind (e.g. `jax.shard_map` over devices, as `RejectionSampler` already does
   for each likelihood batch).
-
-### Iterative rejection sampling
-
-The Joker's iterative scheme grows the sample batch exponentially until enough
-posterior samples are accepted. Useful when the likelihood is very constraining.
 
 ### Prior-cache resampling for per-source interim priors
 

@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MultiSurveyJitter` extension for a separate jitter term per instrument in multi-survey fits, with `MultiSurveyJitter.from_source_data` and `MultiSurveyJitter.priors` helpers. `plot_rv` uses each instrument's own jitter for its error bars.
 - `build_instrument_index` helper and `SourceData.instrument_index_by_type` for building the per-observation instrument index.
 - New section in the RV tutorial on multi-survey jitter.
+- `n_requested_samples` option on `RejectionSampler.run` and `run_with_samples`: draw the prior library in doubling chunks and stop once that many samples are accepted, like The Joker's `iterative_rejection_sample`.
 
 ## [0.2.0] - (XXXX-XX-XX)
 

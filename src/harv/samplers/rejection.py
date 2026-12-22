@@ -555,6 +555,14 @@ class _LibraryStream(NamedTuple):
         names = chunks[0][0]
         return {k: join(lambda c, k=k: c[0][k]) for k in names}, join(lambda c: c[1])
 
+    @property
+    def n_accepted(self) -> int:
+        """Rows that pass the rejection test against the running max so far.
+
+        A host-side count: the candidates are already host arrays.
+        """
+        return sum(ll.size for _, ll, _ in self.candidates)
+
     def ready(self) -> "_LibraryStream":
         """Wait for the device work behind this stream, then return it.
 
@@ -582,13 +590,71 @@ class _LibraryStream(NamedTuple):
         )
 
 
+def _doubling_chunk_sizes(n_total: int, batch_size: int, cap: int | None) -> list[int]:
+    """Chunk sizes for ``n_requested_samples`` (spec §Iterative rejection).
+
+    Chunk ``i`` has ``min(batch_size * 2**i, cap, remaining)`` rows. With
+    ``cap=None`` the cap is ``2**20`` rounded down to a multiple of
+    ``batch_size`` (at least ``batch_size``).
+
+    Examples
+    --------
+    >>> from harv.samplers.rejection import _doubling_chunk_sizes
+    >>> _doubling_chunk_sizes(2000, 100, 400)
+    [100, 200, 400, 400, 400, 400, 100]
+    >>> _doubling_chunk_sizes(5, 100, None)
+    [5]
+    >>> _doubling_chunk_sizes(10**7, 100_000, None)[:6]
+    [100000, 200000, 400000, 800000, 1000000, 1000000]
+    """
+    if cap is None:
+        cap = max(batch_size, (1 << 20) // batch_size * batch_size)
+    sizes: list[int] = []
+    size, remaining = batch_size, n_total
+    while remaining > 0:
+        sizes.append(min(size, cap, remaining))
+        remaining -= sizes[-1]
+        size *= 2
+    return sizes
+
+
+def _iterative_metadata(
+    n_requested_samples: int | None, n_accepted: int, n_prior: int
+) -> dict[str, int]:
+    """``n_prior_samples`` metadata for an iterative run, warning on a shortfall.
+
+    Empty without ``n_requested_samples`` (spec §Iterative rejection).
+
+    Examples
+    --------
+    >>> from harv.samplers.rejection import _iterative_metadata
+    >>> _iterative_metadata(None, 3, 100), _iterative_metadata(3, 3, 100)
+    ({}, {'n_prior_samples': 100})
+    """
+    if n_requested_samples is None:
+        return {}
+    if n_accepted < n_requested_samples:
+        msg = (
+            f"n_requested_samples={n_requested_samples}, but only {n_accepted} of "
+            f"{n_prior} prior draws were accepted. Draw a larger prior library "
+            "(n_prior_samples), or draw the posterior with "
+            "NumpyroSampler(prior, model).run(data, init_samples=samples), using "
+            "these as a warm start."
+        )
+        warnings.warn(msg, UserWarning, skip_file_prefixes=_CALLER_FRAME_SKIP)
+    return {"n_prior_samples": n_prior}
+
+
 def _validate_selection_policy(
-    max_posterior_samples: int | None, top_k: int | None
+    max_posterior_samples: int | None,
+    top_k: int | None,
+    n_requested_samples: int | None = None,
 ) -> None:
     """Reject conflicting output-shape policies at the entry point.
 
     ``max_posterior_samples`` caps a data-dependent rejection result; ``top_k``
-    fixes the output length exactly.  Combining them is always a mistake, and
+    fixes the output length exactly; ``n_requested_samples`` grows the library
+    until that many are accepted.  Combining any two is always a mistake, and
     it is worth catching before the likelihood evaluation rather than after.
 
     Parameters
@@ -597,24 +663,43 @@ def _validate_selection_policy(
         The rejection-path cap.
     top_k : int | None
         The top-K-by-weight output length.
+    n_requested_samples : int | None
+        The iterative-rejection target.
 
     Raises
     ------
     ValueError
-        If both are set, or if ``top_k`` is not positive.
+        If more than one is set, or if ``top_k`` or ``n_requested_samples``
+        is not positive.
+
+    Examples
+    --------
+    >>> from harv.samplers.rejection import _validate_selection_policy
+    >>> _validate_selection_policy(None, None, 10)
+    >>> _validate_selection_policy(None, None, 0)
+    Traceback (most recent call last):
+    ...
+    ValueError: n_requested_samples must be a positive integer, got 0.
     """
-    if top_k is None:
-        return
-    if max_posterior_samples is not None:
+    given = {
+        "max_posterior_samples": max_posterior_samples,
+        "top_k": top_k,
+        "n_requested_samples": n_requested_samples,
+    }
+    if sum(v is not None for v in given.values()) > 1:
         msg = (
-            "max_posterior_samples and top_k are mutually exclusive: the first "
-            "caps a data-dependent rejection result, the second fixes the "
-            "output length exactly. Pass only one."
+            "max_posterior_samples, top_k and n_requested_samples are mutually "
+            "exclusive: the first caps a data-dependent rejection result, the "
+            "second fixes the output length exactly, the third grows the "
+            "library until that many are accepted. Pass only one; got "
+            + ", ".join(f"{k}={v}" for k, v in given.items() if v is not None)
+            + "."
         )
         raise ValueError(msg)
-    if top_k < 1:
-        msg = f"top_k must be a positive integer, got {top_k}."
-        raise ValueError(msg)
+    for name, value in (("top_k", top_k), ("n_requested_samples", n_requested_samples)):
+        if value is not None and value < 1:
+            msg = f"{name} must be a positive integer, got {value}."
+            raise ValueError(msg)
 
 
 def _describe_prior(d: Any) -> tuple[str, str]:
@@ -686,7 +771,8 @@ class RejectionSampler(AbstractSampler):
         library drawn, though a chunked library is a different draw than an
         unchunked one with the same key. Must be a positive multiple of
         ``batch_size``. Default ``None``: no limit, the whole library at once.
-        :meth:`run_with_samples` ignores it. See ``docs/spec.md`` §``run``.
+        :meth:`run_with_samples` ignores it. With ``n_requested_samples`` it
+        is only the chunk cap. See ``docs/spec.md`` §``run``.
 
     Examples
     --------
@@ -910,6 +996,7 @@ class RejectionSampler(AbstractSampler):
         *,
         key: jax.Array,
         n_prior_samples: int,
+        n_requested_samples: int | None = None,
         max_posterior_samples: int | None = None,
         top_k: int | None = None,
         ignore_non_finite: bool = False,
@@ -928,7 +1015,18 @@ class RejectionSampler(AbstractSampler):
             (e.g. :class:`~harv.data.SystemData`,
             :class:`~harv.data.SourceData`) for :class:`~harv.JointModel`.
         n_prior_samples
-            Number of samples to draw from the prior.
+            Number of samples to draw from the prior; with
+            ``n_requested_samples``, the most the run may draw.
+        n_requested_samples
+            If set, draw the prior library in chunks whose sizes double
+            (``batch_size``, ``2 * batch_size``, ..., capped at
+            ``max_samples_in_memory`` or about ``2**20``) and stop once this
+            many samples are accepted, returning exactly this many. The rows
+            are an exact rejection sample of the library drawn, whose size is
+            recorded in ``metadata["n_prior_samples"]``. If ``n_prior_samples``
+            draws accept fewer, returns them all with a ``UserWarning``.
+            Mutually exclusive with ``top_k`` and ``max_posterior_samples``.
+            See ``docs/spec.md`` §Iterative rejection.
         max_posterior_samples
             Maximum number of posterior samples to return. If None, returns all
             accepted samples. Mutually exclusive with ``top_k``.
@@ -981,12 +1079,42 @@ class RejectionSampler(AbstractSampler):
         Raises
         ------
         ValueError
-            If both ``max_posterior_samples`` and ``top_k`` are set, if
-            ``top_k`` is not positive, or if it exceeds
+            If more than one of ``max_posterior_samples``, ``top_k`` and
+            ``n_requested_samples`` is set, if ``top_k`` or
+            ``n_requested_samples`` is not positive, or if ``top_k`` exceeds
             ``max_samples_in_memory``.
+
+        Examples
+        --------
+        Stop once 50 samples are accepted, drawing at most 10**6:
+
+        >>> import jax
+        >>> import jax.numpy as jnp
+        >>> from unxt import Q
+        >>> from harv import RejectionSampler, RVData, RVModel, StandardRV
+        >>> data = RVData(
+        ...     time=Q(jnp.linspace(0, 100, 5), "day"),
+        ...     rv=Q(jnp.zeros(5), "km/s"),
+        ...     rv_err=Q(jnp.full(5, 1.0), "km/s"),
+        ... )
+        >>> prior = StandardRV().default_prior(
+        ...     period_min=Q(2.0, "day"),
+        ...     period_max=Q(1000.0, "day"),
+        ...     sigma_K0=Q(30.0, "km/s"),
+        ...     sigma_v0=Q(50.0, "km/s"),
+        ... )
+        >>> sampler = RejectionSampler(prior, RVModel(), batch_size=1000)
+        >>> samples = sampler.run(
+        ...     data,
+        ...     key=jax.random.key(0),
+        ...     n_prior_samples=10**6,
+        ...     n_requested_samples=50,
+        ... )
+        >>> samples.n_samples, samples.metadata["n_prior_samples"] < 10**6
+        (50, True)
         """
         _validate_data(data, self.model)
-        _validate_selection_policy(max_posterior_samples, top_k)
+        _validate_selection_policy(max_posterior_samples, top_k, n_requested_samples)
         cap = self.max_samples_in_memory
         if top_k is not None and cap is not None and top_k > cap:
             msg = (
@@ -1013,23 +1141,29 @@ class RejectionSampler(AbstractSampler):
         )
 
         evidence_stats = None
-        if cap is None or n_prior_samples <= cap:
+        if n_requested_samples is None and (cap is None or n_prior_samples <= cap):
             prior_samples, ln_likelihoods = self._sample_prior_and_evaluate_batched(
                 prepared.model, sample_key, n_prior_samples, *rest
             )
         else:
-            # Chunked (spec §run). The chunk index is folded into sample_key and
-            # rej_key, never key: fold_in(key, 2) and (key, 3) are taken below.
-            # Full chunks share one compiled shape. The last is drawn at its own
-            # size, which _sample_prior_and_evaluate_batched pads to a multiple
-            # of batch_size and slices back (not masks: padded rows set to -inf
-            # could tie with real -inf rows in top_k): one more compile, and
-            # fewer than batch_size wasted draws. A sharded chunk is not
+            # Chunked (spec §run), or doubling chunks that stop early (spec
+            # §Iterative rejection). The chunk index is folded into sample_key
+            # and rej_key, never key: fold_in(key, 2) and (key, 3) are taken
+            # below. Equal chunks share one compiled shape. The last is drawn at
+            # its own size, which _sample_prior_and_evaluate_batched pads to a
+            # multiple of batch_size and slices back (not masks: padded rows set
+            # to -inf could tie with real -inf rows in top_k): one more compile,
+            # and fewer than batch_size wasted draws. A sharded chunk is not
             # gathered; the stream copies out only the rows it keeps, and
             # _finalize_posterior gathers those.
+            if n_requested_samples is None:
+                cap = cast("int", cap)
+                n_full, rem = divmod(n_prior_samples, cap)
+                sizes = [cap] * n_full + ([rem] if rem else [])
+            else:
+                sizes = _doubling_chunk_sizes(n_prior_samples, self.batch_size, cap)
             stream = _LibraryStream(top_k=top_k, ignore_non_finite=ignore_non_finite)
-            for i in range(-(-n_prior_samples // cap)):
-                n_i = min(cap, n_prior_samples - i * cap)
+            for i, n_i in enumerate(sizes):
                 rows, ll = self._sample_prior_and_evaluate_batched(
                     prepared.model, jr.fold_in(sample_key, i), n_i, *rest
                 )
@@ -1039,7 +1173,14 @@ class RejectionSampler(AbstractSampler):
                 stream = stream.add(rows, ll, uniforms)
                 del rows, ll, uniforms
                 stream = stream.ready()  # one chunk live at a time
-            prior_samples, ln_likelihoods = stream.selected(max_posterior_samples, key)
+                if (
+                    n_requested_samples is not None
+                    and stream.n_accepted >= n_requested_samples
+                ):
+                    break
+            prior_samples, ln_likelihoods = stream.selected(
+                n_requested_samples or max_posterior_samples, key
+            )
             evidence_stats = stream.evidence_stats()
             rej_key = None  # the stream has already accepted the rows
 
@@ -1056,6 +1197,7 @@ class RejectionSampler(AbstractSampler):
             return_logprobs=return_logprobs,
             return_evidence_stats=return_evidence_stats,
             evidence_stats=evidence_stats,
+            n_requested_samples=n_requested_samples,
         )
 
     def _finalize_posterior(
@@ -1073,6 +1215,7 @@ class RejectionSampler(AbstractSampler):
         return_logprobs: bool,
         return_evidence_stats: bool,
         evidence_stats: dict[str, Any] | None = None,
+        n_requested_samples: int | None = None,
     ) -> Samples:
         """Shared downstream: select -> linear -> Samples assembly.
 
@@ -1096,6 +1239,10 @@ class RejectionSampler(AbstractSampler):
         ``ln_likelihoods``. On the rejection path those rows are already the
         accepted set, which ``rej_key=None`` says: only the
         ``max_posterior_samples`` subsample is left to do.
+
+        With ``n_requested_samples`` the rows are already the final ones; it
+        only records ``metadata["n_prior_samples"]`` and warns if fewer than
+        requested were accepted (spec §Iterative rejection).
         """
         prior_samples, ln_likelihoods = _gather(prior_samples, ln_likelihoods)
         model = prepared.model
@@ -1185,6 +1332,11 @@ class RejectionSampler(AbstractSampler):
         # recovered -- and the weights are what make the output usable.
         if return_evidence_stats or top_k is not None:
             metadata.update(evidence_meta)
+        metadata.update(
+            _iterative_metadata(
+                n_requested_samples, n_accepted, int(evidence_meta["n_prior_samples"])
+            )
+        )
 
         if top_k is not None:
             # Fraction of total posterior mass the returned top_k capture:
@@ -1316,6 +1468,7 @@ class RejectionSampler(AbstractSampler):
         prior_samples: "Samples | str | os.PathLike[str]",
         *,
         key: jax.Array,
+        n_requested_samples: int | None = None,
         max_posterior_samples: int | None = None,
         top_k: int | None = None,
         ignore_non_finite: bool = False,
@@ -1341,6 +1494,12 @@ class RejectionSampler(AbstractSampler):
             ``prior.sample(...)``) or an ``str`` / ``os.PathLike`` path to an
             HDF5 file. The HDF5 path is streamed batch by batch, so the file
             may be much larger than RAM.
+        n_requested_samples
+            See :meth:`run`; the library's length is the cap. An in-memory
+            library is evaluated in doubling chunks, in library order; an HDF5
+            cache checks after every ``batch_size`` batch it reads. Either way
+            the rest of the library is never evaluated once this many are
+            accepted.
         max_posterior_samples
             See :meth:`run`.
         top_k
@@ -1374,12 +1533,38 @@ class RejectionSampler(AbstractSampler):
         Raises
         ------
         ValueError
-            If both ``max_posterior_samples`` and ``top_k`` are set, if
-            ``top_k`` is not positive, if ``prior_samples`` is empty, or if the
-            model has nothing to sample (use :meth:`run`).
+            If more than one of ``max_posterior_samples``, ``top_k`` and
+            ``n_requested_samples`` is set, if ``top_k`` or
+            ``n_requested_samples`` is not positive, if ``prior_samples`` is
+            empty, or if the model has nothing to sample (use :meth:`run`).
+
+        Examples
+        --------
+        >>> import jax
+        >>> import jax.numpy as jnp
+        >>> from unxt import Q
+        >>> from harv import RejectionSampler, RVData, RVModel, StandardRV
+        >>> data = RVData(
+        ...     time=Q(jnp.linspace(0, 100, 5), "day"),
+        ...     rv=Q(jnp.zeros(5), "km/s"),
+        ...     rv_err=Q(jnp.full(5, 1.0), "km/s"),
+        ... )
+        >>> prior = StandardRV().default_prior(
+        ...     period_min=Q(2.0, "day"),
+        ...     period_max=Q(1000.0, "day"),
+        ...     sigma_K0=Q(30.0, "km/s"),
+        ...     sigma_v0=Q(50.0, "km/s"),
+        ... )
+        >>> library = prior.sample(100_000, key=jax.random.key(1), model=RVModel())
+        >>> sampler = RejectionSampler(prior, RVModel(), batch_size=1000)
+        >>> samples = sampler.run_with_samples(
+        ...     data, library, key=jax.random.key(0), n_requested_samples=50
+        ... )
+        >>> samples.n_samples, samples.metadata["n_prior_samples"] < 100_000
+        (50, True)
         """
         _validate_data(data, self.model)
-        _validate_selection_policy(max_posterior_samples, top_k)
+        _validate_selection_policy(max_posterior_samples, top_k, n_requested_samples)
 
         prepared = _prepare_sampler_model(
             self.prior,
@@ -1402,9 +1587,29 @@ class RejectionSampler(AbstractSampler):
         if isinstance(prior_samples, Samples):
             if prior_samples.n_samples <= 0:
                 raise ValueError("prior_samples must contain at least one sample.")
-            flat_samples, ln_likelihoods = self._evaluate_in_memory(
-                prepared, prior_samples, data
-            )
+            flat = self._flatten_prior_samples(prior_samples, prepared)
+            if n_requested_samples is None:
+                flat_samples, ln_likelihoods = self._evaluate_flat(prepared, flat, data)
+            else:
+                # Doubling chunks in library order (spec §Iterative rejection).
+                stream = _LibraryStream(top_k=None, ignore_non_finite=ignore_non_finite)
+                start = 0
+                sizes = _doubling_chunk_sizes(
+                    prior_samples.n_samples,
+                    self.batch_size,
+                    self.max_samples_in_memory,
+                )
+                for i, n_i in enumerate(sizes):
+                    chunk = {k: v[start : start + n_i] for k, v in flat.items()}
+                    start += n_i
+                    rows, ll = self._evaluate_flat(prepared, chunk, data)
+                    uniforms = jr.uniform(jr.fold_in(rej_key, i), (n_i,))
+                    stream = stream.add(rows, ll, uniforms).ready()
+                    if stream.n_accepted >= n_requested_samples:
+                        break
+                flat_samples, ln_likelihoods = stream.selected(n_requested_samples, key)
+                evidence_stats = stream.evidence_stats()
+                rej_key = None
         else:
             stream = self._evaluate_from_hdf5(
                 prepared,
@@ -1417,8 +1622,11 @@ class RejectionSampler(AbstractSampler):
                 randomize_prior_order=randomize_prior_order,
                 top_k=top_k,
                 ignore_non_finite=ignore_non_finite,
+                n_requested_samples=n_requested_samples,
             )
-            flat_samples, ln_likelihoods = stream.selected(max_posterior_samples, key)
+            flat_samples, ln_likelihoods = stream.selected(
+                n_requested_samples or max_posterior_samples, key
+            )
             evidence_stats = stream.evidence_stats()
             rej_key = None  # the stream has already accepted the rows
 
@@ -1435,6 +1643,7 @@ class RejectionSampler(AbstractSampler):
             return_logprobs=return_logprobs,
             return_evidence_stats=return_evidence_stats,
             evidence_stats=evidence_stats,
+            n_requested_samples=n_requested_samples,
         )
 
     def _expected_prior_keys(
@@ -1521,15 +1730,18 @@ class RejectionSampler(AbstractSampler):
             padded[k] = jnp.concatenate([v, jnp.broadcast_to(v[-1:], (pad,))])
         return padded, n_total
 
-    def _evaluate_in_memory(
+    def _evaluate_flat(
         self,
         prepared: _PreparedSamplerModel,
-        prior_samples: Samples,
+        flat: dict[str, jax.Array],
         data: Any,
     ) -> tuple[dict[str, jax.Array], jax.Array]:
-        """In-memory branch of :meth:`run_with_samples`."""
-        flat = self._flatten_prior_samples(prior_samples, prepared)
-        n_prior_samples = prior_samples.n_samples
+        """Evaluate flat in-memory prior rows (the :meth:`run_with_samples` branch).
+
+        ``flat`` is never empty: :meth:`run_with_samples` rejects a model with
+        nothing to sample.
+        """
+        n_prior_samples = int(next(iter(flat.values())).shape[0])
         padded, _ = self._pad_to_batch_multiple(flat, n_prior_samples)
 
         ln_likelihoods = self._evaluate_log_likelihoods_batched(
@@ -1553,6 +1765,7 @@ class RejectionSampler(AbstractSampler):
         randomize_prior_order: bool,
         top_k: int | None,
         ignore_non_finite: bool,
+        n_requested_samples: int | None = None,
     ) -> _LibraryStream:
         """Disk-streaming branch of :meth:`run_with_samples`.
 
@@ -1567,7 +1780,9 @@ class RejectionSampler(AbstractSampler):
         ``top_k`` rows, or the accepted rows for rejection, with the evidence
         statistics of every row read.  The rejection uniforms of the batch at
         file position ``b`` come from ``fold_in(rej_key, b)``, so which rows
-        are accepted does not depend on the read order.
+        are accepted does not depend on the read order. With
+        ``n_requested_samples``, reading stops after the first batch that
+        brings the accepted count to it (spec §Iterative rejection).
         """
         expected_nl, expected_lin = self._expected_prior_keys(prepared)
         expected_keys = tuple(dict.fromkeys([*expected_nl, *expected_lin]))
@@ -1637,6 +1852,11 @@ class RejectionSampler(AbstractSampler):
                 )
                 del batch, ln_lik, uniforms
                 stream = stream.ready()  # reads must not run ahead of the device
+                if (
+                    n_requested_samples is not None
+                    and stream.n_accepted >= n_requested_samples
+                ):
+                    break
 
         return stream
 
