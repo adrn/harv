@@ -1220,39 +1220,65 @@ analogue of `ThieleInnesRV`'s:
     components' blocks are correlated, so their corrections do not add). That
     component's correction and draws use the full joint posterior.
 - **Cost.** About 4.4·10³ cheap node evaluations per likelihood call: ~25 µs per
-  evaluation in a large CPU `vmap` (the rejection sampler), about 15 times the
-  Gaussian marginalization itself for typical Gaia data, and ~0.3 ms for a single
-  value-and-gradient call (NUTS).
+  evaluation in a large CPU `vmap` (the rejection sampler), and ~0.3 ms for a single
+  value-and-gradient call (NUTS). Relative to the Gaussian marginalization itself,
+  the cost depends on the CPU: measured end to end in the rejection sampler on
+  DR4-like data, it was 4–30× (4.4× on a 16-core x86 workstation, ~30× on an
+  Apple M4 Max): the cheap path ran several times faster on the M4 Max, the quadrature about
+  as fast on both.
 - **Trade-offs against `StandardGaiaAstrometry`.** The two have the same prior and the
   same evidence; they differ in what is sampled, and what matters is the time to a
-  target effective sample size, not the cost of one likelihood call. The expectations
-  below follow from the structure of the problem; the time-to-ESS benchmark that
-  should settle the defaults has not been run yet.
+  target effective sample size, not the cost of one likelihood call. A time-to-ESS
+  benchmark (ESS 256, the three parameterizations under rejection sampling and under
+  NUTS warm-started from a short rejection run; simulated DR4-like data from S/N 0 to
+  100, face-on, edge-on and partial orbits, the Gaia-4 pre-release astrometry, and the
+  joint Hipparcos + DR4 fit of HD 4747) gave the measurements below.
+  `docs/at-scale.md` ("Choosing an astrometric parameterization") turns them into user
+  guidance: rejection sampling with a Thiele-Innes parameterization for
+  non-detections, weak signals and orbits longer than the baseline, NUTS with
+  `AugmentedThieleInnesGaiaAstrometry` for detected orbits.
   - *Rejection sampling.* `StandardGaiaAstrometry` samples `(ω, Ω, cos i)` on top of
     `(P, e, phase)`. Once the data constrain each angle to a fraction `f` of its
     range, the acceptance rate drops by roughly `f³` relative to
     `ThieleInnesGaiaAstrometry`, which marginalizes them; for a detected orbit that
-    is orders of magnitude, far more than the ~15× per-call cost. The cost matters
-    most where acceptance is already high (weak data, non-detections), and there few
-    draws are needed.
+    is orders of magnitude, far more than the per-call cost. The cost matters most
+    where acceptance is already high (weak data, non-detections), and there few draws
+    are needed. Measured: for detected orbits `StandardGaiaAstrometry` was 40–500×
+    slower (no usable ESS at S/N ≥ 30), and for non-detections 2–5× slower than
+    `AugmentedThieleInnesGaiaAstrometry`. Both Thiele-Innes parameterizations reached
+    ESS 256 in under 2 s for non-detections, weak signals and partial orbits; at
+    S/N ~100 and on Gaia-4 no parameterization reached a useful ESS.
   - *NUTS.* Dimension costs NUTS much less than it costs rejection sampling, so the
-    per-call cost weighs more, and `StandardGaiaAstrometry` can be faster per
-    gradient step for a well-detected orbit. Its angles carry the `(ω + π, Ω + π)`
-    mirror and the near-face-on `ω`–`Ω` degeneracy, which NUTS does not cross well;
-    `ThieleInnesGaiaAstrometry` has neither, since the angles are marginalized.
+    per-call cost weighs more. `StandardGaiaAstrometry` is cheaper per gradient step
+    than `ThieleInnesGaiaAstrometry`, but it needs 3–4× more steps per draw on
+    simulated orbits and ~20× more on HD 4747: its angles carry the `(ω + π, Ω + π)`
+    mirror and the near-face-on `ω`–`Ω` degeneracy, which NUTS does not cross well,
+    and the Thiele-Innes parameterizations have neither, since the angles are
+    marginalized. Measured: `AugmentedThieleInnesGaiaAstrometry` reached ESS 256 in
+    5.5–10 s, the fastest or within 1 s of the fastest on every problem, with the
+    fewest R̂ misses. `ThieleInnesGaiaAstrometry` was 7–9× slower (the gradient
+    through the quadrature, mostly in warmup). `StandardGaiaAstrometry` was close on
+    Gaia-only fits and ~6× slower than `AugmentedThieleInnesGaiaAstrometry` on
+    HD 4747.
   - *`orientation_prior="gaussian"`* costs as much as the Gaussian marginalization
     alone but uses the Gaussian prior on the constants, which differs from the
     physical prior most where the prior matters: weak or non-detections, evidence
     comparisons, and short periods: for an unconstrained orbit the marginal
     likelihood with four Gaussian amplitudes falls as `P^(−8/3)` instead of
     `P^(−2/3)`, which pulls the period posterior to the shortest periods (shown in
-    the astrometry parameterizations tutorial).
+    the astrometry parameterizations tutorial). Measured: it lowered ln Z by 0.7–6.7
+    nats against the exact prior (2.2 on HD 4747) and shifted the posteriors, most on
+    partial orbits, weak signals and HD 4747, so `"exact"` stays the default.
   - *`AugmentedThieleInnesGaiaAstrometry`* samples `(U, V)` instead of integrating
     them (§`AugmentedThieleInnesGaiaAstrometry`): the same prior, a likelihood call
     as cheap as the Gaussian marginalization, and a 5-D instead of 3-D nonlinear
-    space. Its `(U, V)` posterior is broad for weak and moderate signals, so the
-    two extra dimensions should cost the rejection sampler little there, and more
-    for orbits many `σ_a` out, where `U` piles up against 1.
+    space. Measured under rejection sampling, it needed 2–5× more prior draws than
+    `ThieleInnesGaiaAstrometry` for orbits inside the baseline and 6–20× more for
+    partial orbits and the joint Hipparcos + DR4 fit (and roughly 60× on the Gaia-4
+    astrometry without jitter in the parameterizations tutorial, a strong detection
+    where rejection sampling is not the recommended path), so which of the two is
+    faster there depends on the CPU's cost ratio (see Cost). Under NUTS it is the
+    fastest of the three (above).
 
 With `orientation_prior="gaussian"` no correction is applied and the `ti_*`
 Gaussians *are* the prior (`default_prior` then gives each `N(0, σ_a²)`, as
@@ -1308,9 +1334,10 @@ same physical prior on the orbit (`ω`, `Ω`, `cos i` uniform, `a₀` half-norma
 
 Given `(U, V)` the prior on the orbit amplitudes is exactly Gaussian, so each
 likelihood call is a plain Gaussian marginalization (no correction, no quadrature).
-Which of the three reaches a target effective sample size fastest depends on the
-sampler and the data (§`ThieleInnesGaiaAstrometry`, Trade-offs). It is exported from
-`harv.models.parameterizations`, like `ThieleInnesGaiaAstrometry`.
+It is the recommended parameterization for NUTS; under rejection sampling it trades
+the cheaper likelihood for more prior draws than `ThieleInnesGaiaAstrometry`
+(§`ThieleInnesGaiaAstrometry`, Trade-offs, has the measured comparison). It is
+exported from `harv.models.parameterizations`, like `ThieleInnesGaiaAstrometry`.
 
 - Nonlinear: `period`, `eccentricity`, `phase_peri`, `ti_u_mixture` (`U`),
   `ti_v_mixture` (`V`). `U` and `V` are nuisance parameters of the prior with no
@@ -5311,14 +5338,13 @@ data or the IAD of the same source.
      (§`ThieleInnesGaiaAstrometry`), replacing the earlier zeroth-order
      correction; tests check it against brute-force integration
      over `(a₀, ω, Ω, cos i)`. `AugmentedThieleInnesGaiaAstrometry` samples `(U, V)`
-     instead. Open: the quadrature makes a likelihood call ~15× the Gaussian
-     marginalization's, so the defaults and the guidance are to be settled by a
-     time-to-ESS benchmark of the three parameterizations (rejection and NUTS),
-     together with screening in the rejection sampler (a cheap low-order correction
-     for every draw, the full rule only for draws within a margin of the best, exact
-     while the margin covers the cheap rule's error) and sampling `V` while
-     integrating `U` by a 1-D rule as in `ThieleInnesRV`
-     (§`ThieleInnesGaiaAstrometry`, Trade-offs).
+     instead. Settled by a time-to-ESS benchmark of the three parameterizations
+     (§`ThieleInnesGaiaAstrometry`, Trade-offs): `"exact"` stays the default, and
+     neither screening in the rejection sampler (the full rule only for draws within
+     a margin of the best) nor sampling `V` while integrating `U` is planned for now,
+     because in the regimes they could speed up, `AugmentedThieleInnesGaiaAstrometry`,
+     `ThieleInnesGaiaAstrometry` on partial orbits, or NUTS already reach the target
+     ESS about as fast, and each would add a second code path to the sampler.
 4. **Relative astrometry** (separation and position angle, or offsets, of an imaged
    companion from its host). The relative orbit is linear in its Thiele-Innes
    constants. For a companion too faint to move the photocenter, the host's reflex orbit is the relative

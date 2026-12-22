@@ -30,44 +30,56 @@ span the range of epoch counts.
 
 ### Choosing an astrometric parameterization
 
-`ThieleInnesGaiaAstrometry` and `StandardGaiaAstrometry` put the same prior on the
-orbit and give the same evidence, so the choice between them is about speed. What
-matters is the time it takes to reach the effective sample size you need, not the cost
-of one likelihood call, and the two trade off differently depending on the sampler.
+The three *Gaia* parameterizations, `StandardGaiaAstrometry`,
+`ThieleInnesGaiaAstrometry`, and `AugmentedThieleInnesGaiaAstrometry`, put the same
+prior on the orbit and give the same evidence. They differ in what is sampled, so the
+choice between them is about speed, and what matters is the time it takes to reach the
+effective sample size (ESS) you need, not the cost of one likelihood call. Which one is
+fastest depends mostly on the sampler, and which sampler to use depends on the data.
+The numbers below are times to an ESS of 256, measured on simulated DR4-like data (66
+epochs over 5.5 years), on the Gaia-4 astrometry from the DR4 pre-release, and on the
+joint Hipparcos and *Gaia* fit of HD 4747 (see the
+{doc}`HD 4747 tutorial <tutorials/astrometry/2-hipparcos-gaia-hd4747>`).
 
-With the rejection sampler, the Thiele-Innes parameterization should usually win.
-`StandardGaiaAstrometry` samples the three orientation angles $(\omega, \Omega, \cos i)$
-in addition to the period, eccentricity, and phase. Once the data pin down each angle
-to some fraction of its range, the acceptance rate drops by roughly the product of
-those fractions, which for a detected orbit is orders of magnitude. The Thiele-Innes
-parameterization marginalizes the angles analytically, so it avoids that loss, at the
-cost of a likelihood call that is about 15 times slower (it integrates the exact
-orientation prior numerically). That cost matters most when nearly every draw is
-accepted anyway (e.g., weak signals or non-detections), but then you also need few
-draws.
+The rejection sampler suits non-detections, weak signals, and orbits longer than the
+baseline. For these, either Thiele-Innes parameterization reached an ESS of 256 in
+under 2 seconds. `AugmentedThieleInnesGaiaAstrometry` has the cheapest likelihood, but
+it needs 2 to 5 times more prior samples than `ThieleInnesGaiaAstrometry` for orbits
+within the baseline, and 6 to 20 times more for partial orbits and joint Hipparcos and
+*Gaia* fits, where `ThieleInnesGaiaAstrometry` can be the faster of the two. The gap
+also grows with the signal: on the Gaia-4 astrometry in the
+{doc}`parameterizations tutorial <tutorials/astrometry/1-parameterizations>`, it was
+roughly 60 times. How much more the numerical integral in `ThieleInnesGaiaAstrometry`
+costs than the plain linear marginalization depends on the CPU (between 4 and 30 times
+in our tests), so if speed matters for your data set, benchmark both on your hardware.
 
-With NUTS, the extra dimensions cost much less, so the per-call cost weighs more and
-`StandardGaiaAstrometry` can be faster per step for a well-detected orbit. On the other
-hand, its angles have the $(\omega + \pi, \Omega + \pi)$ mirror mode and, near face-on,
-a ridge along which only $\omega + \Omega$ is constrained, and NUTS does not move
-between such modes well. The Thiele-Innes parameterization has neither problem.
+We do not recommend `StandardGaiaAstrometry` with the rejection sampler for detected
+orbits. It samples the three orientation angles $(\omega, \Omega, \cos i)$ on top of
+the period, eccentricity, and phase, and once the data pin down the angles, the
+acceptance rate drops so far that it was 40 to 500 times slower.
 
-`AugmentedThieleInnesGaiaAstrometry` sits between the two. It has the same prior
-again, but it samples the two variables of the orientation prior's scale mixture
-instead of integrating them, so its likelihood is as cheap as the plain linear
-marginalization, at the cost of five sampled parameters instead of three. Those two
-extra parameters are broad unless the orbit is much larger than the prior scale
-`sigma_a0` sets, so for weak and moderate signals they should cost the rejection
-sampler little. We have not yet benchmarked the three against each other on time to a
-fixed ESS, so if speed matters for your data set, it is worth trying them on a few
-representative sources.
+For detected orbits (a signal-to-noise ratio of about 10 or more), we recommend NUTS,
+started from a short rejection run (as in the
+{doc}`Gaia-4 case study <tutorials/case-studies/Gaia-4>`). This includes very strong
+signals and orbits like that of Gaia-4, for which the rejection sampler does not reach
+a useful ESS with any parameterization. With `AugmentedThieleInnesGaiaAstrometry`, NUTS
+reached an ESS of 256 in 7 to 10 seconds on all of these, including the rejection run.
+`ThieleInnesGaiaAstrometry` was 7 to 9 times slower, because NUTS needs the gradient of
+its numerical integral, and most of that time goes into the warmup.
+`StandardGaiaAstrometry` was close to the augmented parameterization on *Gaia*-only
+fits, but on the joint fit of HD 4747 it needed about 20 times more steps per draw and
+was about 6 times slower. Its angles have the $(\omega + \pi, \Omega + \pi)$ mirror
+mode and, near face-on, a ridge along which only $\omega + \Omega$ is constrained, and
+the Thiele-Innes parameterizations avoid both.
 
 `ThieleInnesGaiaAstrometry(orientation_prior="gaussian")` skips the numerical
 integration and is as fast as the plain linear marginalization, but it then uses
 independent Gaussian priors on the four Thiele-Innes constants, which is a different
-prior on the physical orbit. The difference is largest exactly where the prior matters:
-weak signals, evidence comparisons, and short periods, where it pulls the period
-posterior to the shortest periods allowed (see the
+prior on the physical orbit. In the same tests, it lowered $\ln Z$ by 0.7 to 6.7 (2.2
+for HD 4747) and shifted the posteriors, most of all for partial orbits, weak signals,
+and HD 4747. The difference is largest exactly where the prior matters: weak signals,
+evidence comparisons, and short periods, where it pulls the period posterior to the
+shortest periods allowed (see the
 {doc}`astrometry parameterizations tutorial <tutorials/astrometry/1-parameterizations>`).
 It is fine for a quick look or a period search on data with a clear signal.
 
