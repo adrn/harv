@@ -15,6 +15,7 @@ from unxt import Q
 import harv
 from harv.data import AlongScanAstrometryData, RVData, SourceData
 from harv.distributions import QuantityDistribution as QD
+from harv.kepler.masses import binary_mass_function
 from harv.kepler.orbits import rv_at_times
 from harv.models.extensions import KeplerianCompanion
 from harv.models.parameterizations import (
@@ -96,6 +97,19 @@ def test_chi2_and_plot_rv_include_the_companion(rv_fit):
     # 40 points at the noise level; without the companion chi^2 is ~20x larger.
     assert chi2.min() < 100
     plot_rv(rej, data, model=model)
+
+
+def test_derived_quantities_of_the_fitted_companion(rv_fit):
+    """Both orbits' mass functions, from one fit, match the injected ones."""
+    _, _, data, rej = rv_fit
+    own = binary_mass_function(Q(45.0, "day"), Q(12.0, "km/s"), 0.15)
+    comp = binary_mass_function(Q(900.0, "day"), Q(6.0, "km/s"), 0.3)
+    for key, truth in (("", own), ("_c", comp)):
+        got = rej["binary_mass_function" + key].ustrip("Msun")
+        assert np.median(got) == pytest.approx(float(truth.value), rel=0.3)
+    view = rej.companion("c")
+    assert np.all(view.periods_spanned(data) < 3)
+    assert np.all(rej.periods_spanned(data) > 40)
 
 
 def test_folded_plot_leaves_the_companion_out_of_the_curve(rv_fit):

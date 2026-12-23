@@ -1865,8 +1865,10 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   parameters, an augmented one five. The rejection sampler works unchanged but only when the extra companions
   have narrow priors (from imaging, say); the general path is NUTS, warm-started from
   a rejection run.
-- **Not yet supported for extra companions:** `Samples` derived quantities
-  (`time_peri_b`, masses, Campbell conversion), ties, the periodogram, simulation
+- **Derived quantities:** `samples.companion("b")` gives the companion's samples under
+  bare names, and `samples["time_peri_b"]` and the other derived keys work directly
+  (§`Samples`).
+- **Not yet supported for extra companions:** ties, the periodogram, simulation
   helpers, and the null model. These read the first companion only. Also: more than
   one truncated marginalized parameter with several corrected blocks
   (`NotImplementedError`), and the block-correlation warning for joint models.
@@ -3891,11 +3893,17 @@ to construct a new `Samples` with the same metadata).
     absent for joint samples with per-component periods)
   - `"time_peri"` → `Q` (derived from `phase_peri * period + time_ref`; see
     §`phase_peri` vs `time_peri` for `SqrtEccRV` samples)
-  - `"inclination"` → `Q` in radians (derived from `arccos(cos_i)`)
+  - `"inclination"` → `Q` in radians (`arccos(cos_i)`, with `cos_i` from the
+    Thiele-Innes constants when the samples carry those instead)
   - `"binary_mass_function"` → `Q` in `Msun` (present only for samples carrying
-    `rv_semiamp`, `period`, and `eccentricity`, so not for `SqrtEccRV`)
+    `period`, `eccentricity` and an RV amplitude, `rv_semiamp` or `ThieleInnesRV`'s
+    `(rv_kcosw, rv_ksinw)`, so not for `SqrtEccRV`)
   - `"semi_major_axis_AU"` → `Q` in `AU` (present only for samples carrying
-    `semi_major_axis` and `parallax`)
+    `parallax` and an angular orbit size: `semi_major_axis`, the four `ti_*`
+    constants or the four `ti_z_*` amplitudes)
+  - Each of the above for every extra companion, with its suffix (`"time_peri_b"`,
+    `"inclination_b"`, `"semi_major_axis_AU_b"`, ...): `samples["<key>_b"]` is
+    `samples.companion("b")["<key>"]`
   - `"weight"` → dimensionless array; equivalent to the `weight` property
     below. Deliberately **not** listed by `keys()`, since `keys()` enumerates
     model parameters and drives the default axes of `plot_corner` / `to_arviz`
@@ -3960,6 +3968,22 @@ the first entry.
   parameters are dropped. `ln_likelihood`, `ln_prior`, and `metadata` are the
   joint model's, unchanged, and `model_type` becomes `"<model_type>.<name>"`.
   Raises `KeyError` if no parameter belongs to `name`.
+- `companion_names -> tuple[str, ...]` — names of the extra companions
+  (§`KeplerianCompanion`) in the samples, e.g. `("b",)`; `()` for one orbit. Read from
+  the parameter names (a `period_<name>` with its `phase_peri_<name>`), so it also
+  works for samples read from a file.
+- `companion(name) -> Samples` — the samples of one extra companion, as if it were
+  the only one: its orbit parameters under their bare names (`period_b` → `period`,
+  `ti_A_b` → `ti_A`), the source's own parameters (`parallax`, `v_sys`, ...) and
+  extension parameters unchanged, and the orbit parameters of the model's own orbit
+  and of every other companion dropped (`ln_interim_period_prior` too: it belongs to
+  the model's `period`). Every method that reads one orbit then works on it:
+  `convert_parameterization`, `thiele_innes_to_campbell`, `companion_mass`,
+  `phase_coverage`, ... `ln_likelihood`, `ln_prior` and `metadata` are the full
+  model's, and `model_type` becomes `"<model_type>.<name>"`, as in `component`. In
+  joint samples the suffix is stripped after any `"<component>."` prefix, so
+  `companion` and `component` combine in either order. `KeyError` if there is no such
+  companion. It is for derived quantities: `chi2` needs the full samples and model.
 - `n_samples -> int` — number of samples per batch entry (trailing-axis
   length; equals total samples for a flat 1-D `Samples`). Read from the linear
   parameters when there are no nonlinear ones (a null model), and `0` when
@@ -4145,13 +4169,19 @@ statistic.
 
 #### Derived physical quantities
 
-These wrap the pure functions in `harv.kepler.masses` (see "Mass functions").
+These wrap the pure functions in `harv.kepler.masses` (see "Mass functions"). The RV
+amplitude is `rv_semiamp` or `hypot(rv_kcosw, rv_ksinw)`; the angular orbit size is
+`semi_major_axis` or that of the Thiele-Innes constants, so Thiele-Innes samples need
+no conversion first. They read the model's own orbit; for an extra companion use
+`samples.companion(name)`.
 
 - `binary_mass_function() -> Q` — RV binary mass function, in `Msun`.
 - `semi_major_axis_AU() -> Q` — physical semi-major axis (`AU`) from the angular
   size and parallax (astrometry samples).
 - `companion_mass(m_primary, *, sin_i=None) -> Q` — companion mass given the primary
-  mass `m_primary`. Samples whose astrometric inputs (`semi_major_axis`, `parallax`,
+  mass `m_primary`. With several companions each orbit is treated as a two-body orbit,
+  so `m_primary` is the mass of everything inside it (the star plus any inner
+  companions, which hardly matter for planets). Samples whose astrometric inputs (orbit size, `parallax`,
   `period`) are usable use the unseen-companion astrometric mass function and ignore
   `sin_i`; this includes joint RV + Gaia samples, which carry both. Otherwise RV
   samples use the binary mass function (default `sin_i=1`, i.e. the minimum
