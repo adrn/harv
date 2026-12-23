@@ -1077,3 +1077,22 @@ def test_diagonal_hessian_matches_vendored(k: int) -> None:
     got = jax.jit(jax.hessian(fast))(theta)
     assert np.all(np.isfinite(np.asarray(got)))
     np.testing.assert_allclose(got, jax.hessian(vendored)(theta), rtol=1e-8, atol=1e-8)
+
+
+def test_diagonal_accepts_integer_inputs_under_grad() -> None:
+    """Integer ``X`` and ``y - m`` carry float0 tangents, which the custom JVP
+    rules cannot multiply; they are promoted to float before reaching them."""
+    X = jnp.array([[1, 1], [2, 1], [-1, 1]])
+    y = jnp.array([3, 5, -1])
+
+    def ln_prob(v, X, y, m):
+        marg = DiagonalMarginalizedLinear(X, jnp.zeros(2), jnp.ones(2), m, v)
+        return marg.log_prob(y)
+
+    v = jnp.full(3, 0.5)
+    for args in ((X, y * 1.0, 0.0), (X * 1.0, y, 0), (X, y, 0)):
+        for transform in (jax.grad, jax.hessian):
+            got = jax.jit(transform(ln_prob))(v, *args)
+            np.testing.assert_allclose(
+                got, transform(ln_prob)(v, X * 1.0, y * 1.0, 0.0), rtol=1e-12
+            )

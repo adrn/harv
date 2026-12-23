@@ -796,7 +796,9 @@ class DiagonalMarginalizedLinear(eqx.Module):
                 f"shape {jnp.shape(design_matrix)}. Use jax.vmap to batch."
             )
             raise ValueError(msg)
-        X = design_matrix
+        # Cast outside the custom_jvps, here and in ``_offset``: an integer array
+        # would otherwise reach their rules with a float0 tangent.
+        X = jnp.asarray(design_matrix, dtype=jnp.result_type(design_matrix, float))
         n, k = X.shape
         if jnp.shape(noise_var) != (n,):
             msg = f"noise_var must have shape ({n},); got {jnp.shape(noise_var)}."
@@ -826,7 +828,8 @@ class DiagonalMarginalizedLinear(eqx.Module):
         if jnp.shape(value)[-1:] != (n,):
             msg = f"value must have trailing shape ({n},); got {jnp.shape(value)}."
             raise ValueError(msg)
-        return value - self.data_loc
+        r0 = value - self.data_loc
+        return jnp.asarray(r0, dtype=jnp.result_type(r0, float))
 
     def _data_moments(self, value: jax.Array) -> tuple[jax.Array, jax.Array]:
         """``b0 = X^T W (y - m)`` and ``(y - m)^T W (y - m)``."""
