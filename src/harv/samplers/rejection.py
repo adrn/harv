@@ -29,7 +29,7 @@ from harv.models._helpers import (
     classify_linear_prior,
     pinned_linear_names,
 )
-from harv.models.component import AbstractComponentModel
+from harv.models.component import BLOCK_CORRELATION_WARNING, AbstractComponentModel
 from harv.models.joint import JointModel
 from harv.models.priors import HarvPrior
 from harv.models.ties import TiedPrior
@@ -112,7 +112,9 @@ def _wrap_unit_values(
 ) -> dict[str, Any]:
     """Wrap QuantityDistribution-sampled base params in Q objects.
 
-    Extension params (jitter, etc.) are left as raw scalars.
+    Extension params (jitter, etc.) are left as raw scalars, except a
+    KeplerianCompanion's orbit parameters, which ``base_names`` includes: pass
+    :func:`_unit_priors` so their (extension) priors are seen.
     TODO: why are the extension params left as raw scalars?
     """
     result = dict(values)
@@ -121,6 +123,70 @@ def _wrap_unit_values(
         if unit is not None and name in base_names:
             result[name] = Q(result[name], unit)
     return result
+
+
+def _unit_priors(
+    prior: HarvPrior, model: AbstractComponentModel | JointModel
+) -> dict[str, Any]:
+    """Nonlinear priors by model key, extensions included, for ``_wrap_unit_values``."""
+    extension, _ = _nonlinear_extension_priors_from_model(prior, model)
+    return {**extension, **prior.nonlinear_priors}
+
+
+# ponytail: checks at most this many posterior samples (one jit + vmap); use all of
+# them if a correlated minority ever matters.
+_N_CORRELATION_CHECK = 256
+
+
+def _warn_block_correlation(
+    model: AbstractComponentModel | JointModel,
+    samples: dict[str, jax.Array],
+    data: Any,
+    wrap: Any,
+    linear_priors: dict[str, Any] | None,
+    marginalized_names: tuple[str, ...] | None,
+) -> None:
+    """Warn once when corrected linear blocks are correlated in the posterior.
+
+    With several exactly-corrected blocks (e.g. a ``KeplerianCompanion``'s and the
+    model's own Thiele-Innes constants) the prior correction is factorized, which is
+    approximate when the blocks are correlated (spec §`KeplerianCompanion`).
+    ``wrap`` maps one raw sample to the values ``log_prob`` takes. A no-op for joint
+    models and for fewer than two blocks.
+    """
+    if (
+        not isinstance(model, AbstractComponentModel)
+        or len(model._correction_hooks()) < 2
+        or not samples
+        or next(iter(samples.values())).shape[0] == 0
+    ):
+        return
+    # Evenly spaced, not the first rows: MCMC chains are concatenated.
+    n = next(iter(samples.values())).shape[0]
+    rows = np.linspace(0, n - 1, min(n, _N_CORRELATION_CHECK)).astype(int)
+    subset = {k: v[rows] for k, v in samples.items()}
+    rho = eqx.filter_jit(
+        jax.vmap(
+            lambda s: model.corrected_block_correlation(
+                wrap(s),
+                data,
+                linear_priors=linear_priors or {},
+                marginalized_names=marginalized_names,
+            )
+        )
+    )(subset)
+    rho_max = float(jnp.max(rho))
+    if rho_max > BLOCK_CORRELATION_WARNING:
+        warnings.warn(
+            f"Corrected linear blocks (e.g. a KeplerianCompanion's Thiele-Innes "
+            f"constants and the model's) reach a posterior correlation of "
+            f"{rho_max:.2f} (> {BLOCK_CORRELATION_WARNING}), so their factorized "
+            "exact-prior correction is approximate here. For along-scan "
+            "astrometry, AugmentedThieleInnesGaiaAstrometry needs no correction and "
+            "is exact; see spec §KeplerianCompanion.",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 @functools.cache
@@ -1280,6 +1346,17 @@ class RejectionSampler(AbstractSampler):
             n_samples=n_accepted,
         )
 
+        base_names = model._base_nonlinear_names()
+        unit_priors = _unit_priors(self.prior, model)
+        _warn_block_correlation(
+            model,
+            accepted_nonlinear,
+            data,
+            lambda s: _wrap_unit_values(s, unit_priors, base_names),
+            effective_linear_prior,
+            effective_marginalized_names,
+        )
+
         # Build nonlinear dict as Quantities with units from the prior.
         # Base orbital params come from prior.nonlinear_priors.
         # Extension nonlinear params (e.g. jitter) come from the prepared model-key map.
@@ -1995,9 +2072,10 @@ class RejectionSampler(AbstractSampler):
         """
         prior = self.prior
         base_names = model._base_nonlinear_names()
+        unit_priors = _unit_priors(prior, model)
 
         def evaluate(batch: dict[str, jax.Array], data: Any) -> jax.Array:
-            wrapped = _wrap_unit_values(batch, prior.nonlinear_priors, base_names)
+            wrapped = _wrap_unit_values(batch, unit_priors, base_names)
             return jax.vmap(
                 lambda s: model.log_prob(
                     s,
@@ -2081,11 +2159,12 @@ class RejectionSampler(AbstractSampler):
         """
         prior = self.prior
         base_names = model._base_nonlinear_names()
+        unit_priors = _unit_priors(prior, model)
         model_keys = tuple(nonlinear_samples.keys())
 
         def _sample_one(key: jax.Array, sample: dict[str, jax.Array]) -> dict[str, Any]:
             raw = {k: sample[k] for k in model_keys}
-            wrapped = _wrap_unit_values(raw, prior.nonlinear_priors, base_names)
+            wrapped = _wrap_unit_values(raw, unit_priors, base_names)
             return model.sample_conditional_linear(
                 wrapped,
                 data,
@@ -2150,9 +2229,7 @@ class RejectionSampler(AbstractSampler):
             # Shared linear params that appear at the top level (not in
             # per-component sub-dicts) should use bare names.
             final: dict[str, AbstractQuantity] = {}
-            first_comp_name = next(iter(model.components))
-            first_comp = model.components[first_comp_name]
-            shared_units = first_comp._linear_param_units(data[first_comp_name])
+            shared_units = model._shared_linear_units(data)
 
             for k, value in result.items():
                 if isinstance(value, dict):

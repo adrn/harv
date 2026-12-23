@@ -83,3 +83,12 @@ def test_former_astrometry_names_are_aliases():
     assert harv.GaiaAstrometryModel is harv.AlongScanAstrometryModel
     assert harv.data.GaiaAstrometryData is harv.AlongScanAstrometryData
     assert harv.models.GaiaAstrometryModel is harv.AlongScanAstrometryModel
+
+
+def test_keplerian_companion_is_exported_at_every_level():
+    """Lazily bound in ``harv.models.extensions`` (it wraps parameterizations)."""
+    from harv.models.extensions import KeplerianCompanion  # noqa: PLC0415
+
+    assert harv.KeplerianCompanion is KeplerianCompanion
+    assert harv.models.KeplerianCompanion is KeplerianCompanion
+    assert "KeplerianCompanion" in harv.models.extensions.__all__

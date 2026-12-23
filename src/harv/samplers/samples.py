@@ -234,9 +234,10 @@ def _assemble_sample_params(
     """Build ``(nonlinear_values, linear_values)`` from ``samples``, as models expect.
 
     Matches the convention used by the sampler's ``log_prob`` calls:
-    dimensioned base nonlinear parameters stay as Quantities, dimensionless
-    base parameters and all extension parameters are unit-stripped, and every
-    linear parameter is unit-stripped to the model's linear-parameter units
+    dimensioned base nonlinear parameters (a KeplerianCompanion's orbit included)
+    stay as Quantities, dimensionless base parameters and all extension parameters are
+    unit-stripped, and every linear parameter is unit-stripped to the model's
+    linear-parameter units
     (see :meth:`~harv.models.component.AbstractComponentModel._linear_param_units`).
 
     Parameters
@@ -255,9 +256,7 @@ def _assemble_sample_params(
         dict value is a scalar — suitable for the plot functions, which always
         plot one sample at a time.
     """
-    base_nl_units = {
-        p.name: p.unit for p in model.parameterization.params() if not p.linear
-    }
+    base_nl_units = model._base_nonlinear_units()
     nonlinear_names = set(model._all_nonlinear_names())
     linear_units = model._linear_param_units(data)
     linear_names = set(linear_units)

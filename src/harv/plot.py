@@ -302,9 +302,7 @@ def _component_sample_params(
     component).  Returns sample ``i`` (scalars), in the form ``comp_model.predict``
     / ``comp_model.predict_at_times`` expects.
     """
-    base_nl_units = {
-        p.name: p.unit for p in comp_model.parameterization.params() if not p.linear
-    }
+    base_nl_units = comp_model._base_nonlinear_units()
     linear_units = comp_model._linear_param_units(data)
 
     def _lookup(samples_dict: dict[str, Any], name: str) -> Any:
@@ -871,10 +869,11 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
 
         y_kepler = _on_grid(kepler_only)
         # Full design-matrix prediction (Keplerian + trend + any other
-        # design-matrix extension); nothing to add without extensions.
+        # design-matrix extension); nothing to add without extensions, or when
+        # folding, where the extensions' signal is subtracted from the data instead.
         ext_curve = (
             _on_grid(curve_model) - y_kepler
-            if curve_model.extensions
+            if curve_model.extensions and not phase_fold_median
             else jnp.zeros_like(y_kepler)
         )
         has_signal = bool(ext_curve.any())

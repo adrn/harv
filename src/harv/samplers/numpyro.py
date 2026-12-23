@@ -47,7 +47,6 @@ from harv.models.component import (
     _sample_nonlinear_params,
 )
 from harv.models.joint import JointModel
-from harv.models.parameterizations.base import _require_amplitudes_marginalized
 from harv.models.priors import HarvPrior
 from harv.samplers._prior_resolution import explicit_linear_names
 from harv.samplers.base import AbstractSampler, _validate_data
@@ -55,6 +54,8 @@ from harv.samplers.rejection import (
     _CALLER_FRAME_SKIP,
     _PreparedSamplerModel,
     _prepare_sampler_model,
+    _unit_priors,
+    _warn_block_correlation,
     _wrap_unit_values,
 )
 from harv.samplers.samples import Samples, _find_namespaced_keys
@@ -461,8 +462,7 @@ def _build_extra_numpyro_model(
         # Corrected amplitudes neither marginalized nor all set by extra_model would
         # get no prior at all here when there is no linear-prior dict (the bare
         # likelihood); log_prob refuses the rest once priors are given.
-        _require_amplitudes_marginalized(
-            component.parameterization,
+        component._require_amplitudes_marginalized(
             requested_marginalized_names,
             delta_fixed=(
                 *fixed_linear,
@@ -1401,6 +1401,7 @@ class NumpyroSampler(AbstractSampler):
         """
         prior = self.prior
         base_names = model._base_nonlinear_names()
+        unit_priors = _unit_priors(prior, model)
 
         if isinstance(model, JointModel):
             # Build flat linear_units from all components.
@@ -1449,7 +1450,7 @@ class NumpyroSampler(AbstractSampler):
         filtered = {k: posterior[k] for k in (*nonlinear_keys, *explicit_keys)}
 
         def _one(sample: dict[str, jax.Array]) -> jax.Array:
-            wrapped = _wrap_unit_values(sample, prior.nonlinear_priors, base_names)
+            wrapped = _wrap_unit_values(sample, unit_priors, base_names)
             for pkey in explicit_keys:
                 if pkey not in wrapped:
                     bare = pkey.split(".", 1)[-1] if "." in pkey else pkey
@@ -1552,18 +1553,33 @@ class NumpyroSampler(AbstractSampler):
 
         filtered = {k: posterior[k] for k in nonlinear_keys if k in posterior}
 
-        def _sample_one(
-            key: jax.Array,
-            sample: dict[str, jax.Array],
-        ) -> dict[str, Any]:
-            wrapped = _wrap_unit_values(sample, prior.nonlinear_priors, base_names)
+        unit_priors = _unit_priors(prior, model)
+
+        def _wrap(sample: dict[str, jax.Array]) -> dict[str, Any]:
+            wrapped = _wrap_unit_values(sample, unit_priors, base_names)
             for pkey in explicit_posterior_keys:
                 if pkey in sample and pkey not in wrapped:
                     bare = pkey.split(".", 1)[-1] if "." in pkey else pkey
                     unit = linear_units.get(bare, "")
                     wrapped[pkey] = Q(sample[pkey], unit) if unit else sample[pkey]
+            return wrapped
+
+        if not use_mean:  # one warning per run, not per MAP refinement
+            _warn_block_correlation(
+                model,
+                filtered,
+                data,
+                _wrap,
+                effective_linear_prior,
+                effective_marginalized_names,
+            )
+
+        def _sample_one(
+            key: jax.Array,
+            sample: dict[str, jax.Array],
+        ) -> dict[str, Any]:
             return model.sample_conditional_linear(
-                wrapped,
+                _wrap(sample),
                 data,
                 key=key,
                 linear_priors=effective_linear_prior,
@@ -1582,10 +1598,7 @@ class NumpyroSampler(AbstractSampler):
                 for name in comp._all_linear_names():
                     name_counts[name] = name_counts.get(name, 0) + 1
 
-            first_comp_name = next(iter(model.components))
-            shared_units = model.components[first_comp_name]._linear_param_units(
-                data[first_comp_name]
-            )
+            shared_units = model._shared_linear_units(data)
 
             final: dict[str, AbstractQuantity] = {}
             for key, value in result.items():

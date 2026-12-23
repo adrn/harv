@@ -22,6 +22,7 @@ from unxt import Q
 from unxt.quantity import AllowValue, ustrip
 
 from harv.distributions import JointPrior, QuantityDistribution
+from harv.kepler.orbits import mean_anomaly, true_anomaly_from_mean
 from harv.models.ties import TiedPrior
 from harv.stats.marginalized import ResolvedLinearPrior
 
@@ -49,6 +50,21 @@ LinearPriorDict = dict[str, LinearPriorDist]
 
 NonlinearPriorDist = PriorDist | JointPrior
 # A nonlinear prior entry: per-name, or one shared by several names (``joint``).
+
+
+def _true_anomaly_at_data(
+    period: Any, phase_peri: Any, eccentricity: Any, data: Any
+) -> tuple[jax.Array, jax.Array]:
+    """Unit-stripped ``(sin f, cos f)`` at ``data.time``, periastron at ``phase_peri``.
+
+    The one Kepler solve every Keplerian model uses: ``RVModel``,
+    ``AlongScanAstrometryModel`` and ``KeplerianCompanion`` (spec
+    §`KeplerianCompanion`, *Design matrix*). ``phase_peri`` is measured from
+    ``data.time_ref``.
+    """
+    dt = (data.time - data.time_ref) - phase_peri * period
+    sin_f, cos_f = true_anomaly_from_mean(mean_anomaly(dt, period), eccentricity)
+    return ustrip(AllowValue, "", sin_f), ustrip(AllowValue, "", cos_f)
 
 
 def _unwrap_dist(v: PriorDist) -> Any:

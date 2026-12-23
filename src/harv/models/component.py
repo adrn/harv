@@ -5,7 +5,7 @@ astrometry) and evaluates the log-likelihood -- either by analytically
 marginalizing over the linear parameters or by evaluating at explicit values.
 """
 
-__all__ = ("AbstractComponentModel",)
+__all__ = ("BLOCK_CORRELATION_WARNING", "AbstractComponentModel")
 
 from abc import abstractmethod
 from collections.abc import Callable
@@ -13,6 +13,7 @@ from typing import Any, NamedTuple, cast
 
 import equinox as eqx
 import jax
+import numpy as np
 import numpyro
 import numpyro.distributions as dist
 import quaxed.numpy as jnp
@@ -122,6 +123,132 @@ def _linear_posterior(
     return LinearPosterior(names, cond.mean, None, None)
 
 
+# Largest posterior correlation between two corrected linear blocks before the
+# samplers warn that the factorized prior correction is approximate (spec
+# §`KeplerianCompanion`): measured errors stay below ~0.06 nats under it.
+BLOCK_CORRELATION_WARNING = 0.5
+
+
+class _Corrector(NamedTuple):
+    """A prior-correction hook owner and the posterior as it sees it."""
+
+    hook: Any  # AbstractParameterization | AbstractExtension
+    posterior: LinearPosterior
+
+
+def _block_index(corrector: _Corrector) -> np.ndarray | None:
+    """Positions of ``corrector``'s corrected names, ``None`` when none is present."""
+    names, _ = corrector.hook._required_marginalized()
+    idx = [
+        corrector.posterior.names.index(n)
+        for n in names
+        if n in corrector.posterior.names
+    ]
+    return np.array(idx) if idx else None
+
+
+def _log_prior_correction(correctors: list[_Corrector]) -> jax.Array | None:
+    """Sum of every block's correction, each from its own marginal (factorized).
+
+    Exact when the blocks are uncorrelated in the posterior; otherwise an
+    approximation, monitored by :func:`_max_block_correlation`.
+    """
+    total = None
+    for c in correctors:
+        corr = c.hook.linear_log_prior_correction(c.posterior)
+        if corr is not None:
+            total = corr if total is None else total + corr
+    return total
+
+
+def _corrected_draw(
+    correctors: list[_Corrector],
+    key: jax.Array,
+    draw: jax.Array,
+    *,
+    use_mean: bool,
+) -> jax.Array:
+    """Correct a draw (or the mean) of the reference conditional, block by block.
+
+    One block: the hook's own exact draw. Several: each block from its own corrected
+    marginal, then the remaining linear parameters from the Gaussian reference
+    conditional given every drawn block (Matheron's rule on ``draw``). With a
+    truncated reference (one constrained parameter, e.g. ``parallax`` under
+    ``scale_parallax``) that conditional is truncated too: the constrained
+    parameter is drawn from its truncated conditional first.
+    """
+    if len(correctors) == 1:
+        c = correctors[0]
+        out = c.hook.sample_linear_posterior(
+            c.posterior, jax.random.fold_in(key, 1), draw, use_mean=use_mean
+        )
+        return draw if out is None else out
+    idx, values = [], []
+    for i, c in enumerate(correctors):
+        out = c.hook.sample_linear_posterior(
+            c.posterior, jax.random.fold_in(key, 1 + i), draw, use_mean=use_mean
+        )
+        block = _block_index(c)
+        if out is None or block is None:
+            continue
+        idx.append(block)
+        values.append(out[block])
+    if not idx:
+        return draw
+    ii = np.concatenate(idx)
+    v = jnp.concatenate(values)
+    post = correctors[0].posterior
+    S = cast("jax.Array", post.cov)  # set: the hooks raise without one
+    gain = jnp.linalg.solve(S[np.ix_(ii, ii)], S[ii]).T  # S[:, ii] S[ii, ii]^-1
+    trunc = post.truncation
+    if trunc is None or not trunc.constrained:
+        return draw + gain @ (v - draw[ii])
+    if len(trunc.constrained) > 1 or set(trunc.constrained) & set(ii.tolist()):
+        msg = (
+            "Several corrected linear blocks support one truncated marginalized "
+            "parameter outside the blocks (e.g. parallax under scale_parallax)."
+        )
+        raise NotImplementedError(msg)
+    # ``post.mean``/``cov`` are the untruncated Gaussian's; condition it on the
+    # blocks, then the constrained parameter on its box, then the rest on that.
+    c = trunc.constrained[0]
+    mu = post.mean + gain @ (v - post.mean[ii])
+    col = S[:, c] - gain @ S[ii, c]  # Cov(x, x_c | blocks)
+    box = dist.TruncatedNormal(
+        mu[c], jnp.sqrt(col[c]), low=trunc.low[c], high=trunc.high[c]
+    )
+    if use_mean:
+        return mu + col / col[c] * (box.mean - mu[c])
+    key_ref, key_c = jax.random.split(jax.random.fold_in(key, 0))
+    eta = jax.random.normal(key_ref, post.mean.shape, dtype=post.mean.dtype)
+    ref = post.mean + jnp.linalg.cholesky(S) @ eta
+    g = ref + gain @ (v - ref[ii])
+    x_c = jnp.clip(box.sample(key_c), trunc.low[c], trunc.high[c])
+    return g + col / col[c] * (x_c - g[c])
+
+
+def _max_block_correlation(correctors: list[_Corrector]) -> jax.Array:
+    """Largest absolute posterior correlation between two different corrected blocks.
+
+    ``0`` for fewer than two blocks. The factorized correction is exact at ``0``.
+    """
+    blocks = [b for b in map(_block_index, correctors) if b is not None]
+    if len(blocks) < 2:
+        return jnp.zeros(())
+    cov = cast("jax.Array", correctors[0].posterior.cov)
+    sd = jnp.sqrt(jnp.diag(cov))
+    corr = cov / sd[:, None] / sd[None, :]
+    return jnp.max(
+        jnp.stack(
+            [
+                jnp.max(jnp.abs(corr[np.ix_(a, b)]))
+                for i, a in enumerate(blocks)
+                for b in blocks[i + 1 :]
+            ]
+        )
+    )
+
+
 def _reject_tied_priors(linear_priors: dict[str, Any] | None) -> None:
     """Ties fold a column into another's on the joint path; a component has none."""
     tied_names = [
@@ -216,10 +343,40 @@ class AbstractComponentModel(eqx.Module):
         Extension parameters (jitter, etc.) are excluded because they
         need different unit-wrapping logic.
         """
+        names: set[str] = set()
         parameterization = getattr(self, "parameterization", None)
         if parameterization is not None and hasattr(parameterization, "params"):
-            return frozenset(p.name for p in parameterization.params() if not p.linear)
-        return frozenset()
+            names.update(p.name for p in parameterization.params() if not p.linear)
+        # A KeplerianCompanion's orbit parameters are unit-wrapped like the model's
+        # own (spec §`KeplerianCompanion`).
+        for ext in getattr(self, "extensions", ()):
+            names.update(getattr(ext, "nonlinear_names", frozenset)())
+        return frozenset(names)
+
+    def _base_nonlinear_units(self) -> dict[str, str]:
+        """Units (or dimension names) of :meth:`_base_nonlinear_names`."""
+        names = self._base_nonlinear_names()
+        return {p.name: p.unit for p in self._param_infos() if p.name in names}
+
+    def _correction_hooks(self) -> tuple[Any, ...]:
+        """The parameterization and extensions that apply a linear prior correction."""
+        return tuple(
+            h
+            for h in (self.parameterization, *self.extensions)
+            if h.applies_linear_prior_correction
+        )
+
+    def _require_amplitudes_marginalized(
+        self, marginalized_names: tuple[str, ...], delta_fixed: tuple[str, ...] = ()
+    ) -> None:
+        """Raise unless every prior correction (model and extensions) can apply."""
+        for hook in (self.parameterization, *self.extensions):
+            _require_amplitudes_marginalized(hook, marginalized_names, delta_fixed)
+
+    def _require_linear_priors(self, linear_priors: dict | None) -> None:
+        """Raise if any exact prior (model or extension) would go without priors."""
+        for hook in (self.parameterization, *self.extensions):
+            _require_linear_priors(hook, linear_priors)
 
     def _extract_explicit_linear_values(
         self,
@@ -477,8 +634,7 @@ class AbstractComponentModel(eqx.Module):
 
         # The set actually marginalized, after explicit values and Delta priors
         # took their names out: the only check every marginalized path shares.
-        _require_amplitudes_marginalized(
-            self.parameterization,
+        self._require_amplitudes_marginalized(
             marg_names,
             # Fixed by a Delta prior, whether _handle_delta_priors fixed it or a
             # value for it was given (e.g. a posterior row from a fixed run).
@@ -646,7 +802,7 @@ class AbstractComponentModel(eqx.Module):
             # Also checked on the set actually built (_build_marg_blocks); this
             # earlier check names the common cause, a non-Gaussian prior on a
             # corrected parameter, before its sampled value reaches the model.
-            _require_amplitudes_marginalized(self.parameterization, marginalized_names)
+            self._require_amplitudes_marginalized(marginalized_names)
             return self._log_prob_marginalized(
                 nonlinear_values, marginalized_names, linear_values, data, linear_priors
             )
@@ -659,7 +815,7 @@ class AbstractComponentModel(eqx.Module):
                     marginalized_names,
                 )
             if len(marginalized_names) == 0:
-                _require_amplitudes_marginalized(self.parameterization, ())
+                self._require_amplitudes_marginalized(())
                 return self._log_prob_explicit(
                     nonlinear_values, linear_values or {}, data
                 )
@@ -678,9 +834,9 @@ class AbstractComponentModel(eqx.Module):
         # here, as always, except for a parameterization whose exact prior is a
         # correction to the marginalization: it would silently go without it.
         if linear_priors is not None:
-            _require_amplitudes_marginalized(self.parameterization, ())
+            self._require_amplitudes_marginalized(())
         elif marginalized_names:
-            _require_linear_priors(self.parameterization, linear_priors)
+            self._require_linear_priors(linear_priors)
         if linear_values is None:
             nonlinear_values, linear_values = self._extract_explicit_linear_values(
                 nonlinear_values, ()
@@ -700,18 +856,58 @@ class AbstractComponentModel(eqx.Module):
         )
         base_lp: jax.Array = c.dist.log_prob(c.obs)
 
-        # Optional prior correction from the parameterization, for linear
-        # parameters whose physical prior is not the Gaussian reference used to
-        # marginalize: ThieleInnesGaiaAstrometry's or ThieleInnesRV's exact prior.
-        parameterization = self.parameterization
-        if parameterization.applies_linear_prior_correction:
-            cond = c.dist.conditional(c.obs)
-            correction = parameterization.linear_log_prior_correction(
-                _linear_posterior(c.dist, cond, c.marg_names)
+        # Optional prior corrections from the parameterization and extensions, for
+        # linear parameters whose physical prior is not the Gaussian reference used
+        # to marginalize: ThieleInnesGaiaAstrometry's or ThieleInnesRV's exact
+        # prior, also for a KeplerianCompanion. Several blocks are factorized.
+        hooks = self._correction_hooks()
+        if hooks:
+            posterior = _linear_posterior(
+                c.dist, c.dist.conditional(c.obs), c.marg_names
+            )
+            correction = _log_prior_correction(
+                [_Corrector(h, posterior) for h in hooks]
             )
             if correction is not None:
                 return base_lp + correction
         return base_lp
+
+    def corrected_block_correlation(
+        self,
+        nonlinear_values: dict[str, Any],
+        data: AbstractData,
+        *,
+        linear_priors: dict[str, Any],
+        marginalized_names: tuple[str, ...] | None = None,
+    ) -> jax.Array:
+        """Largest posterior correlation between two corrected linear blocks.
+
+        With more than one block of exactly-corrected amplitudes (e.g. the model's
+        Thiele-Innes constants and those of a
+        :class:`~harv.models.extensions.KeplerianCompanion`), the prior correction
+        is factorized: each block's from its own marginal posterior. That is exact
+        when the blocks are uncorrelated and approximate otherwise. This is the
+        largest absolute correlation between two different blocks in the conditional
+        posterior at ``nonlinear_values`` (``0`` with fewer than two blocks). The
+        samplers warn above ``BLOCK_CORRELATION_WARNING`` (spec
+        §`KeplerianCompanion`).
+
+        Takes the same values dict as :meth:`log_prob` in auto mode (explicit linear
+        values included); ``jit``/``vmap`` safe.
+        """
+        hooks = self._correction_hooks()
+        if len(hooks) < 2:
+            return jnp.zeros(())
+        if marginalized_names is None:
+            marginalized_names = self._auto_marginalized_names(linear_priors)
+        nonlinear_values, explicit = self._extract_explicit_linear_values(
+            nonlinear_values, marginalized_names
+        )
+        c = self._build_marginalized_linear(
+            nonlinear_values, marginalized_names, explicit, data, linear_priors
+        )
+        posterior = _linear_posterior(c.dist, c.dist.conditional(c.obs), c.marg_names)
+        return _max_block_correlation([_Corrector(h, posterior) for h in hooks])
 
     def predict(
         self,
@@ -896,7 +1092,7 @@ class AbstractComponentModel(eqx.Module):
             )
 
         if marginalized_names is not None:
-            _require_amplitudes_marginalized(self.parameterization, marginalized_names)
+            self._require_amplitudes_marginalized(marginalized_names)
         if marginalized_names is not None and len(marginalized_names) == 0:
             return explicit_linear or {}
 
@@ -906,15 +1102,15 @@ class AbstractComponentModel(eqx.Module):
         )
         cond = c.dist.conditional(c.obs)
         sample = cond.mean if use_mean else cond.sample(key)
-        if self.parameterization.applies_linear_prior_correction:
-            corrected = self.parameterization.sample_linear_posterior(
-                _linear_posterior(c.dist, cond, c.marg_names),
-                jax.random.fold_in(key, 1),
+        hooks = self._correction_hooks()
+        if hooks:
+            posterior = _linear_posterior(c.dist, cond, c.marg_names)
+            sample = _corrected_draw(
+                [_Corrector(h, posterior) for h in hooks],
+                key,
                 sample,
                 use_mean=use_mean,
             )
-            if corrected is not None:
-                sample = corrected
 
         result: dict[str, jax.Array] = {}
         for i, name in enumerate(c.marg_names):
@@ -965,7 +1161,7 @@ class AbstractComponentModel(eqx.Module):
             msg = "marginalized_names cannot be set when marginalized=False"
             raise ValueError(msg)
         if not marginalized:  # marginalized: log_prob checks the names
-            _require_amplitudes_marginalized(self.parameterization, ())
+            self._require_amplitudes_marginalized(())
         if marginalized:
             return _without_validation(
                 _build_marginalized_component_model(
@@ -1042,7 +1238,7 @@ def _build_marginalized_component_model(
     ``numpyro.sample`` and passed to
     ``component.log_prob(..., marginalized_names=...)``.
     """
-    _require_linear_priors(component.parameterization, linear_priors)
+    component._require_linear_priors(linear_priors)
     lp_dict = linear_priors or {}
     requested_marginalized_names = (
         component._auto_marginalized_names(linear_priors)
@@ -1051,8 +1247,7 @@ def _build_marginalized_component_model(
     )
     # At build time, not only when the model is traced (log_prob checks again on
     # the set actually built).
-    _require_amplitudes_marginalized(
-        component.parameterization,
+    component._require_amplitudes_marginalized(
         requested_marginalized_names,
         tuple(n for n, d in lp_dict.items() if _is_delta(d)),
     )
