@@ -5252,6 +5252,16 @@ The planned design separates prior sampling from likelihood evaluation:
   mind (e.g. `jax.shard_map` over devices, as `RejectionSampler` already does
   for each likelihood batch).
 
+### Publishing the math notes
+
+`docs/math-notes/thiele-innes-priors.md` derives and illustrates the exact orientation
+prior behind `ThieleInnesRV`, `ThieleInnesGaiaAstrometry` and
+`AugmentedThieleInnesGaiaAstrometry`. It is an orphan page for now: the docs build renders
+it at `math-notes/thiele-innes-priors.html`, but no page links to it, and it is left out of
+the docs search. Consider making it public: remove the front matter that hides it, add a
+`math-notes/index.md` with a toctree, and link that from `docs/index.md`. Until then, do not
+link to it from the public docs.
+
 ### Prior-cache resampling for per-source interim priors
 
 `harv.periodogram` interim period priors are per-source, so they cannot reuse
