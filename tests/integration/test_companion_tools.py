@@ -144,7 +144,7 @@ class TestTies:
         values = VALUES | {"parallax": Q(PLX, "mas")}
         ratio = ustrip("km/(s mas)", tie.ratio(values))
         a_b = ustrip("mas", SKY["b"]["semi_major_axis"])
-        assert ratio * a_b == pytest.approx(_semiamp(SKY["b"]), rel=1e-8)
+        assert ratio * a_b == pytest.approx(float(_semiamp(SKY["b"])), rel=1e-8)
 
     def test_log_prob_matches_an_independent_gaussian(self, data):
         """Columns of the marginal covariance built from the orbit functions."""
