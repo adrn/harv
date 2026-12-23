@@ -83,6 +83,46 @@ shortest periods allowed (see the
 {doc}`astrometry parameterizations tutorial <tutorials/astrometry/1-parameterizations>`).
 It is fine for a quick look or a period search on data with a clear signal.
 
+### Marginalizing over a possible second companion
+
+Sometimes we only care about one orbit, but there may be a second companion in the data
+that would bias it if we ignored it. In that case we want to include the second orbit
+in the model and average over it, as cheaply as possible.
+
+For radial velocities, add a `KeplerianCompanion` and fix its eccentricity and phase to
+zero, so that the period is the only extra sampled parameter:
+
+```python
+import harv.models as hm
+import numpyro.distributions as dist
+from unxt import Q
+
+nuisance = hm.KeplerianCompanion(hm.ThieleInnesRV(), name="b")
+nonlinear_priors, linear_priors = nuisance.default_prior(
+    period_min=Q(300, "day"),
+    period_max=Q(3000, "day"),
+    sigma_K0=Q(10, "km/s"),
+    eccentricity=dist.Delta(0.0),
+    phase_peri=dist.Delta(0.0),
+)
+```
+
+The amplitude prior still includes $K = 0$, so this also works when there may be no
+companion at all. In a small simulated test with a clearly detected second companion, a
+circular second orbit gave 2 to 3 times more effective samples per second than a full
+Keplerian one, and with no second companion there was no gain. In both cases, the
+planet we cared about came out the same. This is an approximation: a circular orbit
+leaves out a signal of about $e K$ at half the companion's period, so use the full
+Keplerian companion if that is not small compared to your uncertainties.
+
+For *Gaia* astrometry, use `AugmentedThieleInnesGaiaAstrometry` for both orbits, and
+leave the second orbit's eccentricity and phase free. In the same kind of test, this was
+4 to 11 times faster than using `ThieleInnesGaiaAstrometry` for both.
+
+If the second companion's period is much longer than the baseline of the data, its
+signal is close to a polynomial in time. A `MonomialTrend` then adds no sampled
+parameters at all, and should be the fastest option.
+
 ### Choosing a hardware path
 
 Within one process, `RejectionSampler` splits each likelihood batch over every local

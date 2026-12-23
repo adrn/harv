@@ -5403,6 +5403,39 @@ The planned design separates prior sampling from likelihood evaluation:
   mind (e.g. `jax.shard_map` over devices, as `RejectionSampler` already does
   for each likelihood batch).
 
+### Fourier companions (nuisance orbits)
+
+Not implemented; to be revisited. The idea is a companion modeled by the Kepler-free
+Fourier basis (`FourierRV`, `FourierGaiaAstrometry`) instead of a `KeplerianCompanion`,
+for a second orbit that is only marginalized over. Its eccentricity and phase would not
+be sampled. A prototype (December 2026, not in the package) gave:
+
+- **Prior.** To leading order in eccentricity, harmonic `k` of a Kepler orbit has an
+  amplitude of `s_k = c_k e^(k-1)` times the first, with `c_k = (k/2)^(k-1) / (k-1)!`
+  for RVs and `c_k / k` for positions, so its prior width should shrink by the same
+  factor, evaluated at an rms eccentricity. The harmonics must also share the mixture
+  variables of the exact prior: one `V ~ Beta(1/2, 1/2)` for RVs, integrated
+  numerically as in `ThieleInnesRV`, or one `(U, V)` for astrometry, sampled as in
+  `AugmentedThieleInnesGaiaAstrometry`. The prior on `K` or `a_0` then stays
+  half-normal for the first harmonic. Independent Gaussians instead put zero density
+  at zero amplitude, and lowered `ln Z` by 1 to 3 when the companion was weak or
+  absent.
+- **Speed.** With rejection sampling, about 2 times more evidence ESS per second than a
+  Keplerian companion for a clearly detected RV companion, and no gain for a weak or
+  absent one or for astrometry (sampling `(U, V)` costs what skipping the second
+  quadrature saves).
+- **Accuracy.** With two harmonics and harv's default eccentricity rms (0.44), `ln Z`
+  was about 0.9 below the Keplerian companion's for a clear RV companion. An rms of 0.2
+  removed the difference, but that is a different eccentricity prior.
+
+The existing options cover most of this: a circular `KeplerianCompanion`,
+`AugmentedThieleInnesGaiaAstrometry` for every orbit, or a `MonomialTrend` (see
+`docs/at-scale.md`, "Marginalizing over a possible second companion"). Reasons to
+revisit: large RV surveys with mildly eccentric second companions, or NUTS, which was
+not tested. The tests used one simulated system per case. An implementation would also
+need a period-dependent `K` prior that does not require an eccentricity, and clear
+errors for derived quantities that a Fourier companion does not have.
+
 ### Publishing the math notes
 
 `docs/math-notes/thiele-innes-priors.md` derives and illustrates the exact orientation
