@@ -8,6 +8,7 @@ components of a ``JointModel``.
 import jax
 import jax.numpy as jnp
 import numpy as np
+import numpyro
 import numpyro.distributions as dist
 import pytest
 from unxt import Q
@@ -397,6 +398,51 @@ def test_shared_companion_amplitudes_keep_their_units():
     for samples in (rej, post):
         assert samples["ti_A"].unit == "mas"
         assert samples["ti_A_b"].unit == "mas"
+
+
+def test_full_joint_mcmc_with_a_companion_the_first_component_lacks():
+    """marginalized=False: b and c own the shared companion's amplitude priors."""
+    aug = AugmentedThieleInnesGaiaAstrometry()
+    companion = KeplerianCompanion(aug, "b")
+    prior_a = aug.default_prior(
+        period_min=Q(500.0, "day"), period_max=Q(700.0, "day"),
+        sigma_a0=Q(0.1, "AU"), sigma_parallax=Q(5.0, "mas"),
+        sigma_pos=Q(5.0, "mas"), sigma_vtan=Q(5.0, "km/s"),
+        scale_parallax=Q(PLX, "mas"),
+    )  # fmt: skip
+    nonlinear_b, linear_b = companion.default_prior(
+        period_min=Q(2000.0, "day"), period_max=Q(3000.0, "day"),
+        sigma_a0=Q(0.1, "AU"), scale_parallax=Q(PLX, "mas"),
+    )  # fmt: skip
+    two = harv.AlongScanAstrometryModel(parameterization=aug, extensions=(companion,))
+    model = harv.JointModel(
+        components={
+            "a": harv.AlongScanAstrometryModel(parameterization=aug),
+            "b": two,
+            "c": two,
+        },
+        shared_params=(*prior_a.nonlinear_priors, *nonlinear_b),
+        shared_linear_params=(*prior_a.linear_priors, *linear_b),
+    )
+    a, b = _split(_astro(600.0, 2500.0))
+    data = SourceData(a=a, b=b, c=b)
+    fn = model.numpyro_model(
+        {**prior_a.nonlinear_priors, **nonlinear_b},
+        data,
+        linear_priors={**prior_a.linear_priors, **linear_b},
+        marginalized=False,
+    )
+    trace = numpyro.handlers.trace(numpyro.handlers.seed(fn, 0)).get_trace()
+    assert jnp.isfinite(trace["ln_lik"]["fn"].log_factor)
+    values = {k: site["value"] for k, site in trace.items() if k != "ln_lik"}
+    assert set(linear_b) <= set(values)  # one site each, under the shared name
+    # The amplitude prior is scale_parallax * sigma_a0 * (P/yr)^(2/3) * U sqrt(V), mas.
+    width = (
+        PLX * 0.1 * (values["period_b"] / 365.25) ** (2 / 3)
+        * values["ti_u_mixture_b"] * values["ti_v_mixture_b"] ** 0.5
+    )  # fmt: skip
+    d = trace["ti_z_plus_real_b"]["fn"]
+    assert float(d.variance) ** 0.5 == pytest.approx(float(width), rel=1e-6)
 
 
 def test_unshared_corrected_blocks_in_two_components_raise():

@@ -52,6 +52,7 @@ from harv.stats.linear_op import to_linear_op
 from harv.stats.marginalized import (
     GeneralizedMarginalizedLinear,
     ResolvedLinearPrior,
+    _trunc_normal_var,
     build_marginalized,
 )
 
@@ -231,11 +232,26 @@ def _max_block_correlation(correctors: list[_Corrector]) -> jax.Array:
     """Largest absolute posterior correlation between two different corrected blocks.
 
     ``0`` for fewer than two blocks. The factorized correction is exact at ``0``.
+    With a truncated reference (one constrained parameter) this is the truncated
+    posterior's correlation: a narrow box can correlate blocks that the untruncated
+    Gaussian does not.
     """
     blocks = [b for b in map(_block_index, correctors) if b is not None]
     if len(blocks) < 2:
         return jnp.zeros(())
-    cov = cast("jax.Array", correctors[0].posterior.cov)
+    post = correctors[0].posterior
+    cov = cast("jax.Array", post.cov)
+    trunc = post.truncation
+    if trunc is not None and len(trunc.constrained) == 1:
+        # Truncating x_c changes only its variance, and every other parameter is
+        # linear in x_c plus independent noise. (The hooks reject several.)
+        c = trunc.constrained[0]
+        sd_c = jnp.sqrt(cov[c, c])
+        var = _trunc_normal_var(
+            (trunc.low[c] - post.mean[c]) / sd_c, (trunc.high[c] - post.mean[c]) / sd_c
+        )
+        slope = cov[:, c] / sd_c
+        cov = cov - (1 - var) * jnp.outer(slope, slope)
     sd = jnp.sqrt(jnp.diag(cov))
     corr = cov / sd[:, None] / sd[None, :]
     return jnp.max(

@@ -7,6 +7,7 @@ ratio. That oracle is exact up to quadrature and does not factorize.
 """
 
 import dataclasses
+from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
@@ -14,6 +15,7 @@ import numpy as np
 import numpyro
 import numpyro.distributions as dist
 import pytest
+import scipy.stats
 from jax.scipy.special import logsumexp
 from unxt import Q
 
@@ -63,6 +65,7 @@ from harv.models.rv import RVModel
 from harv.samplers.numpyro import _build_extra_numpyro_model
 from harv.samplers.rejection import _warn_block_correlation
 from harv.simulate import simulate_gaia_epoch_astrometry, simulate_rv_sb1_data
+from harv.stats.marginalized import ResolvedLinearPrior
 
 TI = ThieleInnesGaiaAstrometry()
 ATI = AugmentedThieleInnesGaiaAstrometry()
@@ -482,6 +485,40 @@ class TestFactorizedCorrection:
             marginalized_names=model._all_linear_names(),
         )  # fmt: skip
         assert float(rho) == pytest.approx(float(_max_block_correlation(cs)))
+
+    @pytest.mark.parametrize("box", [(-0.01, 0.01), (0.3, 5.0), (50.0, 60.0)])
+    def test_correlation_is_the_truncated_posteriors(self, box):
+        """Two blocks that are only correlated once the parallax is truncated."""
+        rho = 0.7
+        cov = jnp.array([[1.0, 0.0, rho], [0.0, 1.0, rho], [rho, rho, 1.0]])
+        names = ("ti_A", "ti_A_b", "parallax")
+        inf = jnp.full(2, jnp.inf)
+        prior = ResolvedLinearPrior(
+            loc=jnp.zeros((1, 3)),
+            scale=jnp.ones((1, 3)),
+            ln_weights=jnp.zeros(1),
+            low=jnp.append(-inf, box[0]),
+            high=jnp.append(inf, box[1]),
+            low_finite=(False, False, True),
+            high_finite=(False, False, True),
+            names=names,
+        )
+        z, unit = jnp.zeros(3), jnp.ones(3)
+        plain = LinearPosterior(names, z, cov, unit, z)
+        cut = LinearPosterior(names, z, cov, unit, z, prior)
+
+        def hook(n):
+            return SimpleNamespace(_required_marginalized=lambda: ((n,), ""))
+
+        def correlation(post):
+            blocks = [_Corrector(hook(n), post) for n in names[:2]]
+            return float(_max_block_correlation(blocks))
+
+        assert correlation(plain) == 0.0
+        # x = rho * parallax + noise, so only Var(parallax) changes.
+        var = scipy.stats.truncnorm(*box).var()
+        want = abs(rho**2 * (var - 1)) / (1 + rho**2 * (var - 1))
+        assert correlation(cut) == pytest.approx(want, abs=2e-3)
 
     def test_log_prob_adds_both_corrections(self):
         data, values = _sim_astro(600.0, 0.5, 2500.0, 3.0)

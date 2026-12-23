@@ -26,6 +26,7 @@ from harv.stats.marginalized import (
     _ln_bvn_rect,
     _ln_ndtr_interval,
     _ln_post_normalizer,
+    _trunc_normal_var,
     build_marginalized,
 )
 
@@ -800,3 +801,19 @@ def test_deep_tail_draws_match_the_analytic_truncated_moments():
     assert draws.min() >= 8.0
     assert draws.mean() == pytest.approx(ref_m, abs=5 * np.sqrt(ref_v / n_draws))
     assert draws.std() == pytest.approx(np.sqrt(ref_v), rel=0.05)
+
+
+@pytest.mark.parametrize(
+    "box",
+    [(-0.01, 0.01), (0.3, 5.0), (8.0, 9.0), (50.0, 60.0), (-60.0, -50.0),
+     (3.0, np.inf), (-np.inf, -3.0), (-np.inf, np.inf)],
+)  # fmt: skip
+def test_trunc_normal_var_matches_scipy(box):
+    """Both tails and one-sided boxes, where numpyro's variance is wrong or NaN."""
+    lo, hi = map(jnp.asarray, box)
+    got = float(jax.jit(_trunc_normal_var)(lo, hi))
+    assert got == pytest.approx(truncnorm(*box).var(), rel=1e-4)
+
+
+def test_trunc_normal_var_of_an_empty_box_is_zero():
+    assert float(_trunc_normal_var(jnp.asarray(1e200), jnp.asarray(1e201))) == 0.0
