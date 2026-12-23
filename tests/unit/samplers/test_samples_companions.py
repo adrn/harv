@@ -1,5 +1,7 @@
 """Samples of models with extra companions (docs/spec.md §`Samples`)."""
 
+import dataclasses
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -235,6 +237,29 @@ def test_stored_column_wins_over_a_derived_key():
     )
     assert samples.keys().count("time_peri_b") == 1
     _same(samples["time_peri_b"], stored)
+
+
+@pytest.mark.parametrize("prefix", ["", "astro."])
+def test_stored_derived_columns_follow_their_own_orbit(prefix):
+    """Stored derived columns are one orbit's: renamed for it, dropped otherwise."""
+    stored = {
+        f"{prefix}{n}{s}": Q(jnp.full(N, v), "")
+        for n in (*DERIVED, "binary_mass_function")
+        for s, v in (("", 1.0), ("_b", 2.0), ("_c", 3.0))
+    }
+    samples = _multi(_campbell, "b", "c")
+    samples = dataclasses.replace(samples, nonlinear={**samples.nonlinear, **stored})
+    b = samples.companion("b")
+    for n in (*DERIVED, "binary_mass_function"):
+        np.testing.assert_array_equal(b[prefix + n].value, 2.0)
+        assert not {f"{prefix}{n}_b", f"{prefix}{n}_c"} & set(b.keys())
+    # Only the model's own orbit has a stored inclination: b's is still derived.
+    own = _multi(_campbell, "b")
+    want = own["inclination_b"]
+    own = dataclasses.replace(
+        own, nonlinear={**own.nonlinear, "inclination": Q(jnp.zeros(N), "rad")}
+    )
+    np.testing.assert_allclose(own.companion("b")["inclination"].value, want.value)
 
 
 def test_companions_survive_a_file(tmp_path):

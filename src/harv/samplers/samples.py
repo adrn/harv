@@ -72,9 +72,18 @@ _SQRT_ECC_PHASE_KEYS = ("sqrte_cosw", "sqrte_sinw", "mean_longitude")
 _TI_NAMES = ("ti_A", "ti_B", "ti_F", "ti_G")
 _RV_AMPLITUDES = (("rv_semiamp",), ("rv_kcosw", "rv_ksinw"))
 _ORBIT_SIZES = (("semi_major_axis",), _TI_NAMES, _Z_NAMES)
+# What Samples._derived_keys can list; a file or a user may also store them.
+_DERIVED_NAMES = (
+    "log10_period",
+    "time_peri",
+    "inclination",
+    "binary_mass_function",
+    "semi_major_axis_AU",
+)
 # Every parameter that belongs to one orbit rather than to the source: what
-# Samples.companion renames or drops. ln_interim_period_prior
-# (harv.periodogram.LN_INTERIM_PERIOD_PRIOR_KEY) is a density of the model's period.
+# Samples.companion renames or drops, stored derived columns included.
+# ln_interim_period_prior (harv.periodogram.LN_INTERIM_PERIOD_PRIOR_KEY) is a density
+# of the model's period.
 _ORBIT_PARAMS = frozenset(
     p.name
     for param in (
@@ -87,7 +96,7 @@ _ORBIT_PARAMS = frozenset(
     )
     for p in param.params()
     if p.name not in _BACKGROUND
-) | {"ln_interim_period_prior"}
+) | {"ln_interim_period_prior", *_DERIVED_NAMES}
 
 
 def _has_time_peri_inputs(nonlinear: dict[str, Any]) -> bool:

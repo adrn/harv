@@ -1827,7 +1827,8 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   **Diagnostic.** `AbstractComponentModel.corrected_block_correlation(values, data, *,
   linear_priors, marginalized_names=None)` returns the largest absolute posterior
   correlation between two different corrected blocks at one sample (`0` with fewer
-  than two blocks; `jit`/`vmap` safe). The rejection sampler (on the accepted samples)
+  than two blocks; `jit`/`vmap` safe). With a truncated marginalized parameter it is
+  the truncated posterior's correlation. The rejection sampler (on the accepted samples)
   and `NumpyroSampler.run` (on the posterior draws) evaluate it on up to 256 samples,
   evenly spaced so that every chain counts, after the run and raise one `UserWarning` when it exceeds
   `harv.models.component.BLOCK_CORRELATION_WARNING = 0.5`. The threshold is above the
@@ -3903,7 +3904,9 @@ to construct a new `Samples` with the same metadata).
     constants or the four `ti_z_*` amplitudes)
   - Each of the above for every extra companion, with its suffix (`"time_peri_b"`,
     `"inclination_b"`, `"semi_major_axis_AU_b"`, ...): `samples["<key>_b"]` is
-    `samples.companion("b")["<key>"]`
+    `samples.companion("b")["<key>"]`. A stored column with a derived name belongs to its
+    own orbit: `companion("b")` renames `time_peri_b` to `time_peri`, and drops a bare
+    `time_peri`
   - `"weight"` → dimensionless array; equivalent to the `weight` property
     below. Deliberately **not** listed by `keys()`, since `keys()` enumerates
     model parameters and drives the default axes of `plot_corner` / `to_arviz`

@@ -1643,7 +1643,8 @@ class JointModel(eqx.Module):
         # ``(site_name, comp_name, base_name)``:
         #
         # * Names in ``shared_linear_params`` appear ONCE with ``site_name ==
-        #   base_name``, owned by the first component that holds them.
+        #   base_name``, owned by the first component that declares them: only
+        #   that one has the unit and the nonlinear values its prior reads.
         #   Validation in ``__check_init__`` guarantees identical priors
         #   across components, so picking the first owner is well-defined.
         # * Names that are NOT shared appear once per owning component with
@@ -1663,7 +1664,8 @@ class JointModel(eqx.Module):
             for comp_name in joint.component_names:
                 for base in per_comp_lp_[comp_name]:
                     if base in shared_lin_set:
-                        if base in seen_shared:
+                        declared = base in _comp_param_units[comp_name]
+                        if base in seen_shared or not declared:
                             continue
                         seen_shared.add(base)
                         slots.append((base, comp_name, base))
