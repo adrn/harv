@@ -2,10 +2,12 @@
 
 Provides :func:`save_sampler` and :func:`load_sampler` for persisting a
 configured sampler (prior + extensions) to disk so that the same setup can be
-reloaded without re-specifying all prior parameters, and
-:func:`read_hipparcos_iad` for Hipparcos intermediate astrometric data.
+reloaded without re-specifying all prior parameters, and readers for external data:
+:func:`read_bhumi_astrometry` and :func:`read_bhumi_rv` for Gaia DR4 epoch data
+downloaded from Bhumi, and :func:`read_hipparcos_iad` for Hipparcos intermediate
+astrometric data.
 
-The format is a standard Python pickle file.  Equinox modules (``eqx.Module``
+The sampler format is a standard Python pickle file.  Equinox modules (``eqx.Module``
 subclasses) are picklable, so all prior distributions, extension objects, and
 static fields round-trip exactly.
 
@@ -19,23 +21,33 @@ Save and reload a :class:`~harv.samplers.RejectionSampler`:
 >>> sampler2 = harv.load_sampler("sampler.pkl")  # doctest: +SKIP
 """
 
-__all__ = ("load_sampler", "read_hipparcos_iad", "save_sampler")
+__all__ = (
+    "load_sampler",
+    "read_bhumi_astrometry",
+    "read_bhumi_rv",
+    "read_hipparcos_iad",
+    "save_sampler",
+)
 
 import pickle
 import warnings
 from pathlib import Path
 from typing import Any
 
+import h5py
 import jax.numpy as jnp
 import numpy as np
 from astropy.time import Time
 from unxt import Q, ustrip
 
 from harv.custom_types import ScalarQTime
-from harv.data import AlongScanAstrometryData
+from harv.data import AlongScanAstrometryData, RVData
 
 # Hipparcos catalog epoch J1991.25 (TT) as a Julian date.
 _J1991_25_JD = float(Time(1991.25, format="jyear", scale="tt").jd)
+# Gaia epoch times count from J2010.0, and the DR4 reference epoch is J2017.5 (TCB).
+_J2010_JD = float(Time(2010.0, format="jyear", scale="tcb").jd)
+_J2017_5_JD = float(Time(2017.5, format="jyear", scale="tcb").jd)
 
 
 def save_sampler(path: str | Path, sampler: Any) -> None:
@@ -204,4 +216,172 @@ def read_hipparcos_iad(
         parallax_factor=jnp.asarray(parf),
         time_ref=time_ref,
         reference=(sol["RAdeg"], sol["DEdeg"]),
+    )
+
+
+def _bhumi_columns(path: Path, group: str, names: tuple[str, ...]) -> list[np.ndarray]:
+    """Columns of one table in a Bhumi file, as float arrays."""
+    with h5py.File(path, "r") as f:
+        if group not in f:
+            msg = f"{path}: no {group!r} table; Gaia may not have it for this source."
+            raise ValueError(msg)
+        table = f[group]
+        columns = []
+        for name in names:
+            column = table[name][:]
+            if column.dtype == object:
+                # Bhumi writes a per-CCD column with any null row as ragged rows.
+                column = np.stack(
+                    [row if len(row) else np.full(10, np.nan) for row in column]
+                )
+            columns.append(column.astype(float))
+        return columns
+
+
+def read_bhumi_astrometry(
+    path: str | Path, *, time_ref: ScalarQTime | None = None
+) -> AlongScanAstrometryData:
+    """Read Gaia DR4 epoch astrometry from a Bhumi HDF5 file.
+
+    Combines the CCD measurements that Gaia's astrometric solution used
+    (``used_by_agis_al``) into one along-scan position per field-of-view transit, with
+    inverse-variance weights. Transits with no such CCD, or without a parallax factor or
+    barycentric time correction, are dropped. See spec §`read_bhumi_astrometry`.
+
+    The uncertainties are the formal ones and can be underestimated; add a
+    :class:`~harv.Jitter` extension to the model to fit for extra noise.
+
+    Parameters
+    ----------
+    path
+        The HDF5 file downloaded from a source page on
+        https://bhumi.flatironinstitute.org.
+    time_ref
+        Reference epoch for the returned data; defaults to the Gaia DR4 reference
+        epoch, J2017.5.
+
+    Returns
+    -------
+        Along-scan data with barycentric times as JD (TCB, in days), positions in mas,
+        and ``reference`` set to Gaia's reference point for the source.
+
+    Raises
+    ------
+    ValueError
+        If the file has no epoch astrometry, no transit is usable, or the reference
+        point is not the same for every transit.
+
+    Examples
+    --------
+    >>> from harv.io import read_bhumi_astrometry
+    >>> data = read_bhumi_astrometry("gaia_dr4_558200754682475136.h5")  # doctest: +SKIP
+    >>> data.n_obs  # doctest: +SKIP
+    47
+    """
+    path = Path(path)
+    pos, err, theta, t_ns, used, bary_ns, parf, ra0, dec0 = _bhumi_columns(
+        path,
+        "timeseries/epoch_astrometry",
+        (
+            "centroid_pos_al",
+            "centroid_pos_error_al",
+            "scan_pos_angle",
+            "obs_time_tcb",
+            "used_by_agis_al",
+            "obs_time_bary_corr",
+            "parallax_factor_al",
+            "ra0",
+            "dec0",
+        ),
+    )
+    good = (used == 1) & np.isfinite(pos + err + theta + t_ns)
+    good[:, 0] = False  # the SM CCD, whose uncertainties are underestimated
+    keep = good.any(axis=1) & np.isfinite(bary_ns + parf)
+    if not keep.any():
+        msg = (
+            f"{path}: none of the {len(keep)} transits is usable. Each needs a CCD "
+            "with used_by_agis_al set, a parallax factor and a barycentric correction."
+        )
+        raise ValueError(msg)
+    if np.ptp(ra0[keep]) != 0 or np.ptp(dec0[keep]) != 0:
+        msg = f"{path}: the reference point (ra0, dec0) differs between transits."
+        raise ValueError(msg)
+
+    good = good[keep]
+    ivar = np.where(good, 1 / err[keep] ** 2, 0.0)
+    total = ivar.sum(axis=1)
+
+    def mean(x: np.ndarray) -> np.ndarray:
+        return np.sum(ivar * np.where(good, x, 0.0), axis=1) / total
+
+    # Average sin and cos, since the angles in a transit can straddle +/-180 deg.
+    theta = np.radians(theta[keep])
+    return AlongScanAstrometryData(
+        time=Q(_J2010_JD + (mean(t_ns[keep]) + bary_ns[keep]) / 86400e9, "day"),
+        al_position=Q(mean(pos[keep]), "mas"),
+        al_position_err=Q(1 / np.sqrt(total), "mas"),
+        scan_angle=Q(np.arctan2(mean(np.sin(theta)), mean(np.cos(theta))), "rad"),
+        parallax_factor=jnp.asarray(parf[keep]),
+        time_ref=Q(_J2017_5_JD, "day") if time_ref is None else time_ref,
+        reference=(float(ra0[keep][0]), float(dec0[keep][0])),
+    )
+
+
+def read_bhumi_rv(
+    path: str | Path, *, time_ref: ScalarQTime | None = None, valid_only: bool = True
+) -> RVData:
+    """Read Gaia DR4 epoch radial velocities from a Bhumi HDF5 file.
+
+    See spec §`read_bhumi_rv`.
+
+    Parameters
+    ----------
+    path
+        The HDF5 file downloaded from a source page on
+        https://bhumi.flatironinstitute.org.
+    time_ref
+        Reference epoch for the returned data; defaults to the Gaia DR4 reference
+        epoch, J2017.5, as in :func:`read_bhumi_astrometry`.
+    valid_only
+        Keep only the transits that Gaia marks as valid (``rv_validity_flag``). For
+        faint stars there may be none. ``False`` keeps every measured velocity, which
+        can include outliers of hundreds of km/s.
+
+    Returns
+    -------
+        RV data with barycentric times as JD (TCB, in days) and velocities in km/s.
+
+    Raises
+    ------
+    ValueError
+        If the file has no epoch radial velocities, or none are left to return.
+
+    Examples
+    --------
+    >>> from harv.io import read_bhumi_rv
+    >>> data = read_bhumi_rv("gaia_dr4_1864590305599984768.h5")  # doctest: +SKIP
+    """
+    path = Path(path)
+    # Unlike the astrometry's obs_time_tcb, obs_time_rv is already barycentric.
+    time, rv, rv_err, valid = _bhumi_columns(
+        path,
+        "timeseries/epoch_rv_single",
+        ("obs_time_rv", "radial_velocity", "radial_velocity_error", "rv_validity_flag"),
+    )
+    measured = np.isfinite(time + rv + rv_err)
+    keep = measured & (valid == 1) if valid_only else measured
+    if not keep.any():
+        msg = f"{path}: no radial velocities to return from {len(time)} transits."
+        if measured.any():
+            msg += (
+                f" {measured.sum()} have a measured velocity, but Gaia marks none of "
+                "them as valid. Pass valid_only=False to read them anyway, and check "
+                "for outliers."
+            )
+        raise ValueError(msg)
+    return RVData(
+        time=Q(_J2010_JD + time[keep], "day"),
+        rv=Q(rv[keep], "km/s"),
+        rv_err=Q(rv_err[keep], "km/s"),
+        time_ref=Q(_J2017_5_JD, "day") if time_ref is None else time_ref,
     )

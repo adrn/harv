@@ -214,7 +214,8 @@ src/harv/
 ├── __init__.py              # Curated top level; see __all__. Does NOT import harv.io
 ├── custom_types.py          # Unit-dimension Literal aliases + Batch*/N*/Scalar* aliases
 ├── distributions.py         # QuantityDistribution (QD) unit-aware wrapper
-├── io.py                    # save_sampler, load_sampler, read_hipparcos_iad (import harv.io explicitly)
+├── io.py                    # save_sampler, load_sampler, read_hipparcos_iad,
+│                            #   read_bhumi_astrometry, read_bhumi_rv (import harv.io explicitly)
 ├── _optional_deps.py        # get_mpl, get_arviz -- lazy optional-dependency imports
 ├── data/                    # Observation data classes + stack/indicator helpers
 │   ├── datasets.py          # AbstractData, AbstractAstrometryData,
@@ -5022,6 +5023,71 @@ save_sampler("sampler.pkl", sampler)
 sampler2 = load_sampler("sampler.pkl")
 samples = sampler2.run(data, key=jax.random.key(0))
 ```
+
+### `read_bhumi_astrometry`
+
+```python
+from harv.io import read_bhumi_astrometry
+
+read_bhumi_astrometry(path, *, time_ref=None)  # -> AlongScanAstrometryData
+```
+
+Reads the Gaia DR4 epoch astrometry in an HDF5 file downloaded from
+[Bhumi](https://bhumi.flatironinstitute.org). Bhumi copies the rows of Gaia's
+`epoch_astrometry` table to the group `timeseries/epoch_astrometry`: one row per
+field-of-view transit, with the per-CCD columns stored as arrays of 10 (the SM CCD, then
+AF1 to AF9). A per-CCD column in which any row is null is stored as ragged rows instead,
+and an empty row means that no CCD has a value.
+
+**Which measurements.** A CCD is used if `used_by_agis_al` is true and its position,
+error, scan angle and time are finite. The SM CCD is never used, because its errors are
+underestimated. Transits with no used CCD, or with a null `parallax_factor_al` or
+`obs_time_bary_corr`, are dropped.
+
+**What it returns.** One observation per transit, with `w_i = 1 / centroid_pos_error_al²`
+over the used CCDs:
+
+- `time`: the weighted mean of `obs_time_tcb` plus the transit's `obs_time_bary_corr`
+  (both in ns, from J2010.0), as JD (TCB) in days.
+- `al_position`: the weighted mean of `centroid_pos_al` (mas).
+- `al_position_err = (Σ w_i)^{-1/2}`. This is the formal error. The table's
+  `agis_source_excess_noise` is not added, because an orbit inflates it; use `Jitter`.
+- `scan_angle`: the weighted circular mean of `scan_pos_angle`, which is already in harv's
+  convention. The angles within a transit can straddle ±180°, where a plain mean is wrong.
+- `parallax_factor = parallax_factor_al`.
+- `reference = (ra0, dec0)`, Gaia's reference point for the source.
+- `time_ref` as given, or J2017.5 (TCB), the DR4 reference epoch. The fitted `ra0`,
+  `dec0`, `pmra` and `pmdec` are then at the epoch of the catalog values.
+
+It raises `ValueError` if the group is missing, no transit is left, or the reference
+point differs between transits.
+
+Files from the Gaia archive (CSV, VOTable) hold the same columns, but there is no reader
+for them yet.
+
+### `read_bhumi_rv`
+
+```python
+from harv.io import read_bhumi_rv
+
+read_bhumi_rv(path, *, time_ref=None, valid_only=True)  # -> RVData
+```
+
+Reads the Gaia DR4 epoch radial velocities in the same file, from the group
+`timeseries/epoch_rv_single` (Gaia's `rvs_epoch_parameters_single`, one row per transit):
+
+- `time = obs_time_rv`, as JD (TCB) in days. This column counts days from J2010.0 and,
+  unlike the astrometry's `obs_time_tcb`, already includes the barycentric correction.
+- `rv = radial_velocity` (barycentric) and `rv_err = radial_velocity_error` (km/s), which
+  includes Gaia's correction for underestimated uncertainties.
+- `time_ref` as given, or J2017.5, so that the RVs and the astrometry of a source share it
+  (§Shared reference epoch).
+
+Transits without a finite velocity and error are dropped. By default, so are those with
+`rv_validity_flag` false. For faint stars that can be every transit, and
+`valid_only=False` keeps them; they can include outliers of hundreds of km/s. If nothing
+is left the reader raises `ValueError`, which says how many velocities were measured. A
+missing group also raises `ValueError`.
 
 ### `read_hipparcos_iad`
 
