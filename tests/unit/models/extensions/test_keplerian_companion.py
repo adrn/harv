@@ -39,6 +39,9 @@ from harv.models.extensions import (
 )
 from harv.models.parameterizations import (
     AugmentedThieleInnesGaiaAstrometry,
+    FourierGaiaAstrometry,
+    FourierRV,
+    SqrtEccRV,
     StandardGaiaAstrometry,
     StandardRV,
     ThieleInnesRV,
@@ -224,10 +227,10 @@ class TestConstruction:
 
     @pytest.mark.parametrize(
         "param",
-        [StandardRV(), StandardGaiaAstrometry()],
+        [SqrtEccRV(), FourierRV(n_terms=1), FourierGaiaAstrometry(n_terms=1)],
     )
-    def test_rejects_campbell_parameterizations(self, param):
-        msg = "supports ThieleInnesGaiaAstrometry, Augmented.* and ThieleInnesRV,"
+    def test_rejects_other_parameterizations(self, param):
+        msg = "supports ThieleInnesGaiaAstrometry, Augmented.* and StandardRV;"
         with pytest.raises(TypeError, match=msg):
             KeplerianCompanion(param, name="b")
 
@@ -237,6 +240,8 @@ class TestConstruction:
             (RVModel, ThieleInnesRV()),
             (AlongScanAstrometryModel, TI),
             (AlongScanAstrometryModel, ATI),
+            (RVModel, StandardRV()),
+            (AlongScanAstrometryModel, StandardGaiaAstrometry()),
         ],
     )
     def test_rejects_two_companions_with_one_name(self, model, param):
@@ -878,15 +883,27 @@ def test_correlation_warning_looks_at_every_chain():
         _warn_block_correlation(model, {"rho": rho}, data, lambda s: s, {}, None)
 
 
-def test_null_model_refuses_a_companion():
-    """Its null model would keep companion b: a 2-vs-1 Bayes factor, silently."""
+def test_null_model_drops_every_companion():
+    """No companion at all: the background and the other extensions stay."""
     prior = TI.default_prior(
         period_min=Q(100.0, "day"), period_max=Q(1e4, "day"), sigma_a0=Q(1.0, "AU"),
         sigma_parallax=Q(20.0, "mas"), sigma_pos=Q(100.0, "mas"),
         sigma_vtan=Q(100.0, "km/s"),
     )  # fmt: skip
-    with pytest.raises(NotImplementedError, match="KeplerianCompanion"):
-        harv.models.null_model(_astro_model(), prior)
+    b = KeplerianCompanion(TI, name="b")
+    b_nl, b_lin = b.default_prior(
+        period_min=Q(100.0, "day"), period_max=Q(1e4, "day"), sigma_a0=Q(1.0, "AU")
+    )
+    jitter = {"jitter": dist.HalfNormal(1.0)}
+    prior = harv.HarvPrior(
+        prior.nonlinear_priors, prior.linear_priors | b_lin, b_nl | jitter
+    )
+    null, null_prior = harv.models.null_model(
+        _astro_model(Jitter(obs_unit="mas")), prior
+    )
+    assert [type(e) for e in null.extensions] == [Jitter]
+    assert set(null_prior.extension_priors) == {"jitter"}
+    assert set(null_prior.linear_priors) == {"ra0", "dec0", "pmra", "pmdec", "parallax"}
 
 
 def test_correlation_warning_skips_an_empty_run():

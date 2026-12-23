@@ -1756,10 +1756,13 @@ ext = KeplerianCompanion(ThieleInnesGaiaAstrometry(), name="b")
 Fields: `parameterization` (the companion's own, wrapped) and `name` (static, a short
 identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
 
-- **Supported parameterizations:** those whose orbit amplitudes are all linear,
-  `ThieleInnesGaiaAstrometry` or `AugmentedThieleInnesGaiaAstrometry` for along-scan
-  data and `ThieleInnesRV` for RVs. Others raise `TypeError` in `__check_init__`: a Campbell companion would add nonlinear
-  angles per companion, which the extension does not route.
+- **Supported parameterizations:** `ThieleInnesGaiaAstrometry`,
+  `AugmentedThieleInnesGaiaAstrometry` or `StandardGaiaAstrometry` for along-scan data,
+  and `ThieleInnesRV` or `StandardRV` for RVs. Others raise `TypeError` in
+  `__check_init__`. The Thiele-Innes ones sample fewer parameters per companion. The
+  standard ones sample the orientation (`arg_peri_b`, and `lon_asc_node_b` and
+  `cos_i_b` for astrometry); they apply no prior correction, and they are the ones a
+  joint RV + astrometry fit can tie (§The RV / astrometry tie).
 - **Parameters:** the wrapped parameterization's parameters with the suffix
   `_<name>`, except its background linear parameters (`v_sys`; `ra0`, `dec0`, `pmra`,
   `pmdec`, `parallax`), which the model already has. For `name="b"` around
@@ -1773,10 +1776,9 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   unit-wrapped from their priors like the model's own orbit parameters
   (`_base_nonlinear_names` includes them), so a `period_b` prior may be in any time
   unit.
-- **Model types:** an `RVModel` takes `KeplerianCompanion(ThieleInnesRV(), ...)` and an
-  `AlongScanAstrometryModel` takes `KeplerianCompanion(ThieleInnesGaiaAstrometry(),
-  ...)` or `KeplerianCompanion(AugmentedThieleInnesGaiaAstrometry(), ...)`, whichever
-  parameterization the model itself uses; RV and astrometry do not mix (`TypeError`),
+- **Model types:** an `RVModel` takes an RV parameterization and an
+  `AlongScanAstrometryModel` an along-scan one, whichever parameterization the model
+  itself uses; RV and astrometry do not mix (`TypeError`),
   and two companions with the same
   `name` raise `ValueError`.
 - **Design matrix:** `modify_design_matrix` strips the suffix from its own nonlinear
@@ -1835,7 +1837,9 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   `harv.models.component.BLOCK_CORRELATION_WARNING = 0.5`. The threshold is above the
   0.3 one might expect because correlation alone predicts the error poorly (it also
   depends on how far the data move each block from its prior): below 0.5 every case
-  measured was within 0.06 nats. Joint models are not checked.
+  measured was within 0.06 nats. `JointModel.corrected_block_correlation` is the same quantity from
+  the joint posterior, or the largest over the components when each marginalizes its
+  own linear parameters, and the samplers check it too.
 - **Priors:** `KeplerianCompanion.default_prior(**kwargs)` calls the wrapped
   parameterization's `default_prior(**kwargs)` and returns
   `(extension_priors, linear_priors)`: the nonlinear priors and the non-background
@@ -1864,16 +1868,19 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   its own blocks. A `ThieleInnesRV` companion, like a `ThieleInnesRV` model, is refused
   on the joint path.
 - **Sampling:** each Thiele-Innes or `ThieleInnesRV` companion adds three sampled
-  parameters, an augmented one five. The rejection sampler works unchanged but only when the extra companions
+  parameters, an augmented one five, a `StandardRV` one four and a
+  `StandardGaiaAstrometry` one six. The rejection sampler works unchanged but only when the extra companions
   have narrow priors (from imaging, say); the general path is NUTS, warm-started from
   a rejection run.
 - **Derived quantities:** `samples.companion("b")` gives the companion's samples under
   bare names, and `samples["time_peri_b"]` and the other derived keys work directly
   (§`Samples`).
-- **Not yet supported for extra companions:** ties, the periodogram, simulation
-  helpers, and the null model. These read the first companion only. Also: more than
-  one truncated marginalized parameter with several corrected blocks
-  (`NotImplementedError`), and the block-correlation warning for joint models.
+- **Elsewhere:** ties take a `suffix` and `JointModel.for_rv_and_gaia` ties every
+  companion (§Tied linear parameters); `periodogram(..., fixed_params=...)` searches for
+  one more companion with the known ones in the model; the simulators take
+  `companions=`; `null_model` drops every companion.
+- **Not supported:** more than one truncated marginalized parameter with several
+  corrected blocks (`NotImplementedError`).
 
 ### `MultiSurveyJitter`
 
@@ -2205,7 +2212,8 @@ Composes multiple `AbstractComponentModel` instances with shared orbital paramet
   Defaults `shared_linear_params=()` — all linear priors must be fully qualified.
   Requires the standard RV and Gaia parameterizations, and by default ties the RV
   semi-amplitude to the astrometric orbit (unseen companion); see §Tied linear
-  parameters.
+  parameters. Each `KeplerianCompanion` found in both kinds of component is shared
+  and tied too.
 
 **Parameter namespacing:** Shared orbital params use bare names (`"period"`).
 Component-specific nonlinear params use `"component_name.param_name"` convention
@@ -2243,7 +2251,8 @@ systemic velocity.
 A linear parameter can be *tied* to another: its value is `scale(θ) × source`, where
 `scale` depends only on nonlinear and explicitly sampled values. A tie is a
 conditional delta prior and is declared like any other linear prior, in
-`linear_priors`, with `tied(source, scale)` (`harv.tied`, `harv.models.tied`):
+`linear_priors`, with `tied(source, scale, suffix="")` (`harv.tied`,
+`harv.models.tied`):
 
 ```python
 linear_priors = {
@@ -2260,7 +2269,10 @@ follows the `LinearPriorCallable` conventions: it receives the *source* componen
 values as that component's callable priors would: nonlinear values, explicitly
 *sampled* linear values with units (not `Delta`-fixed ones), and derived
 eccentricity. An optional `requires` attribute
-names what it reads. Linear parameters named in `requires` are pinned to explicit
+names what it reads. For an extra companion (§`KeplerianCompanion`), `suffix="_b"`
+makes the same `scale` read that companion's orbit: it finds `period_b` under `period`,
+and so on, while the source's own parameters (`parallax`, ...) stay bare, in `requires`
+too. Linear parameters named in `requires` are pinned to explicit
 sampling, resolved in the source component's namespace and then among the shared
 linear parameters (bare keys, e.g. an SB2's `v_sys`).
 
@@ -2326,6 +2338,20 @@ otherwise, pointing to `Samples.thiele_innes_to_campbell()` for Thiele-Innes fit
 and with one of each, and the orbit (`period`, `eccentricity`, `phase_peri`,
 `arg_peri`) shared, sets the default
 `{"<rv>.rv_semiamp": tied("<astrom>.semi_major_axis", scale=rv_semiamp_per_semi_major_axis)}`.
+
+Extra companions are tied the same way. For every `KeplerianCompanion` name found in both
+an RV and an astrometry component, `for_rv_and_gaia` adds that companion's orbit
+(`period_b`, `eccentricity_b`, `phase_peri_b`, `arg_peri_b`) to the default
+`shared_params` and ties `"<rv>.rv_semiamp_b"` to `"<astrom>.semi_major_axis_b"` with
+`suffix="_b"`. Such a companion must wrap `StandardRV` and `StandardGaiaAstrometry`
+(`TypeError` otherwise): the tie needs `sin i`, which is not a linear function of the
+Thiele-Innes constants. With an explicit `shared_params`, only the orbits whose
+parameters it lists are shared, and only those with a shared `arg_peri` are tied, so
+other parameterizations are allowed. A companion in one kind of component only (say, a
+close-in planet seen in the RVs) stays that component's own, untied. While any tie is in
+place, an RV component must not apply a prior correction, so an RV-only companion then
+needs `StandardRV`, not `ThieleInnesRV` (`NotImplementedError`).
+
 So `K` is tied unless `"<rv>.rv_semiamp"` is given a prior, which fits `K` freely
 (e.g. for a luminous companion). Fixing the relative sign of `K` and `a` is also what
 lets the RVs break the astrometric `(ω + π, Ω + π)` degeneracy.
@@ -2371,7 +2397,9 @@ probability.
 - An `RVModel` maps to an `RVModel` with `FourierRV(n_terms=0)` (a constant
   `v_sys`), and a `AlongScanAstrometryModel` to one with
   `FourierGaiaAstrometry(n_terms=0)` (the 5-parameter astrometric solution).
-  Every other field is kept, so the extensions and `pm_time_unit` are the same.
+  Every other field is kept, so the extensions and `pm_time_unit` are the same, except
+  that every `KeplerianCompanion` is dropped along with its priors. To compare two
+  companions with one instead, use the model without the second companion.
 - The null prior has no nonlinear priors and keeps exactly the linear and
   extension priors the null model declares. Under the Gaia defaults the
   `pmra` / `pmdec` callables, which read `parallax`, stay (so `parallax` is
@@ -4014,7 +4042,8 @@ the first entry.
   `phase_peri` is unchanged.
 
   No-op when neither `arg_peri` nor all three `SqrtEccRV` angles are present, or when
-  no entries are negative.
+  no entries are negative. Each extra companion's orbit (`rv_semiamp_b`, `arg_peri_b`,
+  ...) is wrapped the same way, on its own.
 
   For SB2 samples the `rv_semiamp` keys are component-namespaced and *all* of
   them flip together with the single shared `arg_peri` shift, which is the
@@ -4035,8 +4064,10 @@ the first entry.
   originals (so do not wrap candidates before evaluating them). `ln_likelihood` /
   `ln_prior` are dropped. Angles may be stored in any angular unit; mirrors are
   interleaved along the last (sample) axis, so batched `Samples` work and a padding
-  mask doubles with `np.repeat(mask, 2, axis=-1)`. `ValueError`
-  unless there is exactly one `arg_peri` and one `lon_asc_node`.
+  mask doubles with `np.repeat(mask, 2, axis=-1)`. Every extra companion with both
+  angles has a mirror of its own, so with `k` such orbits in all there are
+  `2^k * n_samples` samples, one per combination. `ValueError` if no orbit has both
+  angles, or one has several of either.
 - `convert_parameterization(source=..., target=...) -> Samples` — convert the stored
   parameter values between supported single-component RV or Gaia parameterizations.
   Extra non-base parameters are preserved unchanged; unsupported families or
@@ -4721,6 +4752,7 @@ periodogram(
     n_terms=2,
     extensions=(),            # linear-column extensions (or per-dataset mapping)
     prior_params=None,        # values callable priors need but the scan does not
+    fixed_params=None,        # values of the extensions' nonlinear parameters
 ) -> PeriodogramResult
 ```
 
@@ -4779,9 +4811,22 @@ under exactly the priors given. Consequences:
   there — the scan owns both.
 - Extensions adding linear columns (`MultiSurveyOffset`, `MonomialTrend`) are
   passed via `extensions=` and apply to both the trial and base models; their
-  priors come from `prior.extension_priors` as usual. Extensions with nonlinear
-  parameters (`Jitter`, `GP`) raise `TypeError` — the periodogram can neither
-  scan nor marginalize them.
+  priors come from `prior.extension_priors` as usual. The periodogram can
+  neither scan nor marginalize an extension's nonlinear parameters (`Jitter`, `GP`,
+  `KeplerianCompanion`), so each needs a value in `fixed_params`, held fixed in both the
+  trial and base models; `TypeError` if one is missing, or if `fixed_params` names a
+  parameter no extension declares. Give orbit parameters with units; other quantities
+  are converted to the extension's unit. For a container, each dataset takes the names
+  its own extensions declare, so a shared name has one value.
+- **Searching for one more companion.** With the known orbit as a `KeplerianCompanion` in
+  `extensions` and its period, eccentricity, phase and any other nonlinear parameters in
+  `fixed_params`, Δ is the evidence for an additional signal: the known companion's
+  linear amplitudes are marginalized again at every trial period, in both models, so
+  they are free to trade off with the new signal. Its priors go in
+  `prior.extension_priors` or `prior.linear_priors`, as in a fit. The known orbit's
+  uncertainty is not propagated. For along-scan data a `ThieleInnesGaiaAstrometry`
+  companion runs its exact-prior quadrature at every trial period, so prefer
+  `AugmentedThieleInnesGaiaAstrometry` or `StandardGaiaAstrometry` on a large grid.
 - Prior/data mismatches raise `TypeError`: extra nonlinear priors (e.g. handing
   it a `StandardRV` prior), unknown linear names, or missing linear entries.
   For containers, `prior` may be a `{dataset_name: HarvPrior}` mapping (a
@@ -5305,7 +5350,11 @@ ______________________________________________________________________
 
 ### `simulate_rv_sb1_data`
 
-Generates a synthetic `RVData` for a single-lined spectroscopic binary.
+Generates a synthetic `RVData` for a single-lined spectroscopic binary. All three
+simulators take `companions={name: elements}` to add more orbits: each `elements` dict
+holds every orbital argument of that simulator (nothing is drawn at random), the signals
+add, and `true_params` gains the elements with the suffix `_<name>`, as
+§`KeplerianCompanion` names them. Companions do not interact.
 All orbital parameters have random defaults if not specified. Returns
 `(data, true_params)`. Uses NumPy RNG (not JAX) because this is a one-off setup step.
 
@@ -5423,6 +5472,39 @@ The planned design separates prior sampling from likelihood evaluation:
   mind (e.g. `jax.shard_map` over devices, as `RejectionSampler` already does
   for each likelihood batch).
 
+### Fourier companions (nuisance orbits)
+
+Not implemented; to be revisited. The idea is a companion modeled by the Kepler-free
+Fourier basis (`FourierRV`, `FourierGaiaAstrometry`) instead of a `KeplerianCompanion`,
+for a second orbit that is only marginalized over. Its eccentricity and phase would not
+be sampled. A prototype (December 2026, not in the package) gave:
+
+- **Prior.** To leading order in eccentricity, harmonic `k` of a Kepler orbit has an
+  amplitude of `s_k = c_k e^(k-1)` times the first, with `c_k = (k/2)^(k-1) / (k-1)!`
+  for RVs and `c_k / k` for positions, so its prior width should shrink by the same
+  factor, evaluated at an rms eccentricity. The harmonics must also share the mixture
+  variables of the exact prior: one `V ~ Beta(1/2, 1/2)` for RVs, integrated
+  numerically as in `ThieleInnesRV`, or one `(U, V)` for astrometry, sampled as in
+  `AugmentedThieleInnesGaiaAstrometry`. The prior on `K` or `a_0` then stays
+  half-normal for the first harmonic. Independent Gaussians instead put zero density
+  at zero amplitude, and lowered `ln Z` by 1 to 3 when the companion was weak or
+  absent.
+- **Speed.** With rejection sampling, about 2 times more evidence ESS per second than a
+  Keplerian companion for a clearly detected RV companion, and no gain for a weak or
+  absent one or for astrometry (sampling `(U, V)` costs what skipping the second
+  quadrature saves).
+- **Accuracy.** With two harmonics and harv's default eccentricity rms (0.44), `ln Z`
+  was about 0.9 below the Keplerian companion's for a clear RV companion. An rms of 0.2
+  removed the difference, but that is a different eccentricity prior.
+
+The existing options cover most of this: a circular `KeplerianCompanion`,
+`AugmentedThieleInnesGaiaAstrometry` for every orbit, or a `MonomialTrend` (see
+`docs/at-scale.md`, "Marginalizing over a possible second companion"). Reasons to
+revisit: large RV surveys with mildly eccentric second companions, or NUTS, which was
+not tested. The tests used one simulated system per case. An implementation would also
+need a period-dependent `K` prior that does not require an eccentricity, and clear
+errors for derived quantities that a Fourier companion does not have.
+
 ### Publishing the math notes
 
 `docs/math-notes/thiele-innes-priors.md` derives and illustrates the exact orientation
@@ -5513,7 +5595,8 @@ data or the IAD of the same source.
 3. **Several companions.** A second companion's pull changes the proper motion across
    the 25-yr Hipparcos-Gaia gap, so sharing `pmra`, `pmdec` needs every such companion
    modelled (e.g. β Pic b and c). Implemented as `KeplerianCompanion` (§Extensions),
-   with `ThieleInnesRV` for RV companions; several corrected blocks are factorized,
+   and used for β Pic b and c in the astrometry tutorials; RV and astrometry companions
+   are tied with the standard parameterizations. Several corrected blocks are factorized,
    with a correlation diagnostic.
    - **Exact Thiele-Innes prior.** Implemented: `ThieleInnesGaiaAstrometry` integrates
      the physical prior's `(U, V)` scale mixture by fixed 2-D quadrature

@@ -43,9 +43,11 @@ from harv.models.component import (
     _corrected_draw,
     _linear_posterior,
     _log_prior_correction,
+    _max_block_correlation,
     _sample_nonlinear_params,
 )
 from harv.models.extensions.base import ParamInfo
+from harv.models.extensions.companion import KeplerianCompanion
 from harv.models.parameterizations import (
     AugmentedThieleInnesGaiaAstrometry,
     StandardGaiaAstrometry,
@@ -62,6 +64,41 @@ from harv.stats.marginalized import (
     ResolvedLinearPrior,
     build_marginalized,
 )
+
+
+def _common_companions(
+    components: dict[str, AbstractComponentModel],
+    rv_names: list[str],
+    astrom_names: list[str],
+) -> list[str]:
+    """Suffixes of the companions that both RV and astrometry components have.
+
+    Raises unless they are Campbell, so that their orbits can be shared and tied.
+    """
+
+    def companions(names: list[str]) -> dict[str, list[KeplerianCompanion]]:
+        found: dict[str, list[KeplerianCompanion]] = {}
+        for name in names:
+            for ext in components[name].extensions:
+                if isinstance(ext, KeplerianCompanion):
+                    found.setdefault(ext.suffix, []).append(ext)
+        return found
+
+    rv, astrom = companions(rv_names), companions(astrom_names)
+    common = [s for s in rv if s in astrom]
+    for s in common:
+        for ext in rv[s] + astrom[s]:
+            if not isinstance(
+                ext.parameterization, StandardRV | StandardGaiaAstrometry
+            ):
+                msg = (
+                    f"for_rv_and_gaia ties companion {ext.name!r} across RVs and "
+                    "astrometry, so it must wrap StandardRV and StandardGaiaAstrometry;"
+                    f" got {type(ext.parameterization).__name__}. To fit its "
+                    "amplitudes untied, pass shared_params."
+                )
+                raise TypeError(msg)
+    return common
 
 
 def _split_nl_values(
@@ -142,6 +179,8 @@ class JointModel(eqx.Module):
         ``"<rv>.rv_semiamp": tied("<astrom>.semi_major_axis",
         scale=rv_semiamp_per_semi_major_axis)``.  Giving ``"<rv>.rv_semiamp"`` a
         prior of its own fits ``K`` freely instead (spec §Tied linear parameters).
+        Every :class:`~harv.models.extensions.KeplerianCompanion` found in both an RV
+        and an astrometry component is shared and tied in the same way.
 
         Parameters
         ----------
@@ -150,7 +189,8 @@ class JointModel(eqx.Module):
             (e.g. ``{"rv": ..., "astro": ...}``).
         shared_params
             Override the default shared orbital parameters. Defaults to
-            ``("period", "eccentricity", "phase_peri", "arg_peri")``.
+            ``("period", "eccentricity", "phase_peri", "arg_peri")``, and the same
+            with its suffix for each companion in both kinds of component.
         shared_linear_params
             Linear parameter names shared across components. Defaults to
             ``()`` (no shared linear params for heterogeneous joint models).
@@ -163,7 +203,8 @@ class JointModel(eqx.Module):
         ------
         TypeError
             If a component is not an ``RVModel`` with ``StandardRV`` or a
-            ``AlongScanAstrometryModel`` with ``StandardGaiaAstrometry``.
+            ``AlongScanAstrometryModel`` with ``StandardGaiaAstrometry``, or, without
+            ``shared_params``, if a companion in both does not use those.
         """
         rv_names, astrom_names = [], []
         for name, comp in components.items():
@@ -194,21 +235,33 @@ class JointModel(eqx.Module):
                 raise TypeError(msg)
 
         orbit = ("period", "eccentricity", "phase_peri", "arg_peri")
+        # The model's own orbit, then every companion's that both kinds of data see.
         if shared_params is None:
-            shared_params = orbit
+            suffixes = ["", *_common_companions(components, rv_names, astrom_names)]
+            shared_params = tuple(n + s for s in suffixes for n in orbit)
+        else:  # only a Campbell orbit has the arg_peri that a tie needs shared
+            suffixes = [
+                n.removeprefix("arg_peri")
+                for n in shared_params
+                if n.startswith("arg_peri")
+            ]
 
         # The unseen-companion tie needs one shared orbit (spec §Tied linear
         # parameters), so it is only a default when the orbit is shared.
         default_linear_priors: dict[str, Any] = {}
-        if (
-            len(rv_names) == 1
-            and len(astrom_names) == 1
-            and set(orbit) <= set(shared_params)
-        ):
-            default_linear_priors[f"{rv_names[0]}.rv_semiamp"] = tied(
-                f"{astrom_names[0]}.semi_major_axis",
-                scale=rv_semiamp_per_semi_major_axis,
-            )
+        if len(rv_names) == 1 and len(astrom_names) == 1:
+            for s in suffixes:
+                both = (
+                    f"rv_semiamp{s}" in components[rv_names[0]]._all_linear_names()
+                    and f"semi_major_axis{s}"
+                    in components[astrom_names[0]]._all_linear_names()
+                )
+                if both and {n + s for n in orbit} <= set(shared_params):
+                    default_linear_priors[f"{rv_names[0]}.rv_semiamp{s}"] = tied(
+                        f"{astrom_names[0]}.semi_major_axis{s}",
+                        scale=rv_semiamp_per_semi_major_axis,
+                        suffix=s,
+                    )
 
         if shared_linear_params is None:
             shared_linear_params = ()
@@ -559,7 +612,9 @@ class JointModel(eqx.Module):
                     f"Cannot tie {key!r}: {target[0]} applies a "
                     "linear prior correction (e.g. ThieleInnesGaiaAstrometry's exact "
                     "prior), which needs independent reference priors on its linear "
-                    "parameters."
+                    "parameters. Use the standard parameterizations, also for its "
+                    "KeplerianCompanion extensions, or untie it with a prior of its "
+                    "own."
                 )
                 raise NotImplementedError(msg)
             ties[target] = (prior, self._qualified_linear(prior.source, "Tie source"))
@@ -598,7 +653,7 @@ class JointModel(eqx.Module):
         target_unit = self.components[target[0]]._linear_param_units(data[target[0]])[
             target[1]
         ]
-        return ustrip(unit(target_unit) / unit(units[source[1]]), tie.scale(values))
+        return ustrip(unit(target_unit) / unit(units[source[1]]), tie.ratio(values))
 
     def _apply_default_ties(
         self, comp_nl: dict[str, dict[str, Any]], data: AbstractDatasetContainer
@@ -1241,6 +1296,50 @@ class JointModel(eqx.Module):
             for name, comp in self.components.items()
         ]
         return jnp.sum(jnp.stack(ln_probs))
+
+    def corrected_block_correlation(
+        self,
+        nonlinear_values: dict[str, Any],
+        data: AbstractDatasetContainer,
+        *,
+        linear_priors: dict[str, Any],
+        marginalized_names: tuple[str, ...] | None = None,
+    ) -> jax.Array:
+        """Largest posterior correlation between two corrected linear blocks.
+
+        As :meth:`AbstractComponentModel.corrected_block_correlation`: from the joint
+        posterior when shared or tied linear parameters are marginalized, else the
+        largest of the components'.
+        """
+        priors = self._merged_linear_priors(linear_priors) or {}
+        comp_nl = _split_nl_values(
+            nonlinear_values,
+            self._shared_param_names(),
+            self.component_names,
+            self._per_component_nonlinear_names(),
+        )
+        per_comp_marg, joint_path = self._resolve_marginalization(
+            marginalized_names, priors
+        )
+        self._route_explicit_linear(nonlinear_values, comp_nl, per_comp_marg)
+        if joint_path:
+            marg_dist, y_joint, global_cols, _ = self._build_joint_marginalized_linear(
+                comp_nl, per_comp_marg, data, priors
+            )
+            return _max_block_correlation(
+                self._correctors(marg_dist, marg_dist.conditional(y_joint), global_cols)
+            )
+        per_comp_lp = self._per_component_linear_prior(priors)
+        rho = [
+            comp.corrected_block_correlation(
+                comp_nl[name],
+                data[name],
+                linear_priors=per_comp_lp[name] or {},
+                marginalized_names=per_comp_marg[name],
+            )
+            for name, comp in self.components.items()
+        ]
+        return jnp.max(jnp.stack(rho))
 
     def sample_conditional_linear(
         self,

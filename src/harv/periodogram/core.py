@@ -41,8 +41,10 @@ from typing import TYPE_CHECKING, Any, Literal, cast, final
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpyro.distributions as dist
 from jaxtyping import Float
-from unxt import Q, ustrip
+from unxt import Q
+from unxt.quantity import AllowValue, ustrip
 
 from harv.custom_types import NFloatArray, NFrequency, NTime, ScalarQTime
 from harv.data.containers import AbstractDatasetContainer
@@ -215,7 +217,9 @@ def _effective_n_terms(
     return eff
 
 
-def _nl(period: Any, period_unit: str) -> dict[str, Any]:
+def _nl(
+    period: Any, period_unit: str, fixed: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     """Nonlinear values passed to ``model.log_prob`` at one trial period.
 
     ``eccentricity = 0`` is adopted inside the periodogram: the Fourier trial
@@ -225,9 +229,9 @@ def _nl(period: Any, period_unit: str) -> dict[str, Any]:
     ``e = 0`` through the standard prior machinery. It is ignored by the
     Fourier design matrix. Both are passed to the base (null) model on every
     path too, though it declares neither; only a callable prior on a base
-    column reads them.
+    column reads them. ``fixed`` holds the extensions' nonlinear parameters.
     """
-    return {"period": Q(period, period_unit), "eccentricity": 0.0}
+    return {"period": Q(period, period_unit), "eccentricity": 0.0, **(fixed or {})}
 
 
 def _bind_prior_params(
@@ -305,8 +309,9 @@ def _reject_unscannable(
     prior: HarvPrior | Literal[False],
     extensions: tuple[AbstractExtension, ...],
     fourier_cls: type,
+    fixed_params: Mapping[str, Any],
 ) -> None:
-    """Reject inputs the periodogram can neither scan nor marginalize."""
+    """Reject inputs the periodogram can neither scan, fix nor marginalize."""
     nonlin_extra = set() if prior is False else set(prior.nonlinear_priors) - {"period"}
     if nonlin_extra:
         raise TypeError(
@@ -315,14 +320,57 @@ def _reject_unscannable(
             f"prior from {fourier_cls.__name__}(...).default_prior(...)."
         )
     for ext in extensions:
-        nonlin_ext = [p.name for p in ext.extra_params() if not p.linear]
+        nonlin_ext = [
+            p.name
+            for p in ext.extra_params()
+            if not p.linear and p.name not in fixed_params
+        ]
         if nonlin_ext:
             raise TypeError(
                 f"Extension {type(ext).__name__} declares nonlinear parameter(s) "
                 f"{nonlin_ext}, which the periodogram cannot scan or marginalize. "
-                "Only linear-column extensions (e.g. MultiSurveyOffset, "
-                "MonomialTrend) are supported."
+                "Give each a value in fixed_params to hold it fixed."
             )
+
+
+def _check_fixed_names(
+    datasets: Mapping[str, Any], extensions: Any, fixed_params: Mapping[str, Any]
+) -> None:
+    """Raise on a ``fixed_params`` name that no extension declares as nonlinear."""
+    declared = {
+        p.name
+        for name in datasets
+        for ext in _resolve_per_dataset(extensions, "extensions", name)
+        for p in ext.extra_params()
+        if not p.linear
+    }
+    unknown = set(fixed_params) - declared
+    if unknown:
+        raise TypeError(
+            f"fixed_params entries {sorted(unknown)} are not nonlinear parameters of "
+            f"any extension (which declare {sorted(declared)})."
+        )
+
+
+def _fixed_values(
+    extensions: tuple[AbstractExtension, ...], fixed_params: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The extensions' ``fixed_params``, as ``log_prob`` takes them.
+
+    A ``KeplerianCompanion``'s orbit keeps its units; anything else is a plain number
+    in the extension's unit.
+    """
+    values = {}
+    for ext in extensions:
+        orbit = getattr(ext, "nonlinear_names", frozenset)()
+        for p in ext.extra_params():
+            if p.linear or p.name not in fixed_params:
+                continue
+            value = fixed_params[p.name]
+            values[p.name] = (
+                value if p.name in orbit else ustrip(AllowValue, p.unit, value)
+            )
+    return values
 
 
 def _resolve_linear_priors(
@@ -331,6 +379,7 @@ def _resolve_linear_priors(
     fourier_cls: type,
     n_terms: int,
     prior_params: Mapping[str, Any] | None,
+    fixed: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Validate the supplied prior against the trial model and bind *prior_params*.
 
@@ -338,9 +387,19 @@ def _resolve_linear_priors(
     requested and effective term counts always agree here.
     """
     eff_lp = effective_linear_prior_from_prior(prior, model) or {}
-    validate_extension_priors(prior, model, eff_lp)
+    # A fixed parameter needs no prior; the placeholder is never evaluated.
+    placeholders = dict.fromkeys(fixed, dist.Delta(0.0))
+    validate_extension_priors(
+        eqx.tree_at(
+            lambda p: p.extension_priors,
+            prior,
+            placeholders | dict(prior.extension_priors),
+        ),
+        model,
+        eff_lp,
+    )
     requested_names = {p.name for p in fourier_cls(n_terms=n_terms).linear_params()}
-    allowed = requested_names | (set(eff_lp) - set(prior.linear_priors))
+    allowed = set(model._all_linear_names())
     unknown = set(prior.linear_priors) - allowed
     if unknown:
         raise TypeError(
@@ -364,6 +423,7 @@ def _dataset_delta_lnl(
     f_grid: NFrequency,
     n_terms: int,
     prior_params: Mapping[str, Any] | None = None,
+    fixed_params: Mapping[str, Any] | None = None,
 ) -> tuple[NFloatArray, Float[jax.Array, ""] | NFloatArray, int]:
     """Δ log-likelihood over the grid: marginal, or profile when ``prior is False``."""
     if type(dataset) not in _FOURIER_DISPATCH:
@@ -374,7 +434,9 @@ def _dataset_delta_lnl(
         )
     fourier_cls, model_cls = _FOURIER_DISPATCH[type(dataset)]
 
-    _reject_unscannable(prior, extensions, fourier_cls)
+    fixed_params = fixed_params or {}
+    _reject_unscannable(prior, extensions, fourier_cls, fixed_params)
+    fixed = _fixed_values(extensions, fixed_params)
 
     n_obs = int(dataset.time.shape[0])
     n_ext_linear = sum(1 for ext in extensions for p in ext.extra_params() if p.linear)
@@ -402,27 +464,29 @@ def _dataset_delta_lnl(
         # which carries no Fourier columns and no callable prior to resolve --
         # is period-independent by construction: one evaluation.
         def lnl_at(p: jax.Array) -> jax.Array:
-            return model._log_prob_profile(_nl(p, period_unit), dataset)
+            return model._log_prob_profile(_nl(p, period_unit, fixed), dataset)
 
-        lnl0 = base_model._log_prob_profile(_nl(p_vals[0], period_unit), dataset)
+        lnl0 = base_model._log_prob_profile(_nl(p_vals[0], period_unit, fixed), dataset)
     else:
         eff_lp = _resolve_linear_priors(
-            prior, model, fourier_cls, n_terms, prior_params
+            prior, model, fourier_cls, n_terms, prior_params, fixed
         )
         full_lp = {n: eff_lp[n] for n in model._all_linear_names()}
         base_lp = {n: eff_lp[n] for n in base_model._all_linear_names()}
 
         # base_lp is a name-subset of full_lp sliced from the same dict, so
         # probing full_lp covers both models.
-        _check_callable_priors(full_lp, _nl(p_vals[0], period_unit))
+        _check_callable_priors(full_lp, _nl(p_vals[0], period_unit, fixed))
 
         def base_at(p: jax.Array) -> jax.Array:
             return base_model.log_prob(
-                _nl(p, period_unit), dataset, linear_priors=base_lp
+                _nl(p, period_unit, fixed), dataset, linear_priors=base_lp
             )
 
         def lnl_at(p: jax.Array) -> jax.Array:
-            return model.log_prob(_nl(p, period_unit), dataset, linear_priors=full_lp)
+            return model.log_prob(
+                _nl(p, period_unit, fixed), dataset, linear_priors=full_lp
+            )
 
         # The base model carries no Fourier columns, so it is period-independent
         # and one evaluation suffices -- unless one of its own linear priors
@@ -451,6 +515,7 @@ def periodogram(
     extensions: tuple[AbstractExtension, ...]
     | Mapping[str, tuple[AbstractExtension, ...]] = (),
     prior_params: Mapping[str, Any] | None = None,
+    fixed_params: Mapping[str, Any] | None = None,
 ) -> PeriodogramResult:
     """Compute a periodogram of the data.
 
@@ -535,8 +600,15 @@ def periodogram(
         :class:`~harv.models.MonomialTrend`), applied to both the trial and
         base models; their priors come from ``prior.extension_priors`` as
         usual. For containers, a mapping from dataset name to per-dataset
-        extension tuples. Extensions with nonlinear parameters (jitter, GP)
-        raise ``TypeError``.
+        extension tuples. An extension's nonlinear parameters (jitter, GP, a
+        :class:`~harv.models.extensions.KeplerianCompanion`'s orbit) must be given in
+        ``fixed_params``.
+    fixed_params
+        Values of the extensions' nonlinear parameters, held fixed in the trial and
+        base models. To search for one more companion, put the known one in
+        ``extensions`` as a ``KeplerianCompanion`` and its orbit here (``period_b``,
+        ``eccentricity_b``, ``phase_peri_b``, ...); its linear amplitudes are fitted
+        again at every trial period.
 
     Examples
     --------
@@ -690,6 +762,8 @@ def periodogram(
     is_container = isinstance(data, AbstractDatasetContainer)
     datasets = dict(data.items()) if is_container else {"data": data}
 
+    _check_fixed_names(datasets, extensions, fixed_params or {})
+
     per_dataset: dict[str, NFloatArray] = {}
     base_lnls: list[Float[jax.Array, ""] | NFloatArray] = []
     eff_terms = 0
@@ -697,7 +771,7 @@ def periodogram(
         ds_prior = _resolve_per_dataset(prior, "prior", name)
         ds_ext = _resolve_per_dataset(extensions, "extensions", name)
         delta, lnl0, eff = _dataset_delta_lnl(
-            d, ds_prior, tuple(ds_ext), grid, n_terms, prior_params
+            d, ds_prior, tuple(ds_ext), grid, n_terms, prior_params, fixed_params
         )
         per_dataset[name] = delta
         base_lnls.append(lnl0)

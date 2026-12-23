@@ -177,7 +177,11 @@ def _warn_mixed_sign_inits(samples: Samples, indices: list[int]) -> None:
     started on both sides can sit in modes NUTS rarely crosses. The inits are
     left as given; ``init_samples=samples.wrap_angles()`` is the caller's call.
     """
-    for name in ("rv_semiamp", "semi_major_axis"):
+    for name in (
+        amplitude + suffix
+        for suffix in ("", *(f"_{n}" for n in samples.companion_names))
+        for amplitude in ("rv_semiamp", "semi_major_axis")
+    ):
         keys = _find_namespaced_keys(samples.linear, name)
         if not keys:
             continue

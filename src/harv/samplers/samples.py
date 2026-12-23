@@ -24,7 +24,6 @@ from harv.data.containers import AbstractDatasetContainer
 from harv.data.datasets import AbstractData
 from harv.kepler import masses
 from harv.kepler.orbits import campbell_from_thiele_innes
-from harv.models.extensions.companion import _BACKGROUND
 from harv.models.parameterizations.base import AbstractParameterization
 from harv.models.parameterizations.gaia import (
     _Z_NAMES,
@@ -34,6 +33,7 @@ from harv.models.parameterizations.gaia import (
     _ti_from_z,
 )
 from harv.models.parameterizations.rv import SqrtEccRV, StandardRV, ThieleInnesRV
+from harv.models.ties import _BACKGROUND
 from harv.samplers.conversion import convert_parameterization
 
 __all__ = ("SampleColumns", "Samples", "pad_and_stack_samples")
@@ -989,7 +989,7 @@ class Samples(eqx.Module):
             f"parameters={len(self.keys())})"
         )
 
-    def wrap_angles(self) -> "Samples":  # noqa: C901 -- two-step angle wrapping
+    def wrap_angles(self) -> "Samples":
         """Wrap negative ``rv_semiamp`` / ``semi_major_axis`` to positive.
 
         Negative ``rv_semiamp`` (``K``) or ``semi_major_axis`` (``a``) describes
@@ -1028,6 +1028,9 @@ class Samples(eqx.Module):
         (-sqrte_cosw, -sqrte_sinw, mean_longitude + pi, -K)``, with
         ``mean_longitude`` wrapped to ``[0, 2*pi)``.
 
+        Each extra companion's orbit (``rv_semiamp_b``, ``arg_peri_b``, ...) is
+        wrapped the same way, on its own.
+
         No-op when neither ``arg_peri`` nor the ``SqrtEccRV`` angles are in
         ``nonlinear``, when neither ``rv_semiamp`` nor ``semi_major_axis`` is in
         ``linear``, or when no entries are negative.
@@ -1058,13 +1061,20 @@ class Samples(eqx.Module):
         >>> bool((wrapped["rv_semiamp"].value >= 0).all())
         True
         """
+        wrapped = self
+        for suffix in ("", *(f"_{n}" for n in self.companion_names)):
+            wrapped = wrapped._wrap_orbit(suffix)
+        return wrapped
+
+    def _wrap_orbit(self, suffix: str) -> "Samples":  # noqa: C901 -- two steps
+        """``wrap_angles`` for the one orbit whose parameters end in ``suffix``."""
         # `arg_peri` must exist; otherwise there's no shift to apply.  We
         # support the typical case of a single shared `arg_peri` (either bare
         # or under a single component's namespace).  Per-component arg_peri is
         # not the default for any joint factory, so out-of-scope here.
-        omega_keys = _find_namespaced_keys(self.nonlinear, "arg_peri")
+        omega_keys = _find_namespaced_keys(self.nonlinear, "arg_peri" + suffix)
         if not omega_keys:
-            return self._wrap_sqrt_ecc_angles()
+            return self if suffix else self._wrap_sqrt_ecc_angles()
         if len(omega_keys) > 1:
             msg = (
                 "wrap_angles does not yet support multiple per-component "
@@ -1077,8 +1087,8 @@ class Samples(eqx.Module):
         # Discover every rv_semiamp- and semi_major_axis-suffixed key.  This
         # matches both bare names (single-component) and dot-namespaced names
         # like "primary.rv_semiamp" (joint / SB2).
-        K_keys = _find_namespaced_keys(self.linear, "rv_semiamp")
-        a_keys = _find_namespaced_keys(self.linear, "semi_major_axis")
+        K_keys = _find_namespaced_keys(self.linear, "rv_semiamp" + suffix)
+        a_keys = _find_namespaced_keys(self.linear, "semi_major_axis" + suffix)
 
         # Trigger for the `arg_peri` shift: prefer `rv_semiamp` (RV pins the
         # sign convention).  For astrometry-only fits there is no `rv_semiamp`,
@@ -1105,7 +1115,7 @@ class Samples(eqx.Module):
         node_flip = None
         node_key = None
         if a_keys:
-            node_keys = _find_namespaced_keys(self.nonlinear, "lon_asc_node")
+            node_keys = _find_namespaced_keys(self.nonlinear, "lon_asc_node" + suffix)
             if len(node_keys) > 1:
                 msg = (
                     "wrap_angles does not yet support multiple per-component "
@@ -1198,13 +1208,15 @@ class Samples(eqx.Module):
         -------
             ``2 * n_samples`` samples, each original followed by its mirror. A
             padding mask for batched samples doubles to match with
-            ``np.repeat(mask, 2, axis=-1)``.
+            ``np.repeat(mask, 2, axis=-1)``. Every extra companion that has both
+            angles has a mirror of its own, so with ``k`` such orbits in all there
+            are ``2**k * n_samples`` samples, one for each combination.
 
         Raises
         ------
         ValueError
-            Unless there is exactly one ``arg_peri`` and one ``lon_asc_node`` (e.g.
-            RV-only samples have no astrometric mirror).
+            If no orbit has both an ``arg_peri`` and a ``lon_asc_node`` (e.g. RV-only
+            samples have no astrometric mirror), or one has several of either.
 
         Examples
         --------
@@ -1223,14 +1235,28 @@ class Samples(eqx.Module):
         >>> [round(float(v), 3) for v in both["lon_asc_node"].value]
         [4.0, 0.858]
         """
-        flip = []
-        for name in ("arg_peri", "lon_asc_node"):
-            keys = _find_namespaced_keys(self.nonlinear, name)
-            if len(keys) != 1:
-                msg = f"with_astrometric_mirror needs exactly one {name!r}; got {keys}."
-                raise ValueError(msg)
-            flip.append(keys[0])
-        negate = _find_namespaced_keys(self.linear, "rv_semiamp")
+        found = {
+            suffix: [
+                _find_namespaced_keys(self.nonlinear, name + suffix)
+                for name in ("arg_peri", "lon_asc_node")
+            ]
+            for suffix in ("", *(f"_{n}" for n in self.companion_names))
+        }
+        orbits = {s: keys for s, keys in found.items() if all(keys)}
+        if not orbits or any(len(k) > 1 for keys in orbits.values() for k in keys):
+            msg = (
+                "with_astrometric_mirror needs exactly one 'arg_peri' and one "
+                f"'lon_asc_node' for an orbit; got {found}."
+            )
+            raise ValueError(msg)
+        mirrored = self
+        for suffix, ((omega,), (node,)) in orbits.items():
+            mirrored = mirrored._mirror_orbit(suffix, (omega, node))
+        return mirrored
+
+    def _mirror_orbit(self, suffix: str, flip: tuple[str, str]) -> "Samples":
+        """Each sample followed by its copy with one orbit mirrored."""
+        negate = _find_namespaced_keys(self.linear, "rv_semiamp" + suffix)
 
         def mirrored(values: dict[str, Q]) -> dict[str, Q]:
             out = {}

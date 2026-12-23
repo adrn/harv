@@ -21,7 +21,7 @@ from harv.kepler.orbits import mean_anomaly
 from harv.models._helpers import _true_anomaly_at_data
 from harv.models.component import AbstractComponentModel
 from harv.models.extensions.base import AbstractExtension, ParamInfo
-from harv.models.extensions.companion import _check_companions
+from harv.models.extensions.companion import _RV_COMPANIONS, _check_companions
 from harv.models.extensions.multi_survey import MultiSurveyOffset
 from harv.models.parameterizations.fourier import FourierRV
 from harv.models.parameterizations.rv import SqrtEccRV, StandardRV, ThieleInnesRV
@@ -57,7 +57,7 @@ class RVModel(AbstractComponentModel):
     extensions: tuple[AbstractExtension, ...] = ()
 
     def __check_init__(self) -> None:
-        _check_companions(self.extensions, (ThieleInnesRV,), "RVs")
+        _check_companions(self.extensions, _RV_COMPANIONS, "RVs")
 
     def _param_infos(self) -> tuple[ParamInfo, ...]:
         base = self.parameterization.params()
