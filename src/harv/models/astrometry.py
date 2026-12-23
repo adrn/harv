@@ -15,9 +15,11 @@ import quaxed.numpy as jnp
 from unxt.quantity import AllowValue, ustrip
 
 from harv.data import AlongScanAstrometryData
-from harv.kepler.orbits import mean_anomaly, true_anomaly_from_mean
+from harv.kepler.orbits import mean_anomaly
+from harv.models._helpers import _true_anomaly_at_data
 from harv.models.component import AbstractComponentModel
 from harv.models.extensions.base import AbstractExtension, ParamInfo
+from harv.models.extensions.companion import _check_companions
 from harv.models.extensions.perspective import PerspectiveAcceleration
 from harv.models.parameterizations.fourier import FourierGaiaAstrometry
 from harv.models.parameterizations.gaia import (
@@ -69,8 +71,16 @@ class AlongScanAstrometryModel(AbstractComponentModel):
         # PerspectiveAcceleration rescales whole rows, so it must see every column.
         kinds = [isinstance(e, PerspectiveAcceleration) for e in self.extensions]
         if any(kinds[:-1]):
-            msg = "PerspectiveAcceleration must be the last extension."
+            msg = (
+                "PerspectiveAcceleration must be the last extension (after any "
+                "KeplerianCompanion), so that it scales every column."
+            )
             raise ValueError(msg)
+        _check_companions(
+            self.extensions,
+            (ThieleInnesGaiaAstrometry, AugmentedThieleInnesGaiaAstrometry),
+            "along-scan astrometry",
+        )
 
     def _param_infos(self) -> tuple[ParamInfo, ...]:
         base = self.parameterization.params()
@@ -113,15 +123,12 @@ class AlongScanAstrometryModel(AbstractComponentModel):
         self, nonlinear_values: dict[str, Any], data: AlongScanAstrometryData
     ) -> tuple[jax.Array, jax.Array]:
         """Solve Kepler's equation from nonlinear parameter values."""
-        period = nonlinear_values["period"]
-        phase_peri = nonlinear_values["phase_peri"]
-        eccentricity = nonlinear_values["eccentricity"]
-
-        time_peri = phase_peri * period
-        dt = (data.time - data.time_ref) - time_peri
-        M = mean_anomaly(dt, period)
-        sin_f, cos_f = true_anomaly_from_mean(M, eccentricity)
-        return ustrip(AllowValue, "", sin_f), ustrip(AllowValue, "", cos_f)
+        return _true_anomaly_at_data(
+            nonlinear_values["period"],
+            nonlinear_values["phase_peri"],
+            nonlinear_values["eccentricity"],
+            data,
+        )
 
     def _mean_longitude(
         self, nonlinear_values: dict[str, Any], data: AlongScanAstrometryData

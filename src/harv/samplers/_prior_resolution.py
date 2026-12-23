@@ -375,6 +375,11 @@ def nonlinear_extension_priors_from_model(
                 if model_key not in linear_extension_names:
                     linear_extension_names.append(model_key)
                 continue
+            nonlinear_extension_priors[model_key] = extension_prior
+            # A KeplerianCompanion's orbit parameters are unit-wrapped from their
+            # prior, like the model's own; their units are dimension names.
+            if p.name in getattr(ext, "nonlinear_names", frozenset)():
+                continue
             # The raw draw is read in the extension's declared unit: a shared key
             # must have one unit, and a QD prior must be in it.
             if u.unit(units.setdefault(model_key, p.unit)) != u.unit(p.unit):
@@ -390,6 +395,5 @@ def nonlinear_extension_priors_from_model(
                     f"{prior_unit!r}, but the extension reads it in {p.unit!r}."
                 )
                 raise ValueError(msg)
-            nonlinear_extension_priors[model_key] = extension_prior
 
     return nonlinear_extension_priors, tuple(linear_extension_names)

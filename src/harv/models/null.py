@@ -10,6 +10,7 @@ import dataclasses
 from harv.models._helpers import _is_callable_prior
 from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.component import AbstractComponentModel
+from harv.models.extensions.companion import KeplerianCompanion
 from harv.models.joint import JointModel
 from harv.models.parameterizations.fourier import FourierGaiaAstrometry, FourierRV
 from harv.models.priors import HarvPrior
@@ -44,7 +45,7 @@ def null_model(
     Raises
     ------
     NotImplementedError
-        If ``model`` is a ``JointModel``.
+        If ``model`` is a ``JointModel`` or has a ``KeplerianCompanion``.
     TypeError
         If ``model`` is any other kind of model.
     ValueError
@@ -91,6 +92,14 @@ def null_model(
     """
     if isinstance(model, JointModel):
         msg = "null_model does not support JointModel yet; see docs/spec.md."
+        raise NotImplementedError(msg)
+    if any(isinstance(e, KeplerianCompanion) for e in model.extensions):
+        msg = (
+            "null_model does not support KeplerianCompanion yet: its null model "
+            "would keep the extra companion, so the Bayes factor would compare two "
+            "companions with one, not one with none (docs/spec.md "
+            "§`KeplerianCompanion`)."
+        )
         raise NotImplementedError(msg)
     if isinstance(model, RVModel):
         null = dataclasses.replace(model, parameterization=FourierRV(n_terms=0))

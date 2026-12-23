@@ -17,9 +17,11 @@ from unxt.quantity import AllowValue, ustrip
 
 from harv.custom_types import BatchQTime, ScalarQTime
 from harv.data import RVData
-from harv.kepler.orbits import mean_anomaly, true_anomaly_from_mean
+from harv.kepler.orbits import mean_anomaly
+from harv.models._helpers import _true_anomaly_at_data
 from harv.models.component import AbstractComponentModel
 from harv.models.extensions.base import AbstractExtension, ParamInfo
+from harv.models.extensions.companion import _check_companions
 from harv.models.extensions.multi_survey import MultiSurveyOffset
 from harv.models.parameterizations.fourier import FourierRV
 from harv.models.parameterizations.rv import SqrtEccRV, StandardRV, ThieleInnesRV
@@ -54,6 +56,9 @@ class RVModel(AbstractComponentModel):
     parameterization: StandardRV | SqrtEccRV | ThieleInnesRV | FourierRV = StandardRV()
     extensions: tuple[AbstractExtension, ...] = ()
 
+    def __check_init__(self) -> None:
+        _check_companions(self.extensions, (ThieleInnesRV,), "RVs")
+
     def _param_infos(self) -> tuple[ParamInfo, ...]:
         base = self.parameterization.params()
         ext_params: tuple[ParamInfo, ...] = ()
@@ -77,21 +82,14 @@ class RVModel(AbstractComponentModel):
 
         Returns (sin_f, cos_f) as unit-stripped arrays.
         """
-        period = nonlinear_values["period"]
         # Fourier parameterizations never reach here (dispatched in
         # _base_design_matrix), so they need no eccentricity() / phase_peri():
-        phase_peri = self.parameterization.phase_peri(  # ty: ignore[unresolved-attribute]
-            nonlinear_values
+        return _true_anomaly_at_data(
+            nonlinear_values["period"],
+            self.parameterization.phase_peri(nonlinear_values),  # ty: ignore[unresolved-attribute]
+            self.parameterization.eccentricity(nonlinear_values),  # ty: ignore[unresolved-attribute]
+            data,
         )
-        eccentricity = self.parameterization.eccentricity(  # ty: ignore[unresolved-attribute]
-            nonlinear_values
-        )
-
-        time_peri = phase_peri * period
-        dt = (data.time - data.time_ref) - time_peri
-        M = mean_anomaly(dt, period)
-        sin_f, cos_f = true_anomaly_from_mean(M, eccentricity)
-        return ustrip(AllowValue, "", sin_f), ustrip(AllowValue, "", cos_f)
 
     def _mean_longitude(
         self, nonlinear_values: dict[str, Any], data: RVData

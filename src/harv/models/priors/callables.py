@@ -1,6 +1,6 @@
 """Custom prior distributions and callables that produce numpyro distributions."""
 
-from typing import Any, ClassVar, Literal, final
+from typing import Any, Literal, final
 
 import equinox as eqx
 import numpyro.distributions as dist
@@ -41,6 +41,10 @@ class PeriodDependentKPrior(eqx.Module):
     support
         Sign constraint on the semi-amplitude: ``"real"`` (the default, an
         ordinary zero-mean Gaussian), ``"positive"``, or ``"negative"``.
+    suffix
+        Appended to the names read, so that ``suffix="_b"`` reads ``period_b`` and
+        ``eccentricity_b`` (a :class:`~harv.models.extensions.KeplerianCompanion`).
+        Default ``""``.
 
         The constrained forms exist for SB2 systems.  Because
         ``rv_shape`` is exactly antisymmetric in the argument of pericenter
@@ -89,9 +93,12 @@ class PeriodDependentKPrior(eqx.Module):
     support: Literal["real", "positive", "negative"] = eqx.field(
         static=True, default="real"
     )
+    suffix: str = eqx.field(static=True, default="")
 
-    requires: ClassVar[tuple[str, ...]] = ("period", "eccentricity")
-    """Parameter values this prior reads; see ``pinned_linear_names``."""
+    @property
+    def requires(self) -> tuple[str, ...]:
+        """Parameter values this prior reads; see ``pinned_linear_names``."""
+        return ("period" + self.suffix, "eccentricity" + self.suffix)
 
     def __call__(self, params: dict[str, Any]) -> QuantityDistribution:
         r"""Return the linear prior conditioned on nonlinear parameters.
@@ -108,11 +115,11 @@ class PeriodDependentKPrior(eqx.Module):
         QuantityDistribution
             Prior over the RV semi-amplitude ``rv_semiamp``.
         """
-        P_ratio = ustrip("", params["period"] / self.period_ref)
+        P_ratio = ustrip("", params["period" + self.suffix] / self.period_ref)
         sigma_K = (
             self.sigma_K0
             * P_ratio ** (-1.0 / 3.0)
-            * (1.0 - params["eccentricity"] ** 2) ** (-0.5)
+            * (1.0 - params["eccentricity" + self.suffix] ** 2) ** (-0.5)
         )
         scale = ustrip(self.sigma_K0.unit, sigma_K)
         unit = str(self.sigma_K0.unit)
@@ -193,6 +200,11 @@ class PeriodDependentSemiMajorAxisPrior(eqx.Module):
         used instead of the sampled ``parallax``.  ``None`` (the default) reads the
         sampled value.  When set, nothing reads ``parallax``, so it is analytically
         marginalized; see the Notes.
+    suffix
+        Appended to the orbit names read, so that ``suffix="_b"`` reads
+        ``period_b`` and ``eccentricity_b`` (a
+        :class:`~harv.models.extensions.KeplerianCompanion`); ``parallax`` stays
+        bare. Default ``""``.
 
     Notes
     -----
@@ -244,6 +256,7 @@ class PeriodDependentSemiMajorAxisPrior(eqx.Module):
     sigma_a0: ScalarQLength
     period_ref: ScalarQTime
     scale_parallax: ScalarQAngle | None = None
+    suffix: str = eqx.field(static=True, default="")
 
     def __check_init__(self) -> None:
         _check_scale_parallax_unit(self.scale_parallax)
@@ -256,9 +269,10 @@ class PeriodDependentSemiMajorAxisPrior(eqx.Module):
         auto-classification pins any linear parameter another prior reads. With
         ``scale_parallax`` set the width does not read it, so it is marginalized.
         """
+        orbit = ("period" + self.suffix, "eccentricity" + self.suffix)
         if self.scale_parallax is None:
-            return ("period", "eccentricity", "parallax")
-        return ("period", "eccentricity")
+            return (*orbit, "parallax")
+        return orbit
 
     def __call__(self, params: dict[str, Any]) -> QuantityDistribution:
         r"""Return the linear prior conditioned on nonlinear parameters.
@@ -277,7 +291,7 @@ class PeriodDependentSemiMajorAxisPrior(eqx.Module):
             as the parallax that sets the width.
         """
         parallax = _width_parallax(self, params)
-        P_ratio = ustrip("", params["period"] / self.period_ref)
+        P_ratio = ustrip("", params["period" + self.suffix] / self.period_ref)
         # By the definition of parallax (varpi == 1 AU / d), the angular
         # semi-major axis is a_angular = a_physical [AU] * varpi [angle].
         sigma_a0_au = ustrip("AU", self.sigma_a0)
@@ -319,7 +333,8 @@ class MixtureScaledSemiMajorAxisPrior(eqx.Module):
     Notes
     -----
     This class implements the ``LinearPriorCallable`` protocol. ``requires`` is
-    ``base``'s plus ``ti_u_mixture`` and ``ti_v_mixture``.
+    ``base``'s plus ``ti_u_mixture`` and ``ti_v_mixture``, with ``base``'s suffix (one
+    more companion's, see :class:`~harv.models.extensions.KeplerianCompanion`).
 
     Examples
     --------
@@ -353,13 +368,14 @@ class MixtureScaledSemiMajorAxisPrior(eqx.Module):
     @property
     def requires(self) -> tuple[str, ...]:
         """Parameter values this prior reads; see ``pinned_linear_names``."""
-        return (*self.base.requires, "ti_u_mixture", "ti_v_mixture")
+        suffix = self.base.suffix
+        return (*self.base.requires, "ti_u_mixture" + suffix, "ti_v_mixture" + suffix)
 
     def __call__(self, params: dict[str, Any]) -> QuantityDistribution:
         """Return ``base``'s prior with its scale multiplied by the mixture factor."""
         qd = self.base(params)
-        u = ustrip(AllowValue, "", params["ti_u_mixture"])
-        v = ustrip(AllowValue, "", params["ti_v_mixture"])
+        u = ustrip(AllowValue, "", params["ti_u_mixture" + self.base.suffix])
+        v = ustrip(AllowValue, "", params["ti_v_mixture" + self.base.suffix])
         frac = v if self.pair == "plus" else 1.0 - v
         scale = qd.distribution.variance**0.5 * u * frac**0.5
         return QuantityDistribution(dist.Normal(loc=0.0, scale=scale), qd.unit)
@@ -425,6 +441,7 @@ class ParallaxDependentProperMotionPrior(eqx.Module):
 
     sigma_v0: ScalarQSpeed
     scale_parallax: ScalarQAngle | None = None
+    suffix: str = eqx.field(static=True, default="")
 
     def __check_init__(self) -> None:
         _check_scale_parallax_unit(self.scale_parallax)

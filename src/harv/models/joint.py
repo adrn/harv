@@ -38,8 +38,11 @@ from harv.models._helpers import (
 from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.component import (
     AbstractComponentModel,
+    _Corrector,
     _MargBuildingBlocks,
+    _corrected_draw,
     _linear_posterior,
+    _log_prior_correction,
     _sample_nonlinear_params,
 )
 from harv.models.extensions.base import ParamInfo
@@ -50,11 +53,7 @@ from harv.models.parameterizations import (
     ThieleInnesGaiaAstrometry,
     ThieleInnesRV,
 )
-from harv.models.parameterizations.base import (
-    LinearPosterior,
-    _require_amplitudes_marginalized,
-    _require_linear_priors,
-)
+from harv.models.parameterizations.base import LinearPosterior
 from harv.models.rv import RVModel
 from harv.models.ties import TiedPrior, rv_semiamp_per_semi_major_axis, tied
 from harv.stats import MarginalizedLinear
@@ -430,27 +429,55 @@ class JointModel(eqx.Module):
             for comp_name, comp in self.components.items()
         }
 
-    def _correcting_component(self) -> str | None:
-        """The one component whose parameterization applies a prior correction.
+    def _correcting_hooks(self) -> list[tuple[str, Any]]:
+        """``(component, hook)`` for every distinct corrected block on the joint path.
 
-        ``None`` when none does. Two raise: on the joint path their blocks are
-        correlated through the joint posterior, so their corrections do not add.
+        A hook is a parameterization or extension that applies a linear prior
+        correction (e.g. ``ThieleInnesGaiaAstrometry``'s exact prior, or a
+        ``KeplerianCompanion``'s). A block whose names are all shared linear
+        parameters is one block, however many components declare it. The blocks
+        must all be declared by one component (``NotImplementedError`` otherwise),
+        in any order; within it their corrections are factorized (spec
+        §`KeplerianCompanion`).
         """
-        correcting = [
-            name
-            for name, comp in self.components.items()
-            if comp.parameterization.applies_linear_prior_correction
-        ]
-        if len(correcting) > 1:
-            msg = (
-                f"Components {correcting} each apply a linear prior correction (e.g. "
-                "ThieleInnesGaiaAstrometry's exact prior). On the joint "
-                "marginalization path (shared or tied linear parameters) their "
-                "posteriors are correlated, so the corrections do not add; at most "
-                "one component may apply one there."
+        shared = set(self.shared_linear_params)
+        blocks: dict[tuple[str, ...], dict[str, Any]] = {}
+        for name, comp in self.components.items():
+            for hook in comp._correction_hooks():
+                block = tuple(
+                    n if n in shared else f"{name}.{n}"
+                    for n in hook._required_marginalized()[0]
+                )
+                blocks.setdefault(block, {})[name] = hook
+        if not blocks:
+            return []
+        for name in self.components:
+            if all(name in hooks for hooks in blocks.values()):
+                return [(name, hooks[name]) for hooks in blocks.values()]
+        owners = sorted(set().union(*blocks.values()))
+        msg = (
+            f"Components {owners} each apply a linear prior correction (e.g. "
+            "ThieleInnesGaiaAstrometry's exact prior or a KeplerianCompanion's). "
+            "On the joint marginalization path (shared or tied linear parameters) "
+            "at most one component may apply one there. Share the corrected "
+            "constants between the components (shared_linear_params), or pass "
+            'orientation_prior="gaussian" to all but one of them.'
+        )
+        raise NotImplementedError(msg)
+
+    def _correctors(
+        self,
+        marg_dist: MarginalizedLinear | GeneralizedMarginalizedLinear,
+        cond: Any,
+        global_cols: list[tuple[str, str | None]],
+    ) -> list[_Corrector]:
+        """Each corrected block's hook with its component's view of the posterior."""
+        return [
+            _Corrector(
+                hook, self._correcting_posterior(name, marg_dist, cond, global_cols)
             )
-            raise NotImplementedError(msg)
-        return correcting[0] if correcting else None
+            for name, hook in self._correcting_hooks()
+        ]
 
     def _correcting_posterior(
         self,
@@ -486,15 +513,11 @@ class JointModel(eqx.Module):
         solved for when a component applies a correction.
         """
         ln_lik = marg_dist.log_prob(y_joint)
-        comp_name = self._correcting_component()
-        if comp_name is None:
+        if not self._correcting_hooks():
             return ln_lik
-        posterior = self._correcting_posterior(
-            comp_name, marg_dist, marg_dist.conditional(y_joint), global_cols
+        correction = _log_prior_correction(
+            self._correctors(marg_dist, marg_dist.conditional(y_joint), global_cols)
         )
-        correction = self.components[
-            comp_name
-        ].parameterization.linear_log_prior_correction(posterior)
         return ln_lik if correction is None else ln_lik + correction
 
     def _qualified_linear(self, key: str, role: str) -> tuple[str, str]:
@@ -531,10 +554,9 @@ class JointModel(eqx.Module):
                     "parameter, and a tie would unshare it for one component."
                 )
                 raise ValueError(msg)
-            target_param = self.components[target[0]].parameterization
-            if target_param.applies_linear_prior_correction:
+            if self.components[target[0]]._correction_hooks():
                 msg = (
-                    f"Cannot tie {key!r}: {target[0]}'s parameterization applies a "
+                    f"Cannot tie {key!r}: {target[0]} applies a "
                     "linear prior correction (e.g. ThieleInnesGaiaAstrometry's exact "
                     "prior), which needs independent reference priors on its linear "
                     "parameters."
@@ -601,11 +623,26 @@ class JointModel(eqx.Module):
             )
             comp_nl[t_comp][t_name] = scale * comp_nl[s_comp][s_name]
 
+    def _shared_linear_units(self, data: Any) -> dict[str, str]:
+        """Unit of each linear parameter, from the first component declaring it.
+
+        Not simply the first component's: a ``KeplerianCompanion`` may be shared by
+        some components only.
+        """
+        units: dict[str, str] = {}
+        for name, comp in self.components.items():
+            units = {**comp._linear_param_units(data[name]), **units}
+        return units
+
     def _base_nonlinear_names(self) -> frozenset[str]:
         """Base (non-extension) nonlinear parameter names across all components."""
         names: set[str] = set()
-        for comp in self.components.values():
-            names.update(comp._base_nonlinear_names())
+        for comp_name, comp in self.components.items():
+            own = comp._base_nonlinear_names()
+            names.update(own)
+            # Component-specific keys too, e.g. "astro.period_b" for a companion
+            # only one component sees.
+            names.update(f"{comp_name}.{n}" for n in own)
         return frozenset(names)
 
     def _per_component_nonlinear_names(self) -> dict[str, tuple[str, ...]]:
@@ -664,10 +701,14 @@ class JointModel(eqx.Module):
         shared = self._shared_param_names()
         per_comp = self._per_component_nonlinear_names()
 
-        # Shared nonlinear in a stable order (first component's ordering)
-        first_comp = next(iter(self.components.values()))
+        # Shared nonlinear in a stable order (first component declaring each)
         shared_names = tuple(
-            n for n in first_comp._all_nonlinear_names() if n in shared
+            dict.fromkeys(
+                n
+                for comp in self.components.values()
+                for n in comp._all_nonlinear_names()
+                if n in shared
+            )
         )
 
         # Component-specific nonlinear, namespaced
@@ -918,7 +959,10 @@ class JointModel(eqx.Module):
         # ponytail: the joint conditional draw does not apply ThieleInnesRV's
         # prior (a sampling hook per component would); its per-component path does.
         for comp_name, comp in self.components.items():
-            if isinstance(comp.parameterization, ThieleInnesRV):
+            if any(
+                isinstance(getattr(h, "parameterization", h), ThieleInnesRV)
+                for h in (comp.parameterization, *comp.extensions)
+            ):
                 msg = (
                     f"Component {comp_name!r} uses ThieleInnesRV, which the joint "
                     "marginalization path (shared or tied linear parameters) does not "
@@ -1198,7 +1242,7 @@ class JointModel(eqx.Module):
         ]
         return jnp.sum(jnp.stack(ln_probs))
 
-    def sample_conditional_linear(  # noqa: C901
+    def sample_conditional_linear(
         self,
         nonlinear_values: dict[str, Any],
         data: AbstractDatasetContainer,
@@ -1271,18 +1315,13 @@ class JointModel(eqx.Module):
             )
             cond = marg_dist.conditional(y_joint)
             samples_flat = cond.mean if use_mean else cond.sample(key)
-            comp_name = self._correcting_component()
-            if comp_name is not None:
-                corrected = self.components[
-                    comp_name
-                ].parameterization.sample_linear_posterior(
-                    self._correcting_posterior(comp_name, marg_dist, cond, global_cols),
-                    jax.random.fold_in(key, 1),
+            if self._correcting_hooks():
+                samples_flat = _corrected_draw(
+                    self._correctors(marg_dist, cond, global_cols),
+                    key,
                     samples_flat,
                     use_mean=use_mean,
                 )
-                if corrected is not None:
-                    samples_flat = corrected
 
             out: dict[str, Any] = {}
             for (nm, owner), val in zip(global_cols, samples_flat, strict=True):
@@ -1382,7 +1421,7 @@ class JointModel(eqx.Module):
                 )
             )
         for comp in self.components.values():
-            _require_amplitudes_marginalized(comp.parameterization, ())
+            comp._require_amplitudes_marginalized(())
         return _without_validation(
             self._build_full_numpyro(nonlinear_priors, data, linear_priors)
         )
@@ -1397,7 +1436,7 @@ class JointModel(eqx.Module):
     ) -> Callable[[], None]:
         """Build a marginalized numpyro model for the joint model."""
         for comp in self.components.values():
-            _require_linear_priors(comp.parameterization, linear_priors)
+            comp._require_linear_priors(linear_priors)
         joint = self
         shared = self._shared_param_names()
         per_comp_nl = self._per_component_nonlinear_names()
@@ -1412,8 +1451,8 @@ class JointModel(eqx.Module):
         # At build time, not only when the model is traced (log_prob checks again
         # on the set actually built).
         for comp_name, comp in self.components.items():
-            _require_amplitudes_marginalized(
-                comp.parameterization, per_comp_marginalized_names[comp_name]
+            comp._require_amplitudes_marginalized(
+                per_comp_marginalized_names[comp_name]
             )
 
         # Identify shared linear params that are explicitly sampled (non-Gaussian
@@ -1457,9 +1496,7 @@ class JointModel(eqx.Module):
         _shared_explicit_callable_lp: dict[str, Any] = {}
         _shared_param_units: dict[str, str] = {}
         if shared_explicit_lin and linear_priors is not None:
-            first_comp_name = next(iter(self.component_names))
-            first_comp = self.components[first_comp_name]
-            pu = first_comp._linear_param_units(data[first_comp_name])
+            pu = self._shared_linear_units(data)
             for nm in shared_explicit_lin:
                 p = linear_priors[nm]
                 _shared_param_units[nm] = pu.get(nm, "")
@@ -1480,7 +1517,11 @@ class JointModel(eqx.Module):
             for name, d in nonlinear_priors.items():
                 unit = _nonlinear_unit(d, name)
                 # Extensions (e.g. a shared mu_r) take raw values.
-                if unit is not None and name in shared and name in base_names:
+                if (
+                    unit is not None
+                    and name in base_names
+                    and (name in shared or "." in name)
+                ):
                     nonlinear_values[name] = Q(values[name], unit)
 
             # 2. Sample shared explicit-linear priors ONCE.  Direct priors first
@@ -1602,7 +1643,8 @@ class JointModel(eqx.Module):
         # ``(site_name, comp_name, base_name)``:
         #
         # * Names in ``shared_linear_params`` appear ONCE with ``site_name ==
-        #   base_name``, owned by the first component that holds them.
+        #   base_name``, owned by the first component that declares them: only
+        #   that one has the unit and the nonlinear values its prior reads.
         #   Validation in ``__check_init__`` guarantees identical priors
         #   across components, so picking the first owner is well-defined.
         # * Names that are NOT shared appear once per owning component with
@@ -1622,7 +1664,8 @@ class JointModel(eqx.Module):
             for comp_name in joint.component_names:
                 for base in per_comp_lp_[comp_name]:
                     if base in shared_lin_set:
-                        if base in seen_shared:
+                        declared = base in _comp_param_units[comp_name]
+                        if base in seen_shared or not declared:
                             continue
                         seen_shared.add(base)
                         slots.append((base, comp_name, base))
@@ -1648,7 +1691,11 @@ class JointModel(eqx.Module):
             for name, d in nonlinear_priors.items():
                 unit = _nonlinear_unit(d, name)
                 # Extensions (e.g. a shared mu_r) take raw values.
-                if unit is not None and name in shared and name in base_names:
+                if (
+                    unit is not None
+                    and name in base_names
+                    and (name in shared or "." in name)
+                ):
                     nonlinear_values[name] = Q(values[name], unit)
 
             # Split per component

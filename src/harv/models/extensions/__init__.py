@@ -14,9 +14,23 @@ __all__ = (
     "FrameOffset",
     "GP",
     "Jitter",
+    "KeplerianCompanion",
     "MonomialTrend",
     "MultiSurveyJitter",
     "MultiSurveyOffset",
     "ParamInfo",
     "PerspectiveAcceleration",
 )
+
+
+def __getattr__(name: str) -> object:
+    # KeplerianCompanion wraps parameterizations, whose base module imports
+    # ParamInfo from this package: importing it eagerly here would be circular.
+    if name == "KeplerianCompanion":
+        from harv.models.extensions.companion import (  # noqa: PLC0415
+            KeplerianCompanion,
+        )
+
+        return KeplerianCompanion
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)

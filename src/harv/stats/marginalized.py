@@ -149,6 +149,30 @@ def _ln_ndtr_interval(lo_z: jax.Array, hi_z: jax.Array) -> jax.Array:
     return jnp.where(ok, ln_hi + jnp.log(-jnp.expm1(diff)), -jnp.inf)
 
 
+def _trunc_normal_var(lo_z: jax.Array, hi_z: jax.Array) -> jax.Array:
+    """Variance of a standard normal truncated to ``[lo_z, hi_z]``, in ``[0, 1]``.
+
+    ``numpyro``'s ``TruncatedNormal.variance`` is wrong in the upper tail and NaN for
+    a one-sided box. An upper-tail box is reflected here, as in
+    :func:`_ln_ndtr_interval`, and an infinite bound contributes nothing. A box with
+    no mass gives ``0``, the point mass it tends to.
+    """
+    upper = lo_z > 0
+    lo, hi = jnp.where(upper, -hi_z, lo_z), jnp.where(upper, -lo_z, hi_z)
+    ln_mass = _ln_ndtr_interval(lo, hi)
+
+    def edge(z: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """The bound and its density over the mass; zeros for an infinite one."""
+        finite = jnp.isfinite(z)
+        z = jnp.where(finite, z, 0.0)
+        ln_pdf = -0.5 * (z**2 + math.log(2 * math.pi))
+        return z, jnp.where(finite, jnp.exp(ln_pdf - ln_mass), 0.0)
+
+    (a, pdf_a), (b, pdf_b) = edge(lo), edge(hi)
+    var = 1 - (b * pdf_b - a * pdf_a) - (pdf_b - pdf_a) ** 2
+    return jnp.where(ln_mass > -jnp.inf, jnp.clip(var, 0.0, 1.0), 0.0)
+
+
 def _log_ndtr_inf(x: jax.Array) -> jax.Array:
     """``log_ndtr``, with an infinite or huge ``x`` kept off its derivative.
 
