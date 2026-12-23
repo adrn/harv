@@ -1,7 +1,8 @@
-"""Tests for ``harv.io.read_hipparcos_iad`` (spec §`read_hipparcos_iad`)."""
+"""Tests for the ``harv.io`` data readers (spec §Serialization utilities)."""
 
 from pathlib import Path
 
+import h5py
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -11,9 +12,11 @@ from astropy.time import Time
 from unxt import Q, ustrip
 
 import harv
-from harv.io import read_hipparcos_iad
+from harv.io import read_bhumi_astrometry, read_bhumi_rv, read_hipparcos_iad
 
 DATA = Path(__file__).parents[1] / "data" / "hipparcos"
+BHUMI = Path(__file__).parents[1] / "data" / "gaia" / "bhumi_1864590305599984768.h5"
+J2010_JD, J2017_5_JD = 2455197.5, 2457936.875
 J1991_25_JD = Time("J1991.25", scale="tt").jd
 DAYS_PER_YR = ustrip("day", Q(1.0, "yr"))  # Julian year
 RA_DEG, DEC_DEG = 86.82118050, -51.06671341
@@ -291,3 +294,194 @@ def test_loaded_data_work_under_jit_and_vmap(tmp_path):
     batch = jax.tree.map(lambda x: jnp.stack([x, x]), values)
     lps = jax.vmap(f)(batch)
     np.testing.assert_allclose(lps, lp, rtol=1e-10)
+
+
+def _bhumi_astrometry_columns(n=3):
+    """Epoch astrometry for ``n`` transits, all CCDs used except SM."""
+    used = np.ones((n, 10), dtype=bool)
+    used[:, 0] = False
+    return {
+        "centroid_pos_al": np.ones((n, 10)),
+        "centroid_pos_error_al": np.full((n, 10), 0.3),
+        "scan_pos_angle": np.full((n, 10), 30.0),
+        "obs_time_tcb": np.tile(np.arange(1, n + 1)[:, None], 10) * 86400 * 10**9,
+        "used_by_agis_al": used,
+        "obs_time_bary_corr": np.zeros(n),
+        "parallax_factor_al": np.linspace(-0.5, 0.5, n),
+        "ra0": np.full(n, 150.0),
+        "dec0": np.full(n, -30.0),
+    }
+
+
+def _bhumi_rv_columns():
+    return {
+        "obs_time_rv": np.array([10.0, 20.0, 30.0]),
+        "obs_time_bary_corr": np.full(3, 300 * 10**9),
+        "radial_velocity": np.array([5.0, np.nan, 700.0]),
+        "radial_velocity_error": np.array([1.0, np.nan, 2.0]),
+        "rv_validity_flag": np.array([True, False, False]),
+    }
+
+
+def _write_bhumi(path, *, astrometry=None, rv=None):
+    with h5py.File(path, "w") as f:
+        f.create_group("gaia_source")
+        for name, table in (("epoch_astrometry", astrometry), ("epoch_rv_single", rv)):
+            for column, values in (table or {}).items():
+                f[f"timeseries/{name}/{column}"] = values
+    return path
+
+
+def test_bhumi_astrometry_reproduces_catalog_solution():
+    """Real file: the CCDs used and a 5-parameter fit match the Gaia catalog."""
+    data = read_bhumi_astrometry(BHUMI)
+    with h5py.File(BHUMI) as f:
+        cat = {name: column[0] for name, column in f["gaia_source"].items()}
+        table = f["timeseries/epoch_astrometry"]
+        noise = table["agis_source_excess_noise"][0]
+        err = table["centroid_pos_error_al"][:]
+        used = table["used_by_agis_al"][:]
+        ra0, dec0 = table["ra0"][0], table["dec0"][0]
+
+    assert data.n_obs == cat["astrometric_matched_transits"] == 170
+    assert data.reference == (ra0, dec0)
+    # Every CCD that the catalog solution used, and no other, is in the errors.
+    assert used.sum() == cat["astrometric_n_good_obs_al"] == 1498
+    ivar = 1 / ustrip("mas", data.al_position_err) ** 2
+    np.testing.assert_allclose(ivar.sum(), np.sum(1 / err[used] ** 2.0), rtol=1e-6)
+
+    theta = ustrip("rad", data.scan_angle)
+    dt = ustrip("yr", data.time - data.time_ref)
+    w = 1 / np.hypot(ustrip("mas", data.al_position_err), noise)
+    design = np.column_stack([np.sin(theta), np.cos(theta), np.sin(theta) * dt,
+                              np.cos(theta) * dt, data.parallax_factor])  # fmt: skip
+    design = design * w[:, None]
+    y = ustrip("mas", data.al_position) * w
+    coeffs, *_ = np.linalg.lstsq(design, y, rcond=None)
+    errors = np.sqrt(np.diag(np.linalg.inv(design.T @ design)))
+    for i, name in enumerate(("pmra", "pmdec", "parallax"), start=2):
+        assert abs(coeffs[i] - cat[name]) < 3 * errors[i], name
+
+
+def test_bhumi_astrometry_combines_ccds(tmp_path):
+    """Inverse-variance means of the used AF CCDs; SM and unused CCDs are ignored."""
+    cols = _bhumi_astrometry_columns(n=3)
+    pos, err = cols["centroid_pos_al"], cols["centroid_pos_error_al"]
+    used, t_ns = cols["used_by_agis_al"], cols["obs_time_tcb"]
+    used[0] = False
+    used[0, [0, 1, 2]] = True  # SM is flagged as used, but is never read
+    pos[0, :4] = [1e6, 1.0, 4.0, 1e6]
+    err[0, 1:3] = [0.1, 0.2]  # weights 100 and 25
+    t_ns[0, 1:3] = [0, 10 * 86400 * 10**9]
+    cols["obs_time_bary_corr"][0] = 86400e9
+    used[1] = False  # this transit has no used CCD
+    pos[2, 5] = np.nan  # flagged as used but without a position
+
+    data = read_bhumi_astrometry(_write_bhumi(tmp_path / "s.h5", astrometry=cols))
+
+    assert data.n_obs == 2
+    np.testing.assert_allclose(ustrip("mas", data.al_position), [1.6, 1.0])
+    np.testing.assert_allclose(
+        ustrip("mas", data.al_position_err), [125**-0.5, 0.3 / 8**0.5]
+    )
+    np.testing.assert_allclose(
+        ustrip("day", data.time) - J2010_JD, [3.0, 3.0], atol=1e-8
+    )
+    np.testing.assert_allclose(ustrip("deg", data.scan_angle), 30.0)
+    np.testing.assert_allclose(data.parallax_factor, [-0.5, 0.5])
+    assert data.reference == (150.0, -30.0)
+    assert ustrip("day", data.time_ref) == J2017_5_JD
+
+
+def test_bhumi_scan_angle_straddles_180_deg(tmp_path):
+    cols = _bhumi_astrometry_columns(n=1)
+    cols["scan_pos_angle"][0] = np.where(np.arange(10) % 2, 179.999, -179.999)
+    data = read_bhumi_astrometry(_write_bhumi(tmp_path / "s.h5", astrometry=cols))
+    np.testing.assert_allclose(np.cos(ustrip("rad", data.scan_angle)), -1.0)
+
+
+def test_bhumi_ragged_column(tmp_path):
+    """Bhumi stores a per-CCD column with a null row as ragged rows."""
+    cols = _bhumi_astrometry_columns(n=3)
+    ragged = np.empty(3, dtype=object)
+    ragged[:] = [np.full(10, 2.0), np.array([]), np.full(10, 3.0)]
+    path = _write_bhumi(tmp_path / "s.h5", astrometry=cols)
+    with h5py.File(path, "a") as f:
+        table = f["timeseries/epoch_astrometry"]
+        del table["centroid_pos_al"]
+        table.create_dataset(
+            "centroid_pos_al", data=ragged, dtype=h5py.vlen_dtype(np.float64)
+        )
+    data = read_bhumi_astrometry(path)
+    np.testing.assert_allclose(ustrip("mas", data.al_position), [2.0, 3.0])
+
+
+@pytest.mark.parametrize("name", ["parallax_factor_al", "obs_time_bary_corr"])
+def test_bhumi_drops_transits_with_null_scalars(tmp_path, name):
+    cols = _bhumi_astrometry_columns(n=3)
+    cols[name][1] = np.nan
+    data = read_bhumi_astrometry(_write_bhumi(tmp_path / "s.h5", astrometry=cols))
+    np.testing.assert_allclose(ustrip("day", data.time) - J2010_JD, [1, 3], atol=1e-8)
+
+
+def test_bhumi_astrometry_raises_without_usable_data(tmp_path):
+    cols = _bhumi_astrometry_columns()
+    moved = cols | {"ra0": np.array([150.0, 150.0, 150.1])}
+    with pytest.raises(ValueError, match="reference point"):
+        read_bhumi_astrometry(_write_bhumi(tmp_path / "a.h5", astrometry=moved))
+    unused = cols | {"used_by_agis_al": np.zeros((3, 10), dtype=bool)}
+    with pytest.raises(ValueError, match="none of the 3 transits"):
+        read_bhumi_astrometry(_write_bhumi(tmp_path / "b.h5", astrometry=unused))
+    with pytest.raises(ValueError, match="no 'timeseries/epoch_astrometry' table"):
+        read_bhumi_astrometry(_write_bhumi(tmp_path / "c.h5"))
+
+
+def test_bhumi_rv_keeps_valid_velocities(tmp_path):
+    path = _write_bhumi(tmp_path / "s.h5", rv=_bhumi_rv_columns())
+
+    data = read_bhumi_rv(path)
+    assert isinstance(data, harv.RVData)
+    np.testing.assert_allclose(ustrip("km/s", data.rv), [5.0])
+    np.testing.assert_allclose(ustrip("km/s", data.rv_err), [1.0])
+    # obs_time_rv is already barycentric: obs_time_bary_corr is not added.
+    np.testing.assert_allclose(
+        ustrip("day", data.time) - J2010_JD, [10.0], atol=1e-8, rtol=0
+    )
+    assert ustrip("day", data.time_ref) == J2017_5_JD
+
+    data = read_bhumi_rv(path, valid_only=False)
+    np.testing.assert_allclose(ustrip("km/s", data.rv), [5.0, 700.0])
+
+
+def test_bhumi_rv_raises_when_none_are_valid(tmp_path):
+    """Real file: a faint star with 83 measured velocities, none marked as valid."""
+    with pytest.raises(ValueError, match=r"83 have .* valid_only=False"):
+        read_bhumi_rv(BHUMI)
+    assert read_bhumi_rv(BHUMI, valid_only=False).n_obs == 83
+    with pytest.raises(ValueError, match="no 'timeseries/epoch_rv_single' table"):
+        read_bhumi_rv(_write_bhumi(tmp_path / "s.h5"))
+
+
+def test_bhumi_data_share_time_ref_and_work_under_jit_and_vmap():
+    astro = read_bhumi_astrometry(BHUMI)
+    source = harv.SourceData(rv=read_bhumi_rv(BHUMI, valid_only=False), astro=astro)
+    assert ustrip("day", source.time_ref) == J2017_5_JD
+    assert read_bhumi_astrometry(BHUMI, time_ref=Q(1.0, "day")).time_ref == Q(1, "day")
+
+    model = harv.AlongScanAstrometryModel()
+    linear_priors = {
+        name: dist.Normal(0.0, 1000.0)
+        for name in ("ra0", "dec0", "pmra", "pmdec", "parallax", "semi_major_axis")
+    }
+    values = {
+        "period": Q(1000.0, "day"), "eccentricity": 0.1, "phase_peri": 0.2,
+        "arg_peri": Q(1.0, "rad"), "lon_asc_node": Q(2.0, "rad"), "cos_i": 0.3,
+    }  # fmt: skip
+
+    def f(v):
+        return model.log_prob(v, astro, linear_priors=linear_priors)
+
+    lp = jax.jit(f)(values)
+    assert jnp.isfinite(lp)
+    batch = jax.tree.map(lambda x: jnp.stack([x, x]), values)
+    np.testing.assert_allclose(jax.vmap(f)(batch), lp, rtol=1e-10)
