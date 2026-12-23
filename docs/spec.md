@@ -4377,7 +4377,8 @@ vendored class it exposes `conditional_precision_matrix` and its lower Cholesky
 factor `conditional_inv_tril`, which is all `GeneralizedMarginalizedLinear` reads
 from its inner integral. Batch the design matrix with `jax.vmap`; a batched one
 raises `ValueError`, as does a `noise_var` or `value` whose length is not `n`, or a
-prior whose trailing axis is not `k`.
+prior whose trailing axis is not `k`. An integer design matrix or `value` is promoted
+to float. `docs/math-notes/diagonal-marginalization.md` derives all of this.
 
 ### Support-constrained and mixture linear priors (`harv.stats.marginalized`)
 
@@ -5476,11 +5477,12 @@ The planned design separates prior sampling from likelihood evaluation:
 
 `docs/math-notes/thiele-innes-priors.md` derives and illustrates the exact orientation
 prior behind `ThieleInnesRV`, `ThieleInnesGaiaAstrometry` and
-`AugmentedThieleInnesGaiaAstrometry`. It is an orphan page for now: the docs build renders
-it at `math-notes/thiele-innes-priors.html`, but no page links to it, and it is left out of
-the docs search. Consider making it public: remove the front matter that hides it, add a
-`math-notes/index.md` with a toctree, and link that from `docs/index.md`. Until then, do not
-link to it from the public docs.
+`AugmentedThieleInnesGaiaAstrometry`. `docs/math-notes/diagonal-marginalization.md` derives
+the marginal likelihood behind `DiagonalMarginalizedLinear`. Both are orphan pages for now:
+the docs build renders them under `math-notes/`, but no page links to them, and they are left
+out of the docs search. Consider making them public: remove the front matter that hides them,
+add a `math-notes/index.md` with a toctree, and link that from `docs/index.md`. Until then, do
+not link to them from the public docs.
 
 ### Prior-cache resampling for per-source interim priors
 
