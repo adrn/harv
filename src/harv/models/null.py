@@ -25,8 +25,9 @@ def null_model(
     The null model is the same model with no companion: an ``RVModel`` becomes
     ``FourierRV(n_terms=0)`` (a constant ``v_sys``) and a ``AlongScanAstrometryModel``
     becomes ``FourierGaiaAstrometry(n_terms=0)`` (the 5-parameter astrometric
-    solution), with the same extensions. The null prior keeps exactly the linear
-    and extension priors the null model declares, so the two models share the
+    solution), with the same extensions except every
+    :class:`~harv.models.extensions.KeplerianCompanion`. The null prior keeps exactly
+    the linear and extension priors the null model declares, so the two models share the
     priors on everything they have in common and their evidences give a fair
     Bayes factor. It has no nonlinear priors.
 
@@ -45,7 +46,7 @@ def null_model(
     Raises
     ------
     NotImplementedError
-        If ``model`` is a ``JointModel`` or has a ``KeplerianCompanion``.
+        If ``model`` is a ``JointModel``.
     TypeError
         If ``model`` is any other kind of model.
     ValueError
@@ -93,31 +94,31 @@ def null_model(
     if isinstance(model, JointModel):
         msg = "null_model does not support JointModel yet; see docs/spec.md."
         raise NotImplementedError(msg)
-    if any(isinstance(e, KeplerianCompanion) for e in model.extensions):
-        msg = (
-            "null_model does not support KeplerianCompanion yet: its null model "
-            "would keep the extra companion, so the Bayes factor would compare two "
-            "companions with one, not one with none (docs/spec.md "
-            "§`KeplerianCompanion`)."
-        )
-        raise NotImplementedError(msg)
     if isinstance(model, RVModel):
-        null = dataclasses.replace(model, parameterization=FourierRV(n_terms=0))
+        parameterization = FourierRV(n_terms=0)
     elif isinstance(model, AlongScanAstrometryModel):
-        null = dataclasses.replace(
-            model, parameterization=FourierGaiaAstrometry(n_terms=0)
-        )
+        parameterization = FourierGaiaAstrometry(n_terms=0)
     else:
         msg = (
             "null_model takes an RVModel or an AlongScanAstrometryModel, "
             f"got {model!r}."
         )
         raise TypeError(msg)
+    companions = [e for e in model.extensions if isinstance(e, KeplerianCompanion)]
+    null = dataclasses.replace(
+        model,
+        parameterization=parameterization,
+        extensions=tuple(
+            e for e in model.extensions if not isinstance(e, KeplerianCompanion)
+        ),
+    )
+    dropped = {p.name for e in companions for p in e.extra_params()}
+    extension = {n: p for n, p in prior.extension_priors.items() if n not in dropped}
 
     linear_names = set(null._all_linear_names())
     linear = {n: p for n, p in prior.linear_priors.items() if n in linear_names}
     available = linear_names | set(null._all_nonlinear_names())
-    for name, p in {**linear, **prior.extension_priors}.items():
+    for name, p in {**linear, **extension}.items():
         if not _is_callable_prior(p):
             continue
         missing = sorted(set(getattr(p, "requires", ())) - available)
@@ -132,5 +133,5 @@ def null_model(
     return null, HarvPrior(
         nonlinear_priors={},
         linear_priors=linear,
-        extension_priors=dict(prior.extension_priors),
+        extension_priors=extension,
     )

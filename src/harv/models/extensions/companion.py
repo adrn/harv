@@ -16,28 +16,26 @@ from harv.models.extensions.base import AbstractExtension, ParamInfo
 from harv.models.parameterizations.base import AbstractParameterization
 from harv.models.parameterizations.gaia import (
     AugmentedThieleInnesGaiaAstrometry,
+    StandardGaiaAstrometry,
     ThieleInnesGaiaAstrometry,
 )
-from harv.models.parameterizations.rv import ThieleInnesRV
+from harv.models.parameterizations.rv import StandardRV, ThieleInnesRV
 from harv.models.priors.callables import (
     MixtureScaledSemiMajorAxisPrior,
     PeriodDependentKPrior,
     PeriodDependentSemiMajorAxisPrior,
 )
+from harv.models.ties import _BACKGROUND
 
 if TYPE_CHECKING:
     from harv.models.parameterizations.base import LinearPosterior
 
-# The source's own linear parameters, which the model already has; each maps to the
-# default_prior scale argument that would build its (discarded) prior.
-_BACKGROUND = {
-    "v_sys": "sigma_v0",
-    "ra0": "sigma_pos",
-    "dec0": "sigma_pos",
-    "pmra": "sigma_vtan",
-    "pmdec": "sigma_vtan",
-    "parallax": "sigma_parallax",
-}
+_RV_COMPANIONS = (ThieleInnesRV, StandardRV)
+_ALONG_SCAN_COMPANIONS = (
+    ThieleInnesGaiaAstrometry,
+    AugmentedThieleInnesGaiaAstrometry,
+    StandardGaiaAstrometry,
+)
 
 
 def _check_companions(
@@ -88,8 +86,10 @@ class KeplerianCompanion(AbstractExtension):
     ----------
     parameterization
         The companion's own parameterization: :class:`ThieleInnesGaiaAstrometry`,
-        :class:`AugmentedThieleInnesGaiaAstrometry` or :class:`ThieleInnesRV`,
-        whose orbit amplitudes are all linear.
+        :class:`AugmentedThieleInnesGaiaAstrometry` or
+        :class:`StandardGaiaAstrometry` for along-scan data, :class:`ThieleInnesRV` or
+        :class:`StandardRV` for RVs. The standard ones can be tied across RVs and
+        astrometry (:meth:`~harv.models.JointModel.for_rv_and_gaia`).
     name
         Short identifier, letters and digits only (e.g. ``"b"``).
 
@@ -110,15 +110,12 @@ class KeplerianCompanion(AbstractExtension):
 
     def __check_init__(self) -> None:
         if not isinstance(
-            self.parameterization,
-            ThieleInnesGaiaAstrometry
-            | AugmentedThieleInnesGaiaAstrometry
-            | ThieleInnesRV,
+            self.parameterization, _ALONG_SCAN_COMPANIONS + _RV_COMPANIONS
         ):
             msg = (
                 "KeplerianCompanion supports ThieleInnesGaiaAstrometry, "
-                "AugmentedThieleInnesGaiaAstrometry and ThieleInnesRV, whose "
-                "orbit amplitudes are all linear; got "
+                "AugmentedThieleInnesGaiaAstrometry, StandardGaiaAstrometry, "
+                "ThieleInnesRV and StandardRV; got "
                 f"{type(self.parameterization).__name__}."
             )
             raise TypeError(msg)
@@ -162,17 +159,22 @@ class KeplerianCompanion(AbstractExtension):
         sin_f, cos_f = _true_anomaly_at_data(
             nl["period"], nl["phase_peri"], nl["eccentricity"], data
         )
-        ecc = {"eccentricity": ustrip(AllowValue, "", nl["eccentricity"])}
-        if isinstance(self.parameterization, ThieleInnesRV):
-            cols = self.parameterization.design_matrix(sin_f, cos_f, ecc)
+        # The design matrix reads angles and dimensionless values (never the period).
+        stripped = {
+            p.name: ustrip(AllowValue, "rad" if p.unit == "angle" else "", nl[p.name])
+            for p in self.parameterization.nonlinear_params()
+            if p.unit != "time"
+        }
+        if isinstance(self.parameterization, _RV_COMPANIONS):
+            cols = self.parameterization.design_matrix(sin_f, cos_f, stripped)
         else:
             psi = jnp.asarray(ustrip("rad", data.scan_angle))
             # The background columns (dt, parallax factor) are dropped below.
             zeros = jnp.zeros_like(psi)
-            cols = cast(
-                "ThieleInnesGaiaAstrometry | AugmentedThieleInnesGaiaAstrometry",
-                self.parameterization,
-            ).design_matrix(sin_f, cos_f, zeros, jnp.sin(psi), jnp.cos(psi), zeros, ecc)
+            # Any: the along-scan classes share this signature, not a base class.
+            cols = cast("Any", self.parameterization).design_matrix(
+                sin_f, cos_f, zeros, jnp.sin(psi), jnp.cos(psi), zeros, stripped
+            )
         keep = [
             i
             for i, p in enumerate(self.parameterization.linear_params())

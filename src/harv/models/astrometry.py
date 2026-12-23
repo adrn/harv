@@ -19,7 +19,7 @@ from harv.kepler.orbits import mean_anomaly
 from harv.models._helpers import _true_anomaly_at_data
 from harv.models.component import AbstractComponentModel
 from harv.models.extensions.base import AbstractExtension, ParamInfo
-from harv.models.extensions.companion import _check_companions
+from harv.models.extensions.companion import _ALONG_SCAN_COMPANIONS, _check_companions
 from harv.models.extensions.perspective import PerspectiveAcceleration
 from harv.models.parameterizations.fourier import FourierGaiaAstrometry
 from harv.models.parameterizations.gaia import (
@@ -78,7 +78,7 @@ class AlongScanAstrometryModel(AbstractComponentModel):
             raise ValueError(msg)
         _check_companions(
             self.extensions,
-            (ThieleInnesGaiaAstrometry, AugmentedThieleInnesGaiaAstrometry),
+            _ALONG_SCAN_COMPANIONS,
             "along-scan astrometry",
         )
 

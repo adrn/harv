@@ -151,12 +151,14 @@ def _warn_block_correlation(
     With several exactly-corrected blocks (e.g. a ``KeplerianCompanion``'s and the
     model's own Thiele-Innes constants) the prior correction is factorized, which is
     approximate when the blocks are correlated (spec §`KeplerianCompanion`).
-    ``wrap`` maps one raw sample to the values ``log_prob`` takes. A no-op for joint
-    models and for fewer than two blocks.
+    ``wrap`` maps one raw sample to the values ``log_prob`` takes. A no-op for fewer
+    than two blocks in one component (on the joint path, one component declares all).
     """
+    components = (
+        tuple(model.components.values()) if isinstance(model, JointModel) else (model,)
+    )
     if (
-        not isinstance(model, AbstractComponentModel)
-        or len(model._correction_hooks()) < 2
+        max(len(c._correction_hooks()) for c in components) < 2
         or not samples
         or next(iter(samples.values())).shape[0] == 0
     ):

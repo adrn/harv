@@ -8,4 +8,5 @@ Tutorials for modeling Gaia and Hipparcos along-scan astrometry with harv.
 0-getting-started
 1-parameterizations
 2-hipparcos-gaia-hd4747
+3-two-planets-beta-pic
 ::::
