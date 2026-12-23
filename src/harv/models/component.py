@@ -47,8 +47,10 @@ from harv.models.parameterizations.base import (
     _require_linear_priors,
 )
 from harv.models.ties import TiedPrior
+from harv.stats import MarginalizedLinear
 from harv.stats.linear_op import to_linear_op
 from harv.stats.marginalized import (
+    DiagonalMarginalizedLinear,
     MarginalizedDist,
     ResolvedLinearPrior,
     _trunc_normal_var,
@@ -90,18 +92,26 @@ class _MargBuildingBlocks(NamedTuple):
 
 
 def _linear_posterior(
-    marg_dist: MarginalizedLinear | GeneralizedMarginalizedLinear,
+    marg_dist: MarginalizedDist,
     cond: Any,
     names: tuple[str, ...],
 ) -> LinearPosterior:
     """The :class:`LinearPosterior` of ``marg_dist``, whose conditional is ``cond``.
 
     ``cov``, ``prior_scale`` and ``prior_loc`` are filled for a single Gaussian
-    reference prior: the plain :class:`~harv.stats.MarginalizedLinear`, or a
+    reference prior: a bare Gaussian integral (diagonal or vendored), or a
     one-component truncated one, for which ``mean`` and ``cov`` are the untruncated
     Gaussian's and ``truncation`` holds the box. A mixture prior has no single
     Gaussian posterior.
     """
+    if isinstance(marg_dist, DiagonalMarginalizedLinear):
+        return LinearPosterior(
+            names,
+            cond.mean,
+            cond.covariance_matrix,
+            marg_dist.prior_scale,
+            marg_dist.prior_loc,
+        )
     if isinstance(marg_dist, MarginalizedLinear):
         return LinearPosterior(
             names,

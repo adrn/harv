@@ -466,7 +466,7 @@ class JointModel(eqx.Module):
 
     def _correctors(
         self,
-        marg_dist: MarginalizedLinear | GeneralizedMarginalizedLinear,
+        marg_dist: MarginalizedDist,
         cond: Any,
         global_cols: list[tuple[str, str | None]],
     ) -> list[_Corrector]:
@@ -481,7 +481,7 @@ class JointModel(eqx.Module):
     def _correcting_posterior(
         self,
         comp_name: str,
-        marg_dist: MarginalizedLinear | GeneralizedMarginalizedLinear,
+        marg_dist: MarginalizedDist,
         cond: Any,
         global_cols: list[tuple[str, str | None]],
     ) -> LinearPosterior:
