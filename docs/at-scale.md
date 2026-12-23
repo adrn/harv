@@ -23,10 +23,65 @@ where $M$ is the prior library size (number of prior samples), $N_\text{obs}$ is
 prior draw.
 $\tau_{mn}$ depends on the model, the data type, and the parameterization.
 Astrometric models carry more linear columns than radial velocity models and are
-correspondingly slower, and `ThieleInnesGaiaAstrometry` evaluates a Jacobian
-correction per sample on top of that.
+correspondingly slower, and `ThieleInnesGaiaAstrometry` integrates its exact
+orientation prior numerically (about 4·10³ quadrature nodes) per sample on top of that.
 We recommend benchmarking your own hardware and model on sources in your dataset that
 span the range of epoch counts.
+
+### Choosing an astrometric parameterization
+
+The three *Gaia* parameterizations, `StandardGaiaAstrometry`,
+`ThieleInnesGaiaAstrometry`, and `AugmentedThieleInnesGaiaAstrometry`, put the same
+prior on the orbit and give the same evidence. They differ in what is sampled, so the
+choice between them is about speed, and what matters is the time it takes to reach the
+effective sample size (ESS) you need, not the cost of one likelihood call. Which one is
+fastest depends mostly on the sampler, and which sampler to use depends on the data.
+The numbers below are times to an ESS of 256, measured on simulated DR4-like data (66
+epochs over 5.5 years), on the Gaia-4 astrometry from the DR4 pre-release, and on the
+joint Hipparcos and *Gaia* fit of HD 4747 (see the
+{doc}`HD 4747 tutorial <tutorials/astrometry/2-hipparcos-gaia-hd4747>`).
+
+The rejection sampler suits non-detections, weak signals, and orbits longer than the
+baseline. For these, either Thiele-Innes parameterization reached an ESS of 256 in
+under 2 seconds. `AugmentedThieleInnesGaiaAstrometry` has the cheapest likelihood, but
+it needs 2 to 5 times more prior samples than `ThieleInnesGaiaAstrometry` for orbits
+within the baseline, and 6 to 20 times more for partial orbits and joint Hipparcos and
+*Gaia* fits, where `ThieleInnesGaiaAstrometry` can be the faster of the two. The gap
+also grows with the signal: on the Gaia-4 astrometry from the DR4 pre-release (fit
+without a jitter term), it was roughly 60 times. How much more the numerical integral
+in `ThieleInnesGaiaAstrometry` costs than the plain linear marginalization depends on
+the CPU (between 4 and 30 times in our tests), so if speed matters for your data set,
+benchmark both on your hardware.
+
+We do not recommend `StandardGaiaAstrometry` with the rejection sampler for detected
+orbits. It samples the three orientation angles $(\omega, \Omega, \cos i)$ on top of
+the period, eccentricity, and phase, and once the data pin down the angles, the
+acceptance rate drops so far that it was 40 to 500 times slower.
+
+For detected orbits (a signal-to-noise ratio of about 10 or more), we recommend NUTS,
+started from a short rejection run (as in the
+{doc}`Gaia-4 case study <tutorials/case-studies/Gaia-4>`). This includes very strong
+signals and orbits like that of Gaia-4, for which the rejection sampler does not reach
+a useful ESS with any parameterization. With `AugmentedThieleInnesGaiaAstrometry`, NUTS
+reached an ESS of 256 in 7 to 10 seconds on all of these, including the rejection run.
+`ThieleInnesGaiaAstrometry` was 7 to 9 times slower, because NUTS needs the gradient of
+its numerical integral, and most of that time goes into the warmup.
+`StandardGaiaAstrometry` was close to the augmented parameterization on *Gaia*-only
+fits, but on the joint fit of HD 4747 it needed about 20 times more steps per draw and
+was about 6 times slower. Its angles have the $(\omega + \pi, \Omega + \pi)$ mirror
+mode and, near face-on, a ridge along which only $\omega + \Omega$ is constrained, and
+the Thiele-Innes parameterizations avoid both.
+
+`ThieleInnesGaiaAstrometry(orientation_prior="gaussian")` skips the numerical
+integration and is as fast as the plain linear marginalization, but it then uses
+independent Gaussian priors on the four Thiele-Innes constants, which is a different
+prior on the physical orbit. In the same tests, it lowered $\ln Z$ by 0.7 to 6.7 (2.2
+for HD 4747) and shifted the posteriors, most of all for partial orbits, weak signals,
+and HD 4747. The difference is largest exactly where the prior matters: weak signals,
+evidence comparisons, and short periods, where it pulls the period posterior to the
+shortest periods allowed (see the
+{doc}`astrometry parameterizations tutorial <tutorials/astrometry/1-parameterizations>`).
+It is fine for a quick look or a period search on data with a clear signal.
 
 ### Choosing a hardware path
 

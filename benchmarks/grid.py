@@ -318,14 +318,8 @@ def build_prior_and_model(parameterization: str) -> tuple[Any, Any]:
             return prior, AlongScanAstrometryModel(parameterization=param)
 
         case "ThieleInnesGaiaAstrometry":
-            # `from_data` is the documented constructor, but it derives
-            # `a_floor = med(sigma_AL)/sqrt(N)` from the data -- which would make
-            # the prior library depend on n_obs and defeat the build-once-slice-
-            # many cache. A fixed floor is data-independent and still exercises
-            # the Jacobian-correction path, which is the cost being measured.
-            param = ThieleInnesGaiaAstrometry(
-                a_floor=0.01, apply_jacobian_correction=True
-            )
+            # The exact prior (the default) is the cost being measured.
+            param = ThieleInnesGaiaAstrometry()
             prior = param.default_prior(**gaia_period_bounds, **gaia_scales)
             return prior, AlongScanAstrometryModel(parameterization=param)
 

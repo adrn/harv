@@ -29,6 +29,7 @@ from harv.models.extensions import Jitter, MonomialTrend
 from harv.models.extensions.base import ParamInfo
 from harv.models.extensions.gp import GP
 from harv.models.joint import JointModel
+from harv.models.parameterizations import AugmentedThieleInnesGaiaAstrometry
 from harv.models.priors import HarvPrior
 from harv.models.rv import RVModel
 from harv.plot import get_alpha, plot_gaia_astrometry, plot_gaia_sky_orbit, plot_rv
@@ -1654,6 +1655,35 @@ class TestPlotGaiaSkyOrbit:
         """With data, scan-direction segments are drawn at each epoch."""
         fig = plot_gaia_sky_orbit(astro_samples[0], gaia_data, self._model())
         assert hasattr(fig, "savefig")
+        plt.close("all")
+
+    def test_augmented_thiele_innes(self, astro_samples):
+        """Samples with only the ti_z_* amplitudes draw through sky_orbit."""
+        s = astro_samples[0]
+        drop = {"arg_peri", "cos_i", "lon_asc_node"}
+        sample = Samples(
+            nonlinear={
+                **{k: v for k, v in s.nonlinear.items() if k not in drop},
+                "ti_u_mixture": Q(jnp.array([0.5]), ""),
+                "ti_v_mixture": Q(jnp.array([0.4]), ""),
+            },
+            linear={
+                **{k: v for k, v in s.linear.items() if k != "semi_major_axis"},
+                "ti_z_plus_real": Q(jnp.array([1.0]), "mas"),
+                "ti_z_plus_imag": Q(jnp.array([0.5]), "mas"),
+                "ti_z_minus_real": Q(jnp.array([-0.2]), "mas"),
+                "ti_z_minus_imag": Q(jnp.array([0.1]), "mas"),
+            },
+            model_type=s.model_type,
+            metadata=s.metadata,
+        )
+        model = AlongScanAstrometryModel(
+            parameterization=AugmentedThieleInnesGaiaAstrometry()
+        )
+        fig = plot_gaia_sky_orbit(sample, None, model)
+        x, y = fig.axes[0].lines[0].get_data()
+        assert np.ptp(np.asarray(x)) > 0
+        assert np.ptp(np.asarray(y)) > 0
         plt.close("all")
 
     def test_equal_aspect(self, astro_samples):

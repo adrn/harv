@@ -39,7 +39,12 @@ from harv.models._helpers import (
     pinned_linear_names,
 )
 from harv.models.extensions.base import AbstractExtension, ParamInfo
-from harv.models.parameterizations.base import AbstractParameterization
+from harv.models.parameterizations.base import (
+    AbstractParameterization,
+    LinearPosterior,
+    _require_amplitudes_marginalized,
+    _require_linear_priors,
+)
 from harv.models.ties import TiedPrior
 from harv.stats import MarginalizedLinear
 from harv.stats.linear_op import to_linear_op
@@ -60,6 +65,13 @@ class _MargComponents(NamedTuple):
     linear_params: dict[str, jax.Array]
 
 
+def _is_delta(prior: Any) -> bool:
+    """A ``Delta`` prior, bare or Quantity-wrapped: a fixed linear parameter."""
+    if isinstance(prior, QuantityDistribution):
+        prior = prior.distribution
+    return isinstance(prior, dist.Delta)
+
+
 class _MargBuildingBlocks(NamedTuple):
     """Intermediate building blocks before constructing ``MarginalizedLinear``.
 
@@ -74,6 +86,40 @@ class _MargBuildingBlocks(NamedTuple):
     marg_names: tuple[str, ...]  # length k_marg
     prior: ResolvedLinearPrior  # loc/scale/weights/bounds over the marg columns
     explicit_linear: dict[str, Any]  # explicit linear param values (unit-stripped)
+
+
+def _linear_posterior(
+    marg_dist: MarginalizedLinear | GeneralizedMarginalizedLinear,
+    cond: Any,
+    names: tuple[str, ...],
+) -> LinearPosterior:
+    """The :class:`LinearPosterior` of ``marg_dist``, whose conditional is ``cond``.
+
+    ``cov``, ``prior_scale`` and ``prior_loc`` are filled for a single Gaussian
+    reference prior: the plain :class:`~harv.stats.MarginalizedLinear`, or a
+    one-component truncated one, for which ``mean`` and ``cov`` are the untruncated
+    Gaussian's and ``truncation`` holds the box. A mixture prior has no single
+    Gaussian posterior.
+    """
+    if isinstance(marg_dist, MarginalizedLinear):
+        return LinearPosterior(
+            names,
+            cond.mean,
+            cond.covariance_matrix,
+            jnp.sqrt(marg_dist.prior_distribution.variance),
+            marg_dist.prior_distribution.mean,
+        )
+    prior = marg_dist.prior
+    if prior.n_components == 1:
+        return LinearPosterior(
+            names,
+            cond.mean_untruncated[0],
+            cond.cov[0],
+            prior.scale[0],
+            prior.loc[0],
+            prior,
+        )
+    return LinearPosterior(names, cond.mean, None, None)
 
 
 def _reject_tied_priors(linear_priors: dict[str, Any] | None) -> None:
@@ -201,11 +247,12 @@ class AbstractComponentModel(eqx.Module):
 
         Returns the linear parameter names the likelihood integrates out without
         being told to: Normal, truncated Normal (including ``HalfNormal``),
-        Gaussian mixtures, and callables returning any of those.
+        Gaussian mixtures, and callables returning any of those. ``Delta``
+        priors are included too: marginalization fixes them at their value
+        (``_handle_delta_priors``), so they need no value passed.
 
-        Two kinds stay explicit and are excluded -- ``Delta`` priors, whose value
-        is fixed rather than integrated, and any parameter *read* by another
-        prior's callable (``requires``; see
+        Excluded, and so sampled explicitly: non-Gaussian priors, and any
+        parameter *read* by another prior's callable (``requires``; see
         :func:`~harv.models._helpers.pinned_linear_names`), which is why
         ``parallax`` remains sampled under the Gaia defaults. Their values must
         be passed alongside the nonlinear parameters.
@@ -341,21 +388,23 @@ class AbstractComponentModel(eqx.Module):
         delta_fixed: dict[str, jax.Array] = {}
         for name in list(prior_dict.keys()):
             prior_dist = prior_dict[name]
-            if isinstance(prior_dist, QuantityDistribution) and isinstance(
-                prior_dist.distribution, dist.Delta
-            ):
+            if not _is_delta(prior_dist):
+                continue
+            if isinstance(prior_dist, QuantityDistribution):
                 unit = unit_dict.get(name, obs_unit)
 
                 delta_fixed[name] = jnp.array(
                     ustrip(
                         unit,
-                        Q(prior_dist.distribution.v, cast("str", prior_dist.unit)),
+                        Q(
+                            cast("dist.Delta", prior_dist.distribution).v,
+                            cast("str", prior_dist.unit),
+                        ),
                     )
                 )
-                del prior_dict[name]
-            elif isinstance(prior_dist, dist.Delta):
-                delta_fixed[name] = jnp.array(prior_dist.v)
-                del prior_dict[name]
+            else:
+                delta_fixed[name] = jnp.array(cast("dist.Delta", prior_dist).v)
+            del prior_dict[name]
 
         if delta_fixed:
             explicit_names = (*explicit_names, *delta_fixed)
@@ -426,6 +475,15 @@ class AbstractComponentModel(eqx.Module):
             )
         )
 
+        # The set actually marginalized, after explicit values and Delta priors
+        # took their names out: the only check every marginalized path shares.
+        _require_amplitudes_marginalized(
+            self.parameterization,
+            marg_names,
+            # Fixed by a Delta prior, whether _handle_delta_priors fixed it or a
+            # value for it was given (e.g. a posterior row from a fixed run).
+            tuple(n for n in linear_params if _is_delta((linear_priors or {}).get(n))),
+        )
         if len(marg_names) == 0:
             msg = (
                 "No marginalized parameters remain after classification -- "
@@ -541,7 +599,9 @@ class AbstractComponentModel(eqx.Module):
            linear priors are expected as entries in ``nonlinear_values``.
         2. **Manual marginalization**: pass ``marginalized_names`` (and
            optionally ``linear_values``) to control exactly which linear
-           params are marginalized.
+           params are marginalized. Without ``linear_priors`` the names are
+           ignored (explicit evaluation), except that a parameterization with a
+           linear prior correction raises ``ValueError``.
         3. **Explicit evaluation**: pass ``linear_values`` without
            ``marginalized_names`` (and ``linear_priors=None``) to evaluate
            the Gaussian log-likelihood at fixed linear parameter values.
@@ -583,6 +643,10 @@ class AbstractComponentModel(eqx.Module):
             nonlinear_values = {
                 k: v for k, v in nonlinear_values.items() if k not in all_linear
             }
+            # Also checked on the set actually built (_build_marg_blocks); this
+            # earlier check names the common cause, a non-Gaussian prior on a
+            # corrected parameter, before its sampled value reaches the model.
+            _require_amplitudes_marginalized(self.parameterization, marginalized_names)
             return self._log_prob_marginalized(
                 nonlinear_values, marginalized_names, linear_values, data, linear_priors
             )
@@ -595,6 +659,7 @@ class AbstractComponentModel(eqx.Module):
                     marginalized_names,
                 )
             if len(marginalized_names) == 0:
+                _require_amplitudes_marginalized(self.parameterization, ())
                 return self._log_prob_explicit(
                     nonlinear_values, linear_values or {}, data
                 )
@@ -606,8 +671,21 @@ class AbstractComponentModel(eqx.Module):
                 linear_priors,
             )
 
-        # Explicit evaluation
-        return self._log_prob_explicit(nonlinear_values, linear_values or {}, data)
+        # Explicit evaluation: the bare likelihood at the given linear values, no
+        # linear prior of any kind; marginalized_names=() is the same call as
+        # None. Linear values may come in the values dict, as in auto mode (and as
+        # JointModel routes them). Marginalized names without priors are ignored
+        # here, as always, except for a parameterization whose exact prior is a
+        # correction to the marginalization: it would silently go without it.
+        if linear_priors is not None:
+            _require_amplitudes_marginalized(self.parameterization, ())
+        elif marginalized_names:
+            _require_linear_priors(self.parameterization, linear_priors)
+        if linear_values is None:
+            nonlinear_values, linear_values = self._extract_explicit_linear_values(
+                nonlinear_values, ()
+            )
+        return self._log_prob_explicit(nonlinear_values, linear_values, data)
 
     def _log_prob_marginalized(
         self,
@@ -622,17 +700,15 @@ class AbstractComponentModel(eqx.Module):
         )
         base_lp: jax.Array = c.dist.log_prob(c.obs)
 
-        # Apply optional Jacobian correction from the parameterization.
-        # This is non-trivial for e.g. ThieleInnesGaiaAstrometry, where the
-        # TI linear params (A,B,F,G) are not the natural physical params
-        # (a0, ω, Ω, cos i) and a Jacobian correction is needed to recover
-        # the correct posterior.  The conditional mean is a zeroth-order
-        # approximation following Hsieh et al.
-        parameterization = getattr(self, "parameterization", None)
-        if parameterization is not None:
-            cond_mean = c.dist.conditional(c.obs).mean  # (n_marg_params,)
-            linear_map = dict(zip(c.marg_names, cond_mean, strict=True))
-            correction = parameterization.linear_log_prior_correction(linear_map)
+        # Optional prior correction from the parameterization, for linear
+        # parameters whose physical prior is not the Gaussian reference used to
+        # marginalize: ThieleInnesGaiaAstrometry's or ThieleInnesRV's exact prior.
+        parameterization = self.parameterization
+        if parameterization.applies_linear_prior_correction:
+            cond = c.dist.conditional(c.obs)
+            correction = parameterization.linear_log_prior_correction(
+                _linear_posterior(c.dist, cond, c.marg_names)
+            )
             if correction is not None:
                 return base_lp + correction
         return base_lp
@@ -819,6 +895,8 @@ class AbstractComponentModel(eqx.Module):
                 marginalized_names,
             )
 
+        if marginalized_names is not None:
+            _require_amplitudes_marginalized(self.parameterization, marginalized_names)
         if marginalized_names is not None and len(marginalized_names) == 0:
             return explicit_linear or {}
 
@@ -828,6 +906,15 @@ class AbstractComponentModel(eqx.Module):
         )
         cond = c.dist.conditional(c.obs)
         sample = cond.mean if use_mean else cond.sample(key)
+        if self.parameterization.applies_linear_prior_correction:
+            corrected = self.parameterization.sample_linear_posterior(
+                _linear_posterior(c.dist, cond, c.marg_names),
+                jax.random.fold_in(key, 1),
+                sample,
+                use_mean=use_mean,
+            )
+            if corrected is not None:
+                sample = corrected
 
         result: dict[str, jax.Array] = {}
         for i, name in enumerate(c.marg_names):
@@ -877,6 +964,8 @@ class AbstractComponentModel(eqx.Module):
         if not marginalized and marginalized_names is not None:
             msg = "marginalized_names cannot be set when marginalized=False"
             raise ValueError(msg)
+        if not marginalized:  # marginalized: log_prob checks the names
+            _require_amplitudes_marginalized(self.parameterization, ())
         if marginalized:
             return _without_validation(
                 _build_marginalized_component_model(
@@ -953,11 +1042,19 @@ def _build_marginalized_component_model(
     ``numpyro.sample`` and passed to
     ``component.log_prob(..., marginalized_names=...)``.
     """
+    _require_linear_priors(component.parameterization, linear_priors)
     lp_dict = linear_priors or {}
     requested_marginalized_names = (
         component._auto_marginalized_names(linear_priors)
         if marginalized_names is None
         else marginalized_names
+    )
+    # At build time, not only when the model is traced (log_prob checks again on
+    # the set actually built).
+    _require_amplitudes_marginalized(
+        component.parameterization,
+        requested_marginalized_names,
+        tuple(n for n, d in lp_dict.items() if _is_delta(d)),
     )
     explicit_linear_prior = {
         name: prior_dist

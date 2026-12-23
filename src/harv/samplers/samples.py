@@ -24,6 +24,8 @@ from harv.data.datasets import AbstractData
 from harv.kepler import masses
 from harv.models.parameterizations.base import AbstractParameterization
 from harv.models.parameterizations.gaia import (
+    _Z_NAMES,
+    AugmentedThieleInnesGaiaAstrometry,
     StandardGaiaAstrometry,
     ThieleInnesGaiaAstrometry,
 )
@@ -1130,6 +1132,9 @@ class Samples(eqx.Module):
         See :func:`~harv.kepler.orbits.campbell_from_thiele_innes` for the mathematical
         details of the conversion.
 
+        Samples from :class:`AugmentedThieleInnesGaiaAstrometry` (``ti_z_*``
+        amplitudes) convert too, dropping ``ti_u_mixture`` and ``ti_v_mixture``.
+
         Returns
         -------
         Samples
@@ -1137,6 +1142,11 @@ class Samples(eqx.Module):
             ``lon_asc_node``, ``cos_i`` (replacing the four TI constants).
 
         """
+        if any(n in self.linear for n in _Z_NAMES):
+            return self.convert_parameterization(
+                source=AugmentedThieleInnesGaiaAstrometry(),
+                target=StandardGaiaAstrometry(),
+            )
         ti_names = ("ti_A", "ti_B", "ti_F", "ti_G")
         if not any(n in self.linear for n in ti_names):
             return self

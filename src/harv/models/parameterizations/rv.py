@@ -10,12 +10,15 @@ want alternative coordinate choices (e.g. ``(K, omega)`` vs
 ``(sqrt(e)*cos(omega), sqrt(e)*sin(omega))``).
 """
 
-__all__ = ("SqrtEccRV", "StandardRV")
+__all__ = ("SqrtEccRV", "StandardRV", "ThieleInnesRV")
 
 from typing import Any, final
 
+import equinox as eqx
 import jax
+import numpy as np
 import quaxed.numpy as jnp
+from jax.scipy.special import logsumexp
 from unxt import Q
 from unxt.quantity import AllowValue, ustrip
 
@@ -24,7 +27,10 @@ from harv.distributions import QuantityDistribution, joint
 from harv.kepler.orbits import ecc_omega_from_sqrte_cosw_sinw, rv_shape
 from harv.models._helpers import LinearPriorDist, NonlinearPriorDist, PriorDist
 from harv.models.extensions.base import ParamInfo
-from harv.models.parameterizations.base import AbstractParameterization
+from harv.models.parameterizations.base import (
+    AbstractParameterization,
+    LinearPosterior,
+)
 from harv.models.priors import HarvPrior
 from harv.models.priors._helpers import (
     _apply_overrides,
@@ -34,6 +40,19 @@ from harv.models.priors._helpers import (
 )
 from harv.stats import HalfNormalDisk, PeriodicUniform
 from harv.stats.eccentricity import HALF_NORMAL_ECC
+
+# Quadrature for ThieleInnesRV's E_post[1/K] (docs/spec.md §ThieleInnesRV), see
+# _inv_k_terms. numpy, not jax, so only the node values are fixed at import (as in
+# harv.stats.marginalized). 16 nodes a panel keep the log integral within 1e-8 of
+# adaptive quadrature for posterior std ratios up to 1e8 when m != 0. With m ~ 0 the
+# cancellation in det(S) dominates: within 1e-9 up to cond(S) = 1e8 (std ratio 1e4),
+# ~2e-8 at 1e12, ~1e-6 at 1e13, and capped by the 1e-14 eigenvalue floor beyond
+# (measured; tests/unit/models/test_thiele_innes_rv.py).
+_INV_K_GL_NODES, _INV_K_GL_WEIGHTS = np.polynomial.legendre.leggauss(16)
+_LN_INV_K_GL_WEIGHTS = np.log(_INV_K_GL_WEIGHTS)
+# Past the u where the exponent of the integrand exceeds this, it is < e^-40.
+_INV_K_CUT = 40.0
+_KCOSW_KSINW = ("rv_kcosw", "rv_ksinw")
 
 
 @final
@@ -360,3 +379,332 @@ class SqrtEccRV(AbstractParameterization):
             linear_priors=linear_priors,
             extension_priors=extension_priors,
         )
+
+
+@final
+class ThieleInnesRV(AbstractParameterization):
+    r"""RV parameterization with linear orbit amplitudes, the RV Thiele-Innes analogue.
+
+    Writes ``K [cos(omega + f) + e cos(omega)]`` as
+    ``rv_kcosw (cos f + e) - rv_ksinw sin f``, so ``arg_peri`` leaves the sampled
+    set (``docs/spec.md`` §ThieleInnesRV):
+
+        - Nonlinear: ``period``, ``eccentricity``, ``phase_peri`` (as in
+          :class:`StandardRV`)
+        - Linear:
+            - ``rv_kcosw``, ``rv_ksinw`` - ``K cos(omega)`` and ``K sin(omega)``
+            - ``v_sys`` - systemic velocity
+
+    The prior is exactly :class:`StandardRV`'s (Gaussian ``K`` of scale
+    ``sigma_K(P, e)``, uniform ``omega``). The amplitudes are marginalized under the
+    Gaussian reference ``N(0, sigma_K^2)`` each, and
+    :meth:`linear_log_prior_correction` and :meth:`sample_linear_posterior` turn
+    that into the physical prior exactly. Convert samples to ``(K, omega)`` with
+    ``Samples.convert_parameterization(source=ThieleInnesRV(), target=StandardRV())``.
+
+    Examples
+    --------
+    >>> from harv.models.parameterizations.rv import ThieleInnesRV
+    >>> [p.name for p in ThieleInnesRV().params()]
+    ['period', 'eccentricity', 'phase_peri', 'rv_kcosw', 'rv_ksinw', 'v_sys']
+    """
+
+    def params(self) -> tuple[ParamInfo, ...]:
+        """All parameters declared by this parameterization (nonlinear first)."""
+        return (
+            ParamInfo("period", "time"),
+            ParamInfo("eccentricity", ""),
+            ParamInfo("phase_peri", ""),
+            ParamInfo("rv_kcosw", "speed", linear=True),
+            ParamInfo("rv_ksinw", "speed", linear=True),
+            ParamInfo("v_sys", "speed", linear=True),
+        )
+
+    def eccentricity(self, nonlinear_values: dict[str, Any]) -> Any:
+        """Return the orbital eccentricity from nonlinear values."""
+        return nonlinear_values["eccentricity"]
+
+    def phase_peri(self, nonlinear_values: dict[str, Any]) -> Any:
+        """Return the periastron phase from nonlinear values."""
+        return nonlinear_values["phase_peri"]
+
+    def strip_nonlinear_for_design(
+        self, nonlinear_values: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Return nonlinear_values with units stripped for ``design_matrix``."""
+        d = dict(nonlinear_values)
+        d["eccentricity"] = ustrip(AllowValue, "", nonlinear_values["eccentricity"])
+        return d
+
+    def design_matrix(
+        self,
+        sin_f: jax.Array,
+        cos_f: jax.Array,
+        nonlinear_values: dict[str, Any],
+    ) -> jax.Array:
+        """Build the (n_obs, 3) design matrix: columns ``[cos f + e, -sin f, 1]``.
+
+        Parameters
+        ----------
+        sin_f
+            Sine of true anomaly (unit-stripped).
+        cos_f
+            Cosine of true anomaly (unit-stripped).
+        nonlinear_values
+            Must contain ``"eccentricity"`` (a unit-stripped scalar).
+
+        Returns
+        -------
+            Design matrix block, shape ``(n_obs, 3)``.
+        """
+        ecc = nonlinear_values["eccentricity"]
+        return jnp.column_stack([cos_f + ecc, -sin_f, jnp.ones_like(cos_f)])
+
+    def default_prior(
+        self,
+        *,
+        period_min: ScalarQTime | None = None,
+        period_max: ScalarQTime | None = None,
+        sigma_K0: ScalarQSpeed | None = None,
+        sigma_v0: ScalarQSpeed | None = None,
+        period_ref: ScalarQTime = Q(1.0, "yr"),
+        **kwargs: NonlinearPriorDist | LinearPriorDist,
+    ) -> "HarvPrior":
+        """Build a :class:`~harv.models.priors.HarvPrior` with sensible defaults.
+
+        As :meth:`StandardRV.default_prior` without ``arg_peri``, and with
+        ``rv_kcosw`` and ``rv_ksinw`` each getting the ``PeriodDependentKPrior``
+        that ``StandardRV`` puts on ``rv_semiamp``. Keep that pair zero-mean and of
+        equal scale: the prior correction reads ``rv_kcosw``'s scale as ``sigma_K``.
+
+        Examples
+        --------
+        >>> from unxt import Q
+        >>> from harv.models.parameterizations.rv import ThieleInnesRV
+        >>> prior = ThieleInnesRV().default_prior(
+        ...     period_min=Q(2.0, "day"),
+        ...     period_max=Q(1000.0, "day"),
+        ...     sigma_K0=Q(30.0, "km/s"),
+        ...     sigma_v0=Q(50.0, "km/s"),
+        ... )
+        >>> sorted(prior.linear_priors)
+        ['rv_kcosw', 'rv_ksinw', 'v_sys']
+        """
+        nonlinear: dict[str, NonlinearPriorDist] = {
+            "period": _make_period_prior(
+                period_min=period_min,
+                period_max=period_max,
+                period=kwargs.pop("period", None),
+            ),
+            "eccentricity": HALF_NORMAL_ECC,
+            "phase_peri": PeriodicUniform(0.0, 1.0),
+        }
+        if (_KCOSW_KSINW[0] in kwargs) != (_KCOSW_KSINW[1] in kwargs):
+            msg = (
+                "Override rv_kcosw and rv_ksinw together, with the same zero-mean "
+                "prior: ThieleInnesRV's K prior is isotropic in the amplitude plane."
+            )
+            raise TypeError(msg)
+        linear_priors: dict[str, LinearPriorDist] = {}
+        for name in _KCOSW_KSINW:
+            override = kwargs.pop(name, None)
+            linear_priors[name] = _make_rv_semiamp_prior(
+                rv_semiamp=override,
+                sigma_K0=None if override is not None else sigma_K0,
+                period_ref=period_ref,
+            )
+        linear_priors["v_sys"] = _make_vsys_prior(
+            v_sys=kwargs.pop("v_sys", None), sigma_v0=sigma_v0
+        )
+        extension_priors: dict[str, PriorDist] = {}
+        _apply_overrides(kwargs, nonlinear, linear_priors, extension_priors)
+        return HarvPrior(
+            nonlinear_priors=nonlinear,
+            linear_priors=linear_priors,
+            extension_priors=extension_priors,
+        )
+
+    @property
+    def applies_linear_prior_correction(self) -> bool:
+        """Always ``True``: the amplitudes' physical prior is not the reference."""
+        return True
+
+    def _required_marginalized(self) -> tuple[tuple[str, ...], str]:
+        """Both amplitudes: never the Rayleigh K prior (spec §ThieleInnesRV)."""
+        return _KCOSW_KSINW, _NOT_MARGINALIZED
+
+    def linear_log_prior_correction(
+        self, posterior: LinearPosterior
+    ) -> jax.Array | None:
+        r"""Exact log-evidence correction from the Gaussian reference to the K prior.
+
+        .. math::
+
+            \ln\left(\sqrt{2/\pi}\,\sigma_K\right) + \ln E_\mathrm{post}[1/K],
+            \qquad E_\mathrm{post}[1/K] = \sqrt{2/\pi} \int_0^\infty
+            \det(I + u^2 S)^{-1/2} e^{-u^2 m^T (I + u^2 S)^{-1} m / 2}\,du
+
+        with ``(m, S)`` the amplitudes' block of the conditional posterior and
+        ``sigma_K`` the reference scale of ``rv_kcosw`` (``docs/spec.md``
+        §ThieleInnesRV). ``None`` when neither amplitude is marginalized (both
+        fixed by ``Delta`` priors, the only such case the models let through);
+        raises when only one is.
+
+        Examples
+        --------
+        With no information in the data the correction vanishes:
+
+        >>> import jax.numpy as jnp
+        >>> from harv.models.parameterizations.base import LinearPosterior
+        >>> from harv.models.parameterizations.rv import ThieleInnesRV
+        >>> names = ("rv_kcosw", "rv_ksinw")
+        >>> post = LinearPosterior(
+        ...     names, jnp.zeros(2), 4 * jnp.eye(2), jnp.full(2, 2), jnp.zeros(2)
+        ... )
+        >>> bool(abs(ThieleInnesRV().linear_log_prior_correction(post)) < 1e-12)
+        True
+        """
+        if not set(_KCOSW_KSINW) & set(posterior.names):
+            return None
+        _, m, S, _, sigma_K = _amplitude_block(posterior)
+        _, terms = _inv_k_terms(m, S)
+        return jnp.log(2 / jnp.pi) + jnp.log(sigma_K) + logsumexp(terms)
+
+    def sample_linear_posterior(
+        self,
+        posterior: LinearPosterior,
+        key: jax.Array,
+        conditional_draw: jax.Array,
+        *,
+        use_mean: bool = False,
+    ) -> jax.Array | None:
+        """Exact draw (or mean) of the linear parameters under the K prior.
+
+        The posterior is a mixture over ``u`` of the reference conditional with
+        precision ``u^2`` added on the amplitudes, weighted by the integrand of
+        :meth:`linear_log_prior_correction`. Picks a quadrature node by weight, then
+        moves ``conditional_draw`` onto that component (Matheron's rule), which
+        conditions every linear parameter at once. ``None`` when neither amplitude
+        is marginalized.
+        """
+        if not set(_KCOSW_KSINW) & set(posterior.names):
+            return None
+        idx, m, S, B, _ = _amplitude_block(posterior)
+        u, terms = _inv_k_terms(m, S)
+
+        def shift(u_j: jax.Array, amp: jax.Array, eta: jax.Array) -> jax.Array:
+            # B (I + u^2 S)^-1 (u^2 amp + u eta)
+            return B @ jnp.linalg.solve(
+                jnp.eye(2) + u_j**2 * S, u_j**2 * amp + u_j * eta
+            )
+
+        if use_mean:
+            shifts = jax.vmap(shift, in_axes=(0, None, None))(u, m, jnp.zeros(2))
+            return conditional_draw - jax.nn.softmax(terms) @ shifts
+        key_node, key_eta = jax.random.split(key)
+        u_j = u[jax.random.categorical(key_node, terms)]
+        eta = jax.random.normal(key_eta, (2,), dtype=conditional_draw.dtype)
+        return conditional_draw - shift(u_j, conditional_draw[idx], eta)
+
+
+def _inv_k_terms(m: jax.Array, S: jax.Array) -> tuple[jax.Array, jax.Array]:
+    r"""Quadrature for :math:`\int_0^\infty g(u)\,du` in ThieleInnesRV's prior.
+
+    :math:`g(u) = \det(I + u^2 S)^{-1/2}
+    \exp(-\tfrac12 u^2 m^T (I + u^2 S)^{-1} m)`, with ``(m, S)`` the conditional
+    posterior of ``(rv_kcosw, rv_ksinw)``. ``g`` changes only near the scales
+    ``1/sqrt(eig S)`` and ``1/|m|`` (along each eigenvector), so Gauss-Legendre
+    panels go: in ``u`` below the smallest scale, where ``g`` is smooth from
+    ``g(0) = 1``; in ``ln u`` between consecutive scales; and in ``1/u`` above the
+    largest, where ``g u^2`` is smooth to ``u = inf``. The panel edges only place
+    nodes, so they carry no gradient. ``det S`` cancels for a highly correlated
+    ``S``, to ~``eps cond(S) / 4`` relative (no better in ``S``'s eigenbasis,
+    measured), so the smaller eigenvalue is floored at ``1e-14`` of the largest
+    variance (spec §ThieleInnesRV): a near-singular ``S`` gives a finite value and
+    gradient, capped rather than exact, and better-conditioned ``S`` are unbiased.
+
+    Returns the nodes ``u`` and the log of each node's term; the integral is
+    ``exp(logsumexp(terms))``.
+    """
+    # The eigenvalue floor (docstring), as a clamp on det below, not added to S.
+    floor = jax.lax.stop_gradient(1e-14 * jnp.max(jnp.abs(jnp.diagonal(S))) + 1e-300)
+    lam, vec = jnp.linalg.eigh(jax.lax.stop_gradient(S))
+    lam = jnp.maximum(lam, floor)
+    mu2 = (vec.T @ jax.lax.stop_gradient(m)) ** 2
+    x_lo = -0.5 * jnp.log(jnp.maximum(lam[-1], jnp.sum(mu2)))
+    # u^2 m^T (I + u^2 S)^-1 m >= mu_i^2 / (u^-2 + lam_i): past this it is > CUT.
+    excess = mu2 / (2 * _INV_K_CUT) - lam
+    x_cut = jnp.where(
+        excess > 0, -0.5 * jnp.log(jnp.where(excess > 0, excess, 1.0)), jnp.inf
+    )
+    x_hi = jnp.maximum(jnp.minimum(-0.5 * jnp.log(lam[0]), jnp.min(x_cut)), x_lo)
+    scales = jnp.concatenate([-0.5 * jnp.log(lam), -0.5 * jnp.log(mu2)])
+    edges = jnp.concatenate(
+        [x_lo[None], jnp.clip(jnp.sort(scales), x_lo, x_hi), x_hi[None]]
+    )
+
+    t = 0.5 * (1.0 + _INV_K_GL_NODES)  # the rule on [0, 1]
+    half = 0.5 * (edges[1:] - edges[:-1])
+    x = edges[:-1, None] + 2 * half[:, None] * t
+    u_lo = jnp.exp(x_lo) * t  # u in [0, u_lo]
+    u_hi = jnp.exp(x_hi) / t  # 1/u in [0, 1/u_hi]
+    u = jnp.concatenate([u_lo, jnp.exp(x).ravel(), u_hi])
+    # ln(weight * du/dvariable) per node
+    ln_jac = jnp.concatenate(
+        [
+            jnp.full_like(t, x_lo - jnp.log(2.0)),
+            (jnp.log(half)[:, None] + x).ravel(),
+            -x_hi - jnp.log(2.0) + 2 * jnp.log(u_hi),
+        ]
+    )
+    ln_w = jnp.tile(_LN_INV_K_GL_WEIGHTS, half.shape[0] + 2) + ln_jac
+
+    u2 = u**2
+    tr = S[0, 0] + S[1, 1]
+    det = jnp.maximum(S[0, 0] * S[1, 1] - S[0, 1] ** 2, floor * tr)
+    D = 1.0 + u2 * tr + u2**2 * det  # det(I + u^2 S)
+    # m^T adj(I + u^2 S) m, with adj(S) = tr(S) I - S for a 2x2
+    m_adj_m = S[1, 1] * m[0] ** 2 + S[0, 0] * m[1] ** 2 - 2 * S[0, 1] * m[0] * m[1]
+    quad = (m @ m + u2 * m_adj_m) / D
+    return jax.lax.stop_gradient(u), ln_w - 0.5 * u2 * quad - 0.5 * jnp.log(D)
+
+
+_NOT_MARGINALIZED = (
+    "ThieleInnesRV needs both rv_kcosw and rv_ksinw marginalized analytically under "
+    "Gaussian priors: its exact K prior is a correction to that marginalization, and "
+    "sampled amplitudes would get a Rayleigh K prior instead. Marginalize both (the "
+    "default with ThieleInnesRV.default_prior), or use StandardRV."
+)
+
+
+def _amplitude_block(
+    posterior: LinearPosterior,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """``(idx, m, S, B, sigma_K)``: amplitude indices, mean, cov, ``cov[:, idx]``.
+
+    Checks that both amplitudes are marginalized under one zero-mean Gaussian
+    reference prior of scale ``sigma_K``, the case the exact correction covers.
+    """
+    if not set(_KCOSW_KSINW) <= set(posterior.names):
+        raise ValueError(_NOT_MARGINALIZED)
+    if (
+        posterior.cov is None
+        or posterior.prior_scale is None
+        or posterior.prior_loc is None
+        or posterior.truncation is not None
+    ):
+        msg = (
+            "ThieleInnesRV's prior correction needs single, untruncated Gaussian "
+            "reference priors on every marginalized linear parameter."
+        )
+        raise NotImplementedError(msg)
+    idx = jnp.array([posterior.names.index(n) for n in _KCOSW_KSINW])
+    scale, loc = posterior.prior_scale[idx], posterior.prior_loc[idx]
+    B = posterior.cov[:, idx]
+    m = eqx.error_if(
+        posterior.mean[idx],
+        jnp.any(loc != 0) | (jnp.abs(scale[0] - scale[1]) > 1e-12 * scale[0]),
+        "ThieleInnesRV needs zero-mean Gaussian priors of equal scale on rv_kcosw "
+        "and rv_ksinw (the reference for its isotropic K prior).",
+    )
+    return idx, m, B[idx], B, scale[0]

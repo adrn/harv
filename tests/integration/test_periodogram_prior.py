@@ -112,7 +112,7 @@ class TestGaiaAcceptance:
             mu_delta=Q(-8.0, "mas/yr"),
             al_error=Q(0.5, "mas"),
         )
-        param = ThieleInnesGaiaAstrometry.from_data(data)
+        param = ThieleInnesGaiaAstrometry()
         scales = {
             "sigma_a0": Q(5.0, "AU"),
             "sigma_parallax": Q(50.0, "mas"),
@@ -134,10 +134,12 @@ class TestGaiaAcceptance:
 
         model = AlongScanAstrometryModel(parameterization=param)
         n_prior = 100_000
-        s_base = RejectionSampler(base, model).run(
+        # Small batches: the exact prior's quadrature runs per batch, and a
+        # 100k-row batch alone took ~9 GB on CI (4 workers share 16 GB).
+        s_base = RejectionSampler(base, model, batch_size=10_000).run(
             data, n_prior_samples=n_prior, key=jax.random.key(1)
         )
-        s_tail = RejectionSampler(tailored, model).run(
+        s_tail = RejectionSampler(tailored, model, batch_size=10_000).run(
             data, n_prior_samples=n_prior, key=jax.random.key(1)
         )
 

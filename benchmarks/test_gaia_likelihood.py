@@ -65,7 +65,7 @@ def _sampler(parameterization: str, data: Any) -> Any:
         param = hm.StandardGaiaAstrometry()
         orbit_names = ("semi_major_axis",)
     else:
-        param = ThieleInnesGaiaAstrometry.from_data(data)
+        param = ThieleInnesGaiaAstrometry()
         orbit_names = ("ti_A", "ti_B", "ti_F", "ti_G")
     return harv.RejectionSampler(
         param.default_prior(**prior_kwargs),

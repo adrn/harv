@@ -649,10 +649,29 @@ class TestParameterizationDefaultPriors:
 
     def test_thiele_innes_ti_override(self):
         custom = QD(dist.Normal(0.0, 1.0), "mas")
-        prior = ThieleInnesGaiaAstrometry().default_prior(
+        ti = {f"ti_{c}": custom for c in "ABFG"}
+        prior = ThieleInnesGaiaAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS, **ti)
+        assert all(prior.linear_priors[n] is custom for n in ti)
+        # The exact prior's reference is isotropic: all four or none.
+        with pytest.raises(TypeError, match="together"):
+            ThieleInnesGaiaAstrometry().default_prior(
+                **_DEFAULT_ASTRO_KWARGS, ti_A=custom
+            )
+        prior = ThieleInnesGaiaAstrometry(orientation_prior="gaussian").default_prior(
             **_DEFAULT_ASTRO_KWARGS, ti_A=custom
         )
         assert prior.linear_priors["ti_A"] is custom
+
+    @pytest.mark.parametrize(
+        ("orientation", "factor"), [("exact", 2**0.5), ("gaussian", 1.0)]
+    )
+    def test_thiele_innes_reference_scale(self, orientation, factor):
+        """The exact prior's reference is sqrt(2) sigma_a on each constant."""
+        prior = ThieleInnesGaiaAstrometry(orientation_prior=orientation).default_prior(
+            **_DEFAULT_ASTRO_KWARGS
+        )
+        sigma = prior.linear_priors["ti_A"].sigma_a0
+        assert float(sigma / _DEFAULT_ASTRO_KWARGS["sigma_a0"]) == pytest.approx(factor)
 
     def test_abstract_default_prior_raises(self):
         """The base-class stub raises NotImplementedError."""
@@ -885,7 +904,7 @@ class TestScaleParallaxValidation:
 
 _GAIA_PARAMETERIZATIONS = [
     hm.StandardGaiaAstrometry(),
-    ThieleInnesGaiaAstrometry(apply_jacobian_correction=False),
+    ThieleInnesGaiaAstrometry(orientation_prior="gaussian"),
 ]
 
 

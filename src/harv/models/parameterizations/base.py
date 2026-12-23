@@ -6,10 +6,10 @@ nonlinear parameter values.  Concrete subclasses implement :meth:`params` and
 :meth:`design_matrix`; the linear/nonlinear split is derived automatically.
 """
 
-__all__ = ("AbstractParameterization",)
+__all__ = ("AbstractParameterization", "LinearPosterior")
 
 from abc import abstractmethod
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import equinox as eqx
 import jax
@@ -18,6 +18,45 @@ from harv.models.extensions.base import ParamInfo
 
 if TYPE_CHECKING:
     from harv.models.priors import HarvPrior
+    from harv.stats.marginalized import ResolvedLinearPrior
+
+
+class LinearPosterior(NamedTuple):
+    """Gaussian conditional posterior of the marginalized linear parameters.
+
+    What the prior-correction hooks of :class:`AbstractParameterization` receive:
+    the posterior of the linear parameters given the data and the nonlinear values,
+    under the *reference* prior the analytic marginalization used (``docs/spec.md``
+    §`AbstractParameterization`). Values are unit-stripped, in the model's
+    linear-parameter units.
+
+    ``cov``, ``prior_scale`` and ``prior_loc`` are ``None`` unless the reference
+    prior is a single Gaussian. When that Gaussian is truncated, ``truncation`` holds
+    the resolved reference prior (its box) and ``mean``, ``cov`` describe the
+    *untruncated* Gaussian, the conditional being that Gaussian restricted to the box.
+
+    Examples
+    --------
+    >>> import jax.numpy as jnp
+    >>> from harv.models.parameterizations.base import LinearPosterior
+    >>> post = LinearPosterior(("a", "b"), jnp.zeros(2), jnp.eye(2), jnp.ones(2))
+    >>> post.names
+    ('a', 'b')
+    """
+
+    names: tuple[str, ...]
+    """Names of the marginalized linear parameters, in column order."""
+    mean: jax.Array
+    """``(k,)`` conditional mean (the mixture mean for a mixture prior, the
+    untruncated Gaussian's when ``truncation`` is set)."""
+    cov: jax.Array | None
+    """``(k, k)`` conditional covariance (untruncated when ``truncation`` is set)."""
+    prior_scale: jax.Array | None
+    """``(k,)`` standard deviations of the reference Gaussian prior."""
+    prior_loc: jax.Array | None = None
+    """``(k,)`` means of the reference Gaussian prior."""
+    truncation: "ResolvedLinearPrior | None" = None
+    """The reference prior when it is a single truncated Gaussian, else ``None``."""
 
 
 class AbstractParameterization(eqx.Module):
@@ -100,26 +139,25 @@ class AbstractParameterization(eqx.Module):
 
     def linear_log_prior_correction(
         self,
-        linear_map: dict[str, jax.Array],  # noqa: ARG002
+        posterior: LinearPosterior,  # noqa: ARG002
     ) -> jax.Array | None:
         """Optional log-prior correction added to the marginal log-likelihood.
 
-        Called with the conditional-mean linear-parameter values (unit-stripped,
-        in the model's observation units) after Gaussian marginalization.  Returns
-        ``None`` (no correction) by default.
+        Called after Gaussian marginalization, with the conditional posterior of the
+        marginalized linear parameters under the reference prior. Returns ``None``
+        (no correction) by default; only called when
+        :attr:`applies_linear_prior_correction` is ``True``.
 
-        Non-trivial only when the parameterization's linear parameters are not the
-        natural physical parameters — for example, Thiele-Innes constants
-        ``(A, B, F, G)`` instead of the Campbell elements
-        ``(a_0, ω, Ω, cos i)``.  In that case the Jacobian of the change of
-        variables must be applied to recover the correct posterior when priors
-        are specified in the physical (Campbell) space.
+        Non-trivial when the parameterization's linear parameters are not the
+        natural physical ones and the physical prior is not the Gaussian reference:
+        the Thiele-Innes constants of
+        :class:`~harv.models.parameterizations.gaia.ThieleInnesGaiaAstrometry`, or the
+        amplitudes of :class:`~harv.models.parameterizations.rv.ThieleInnesRV`.
 
         Parameters
         ----------
-        linear_map : dict[str, jax.Array]
-            Conditional-mean values of the marginalized linear parameters,
-            keyed by parameter name.
+        posterior
+            Conditional posterior of the marginalized linear parameters.
 
         Returns
         -------
@@ -128,6 +166,47 @@ class AbstractParameterization(eqx.Module):
             ``None`` if no correction is needed.
         """
         return None
+
+    def sample_linear_posterior(
+        self,
+        posterior: LinearPosterior,  # noqa: ARG002
+        key: jax.Array,  # noqa: ARG002
+        conditional_draw: jax.Array,  # noqa: ARG002
+        *,
+        use_mean: bool = False,  # noqa: ARG002
+    ) -> jax.Array | None:
+        """Optional draw of the linear parameters under the corrected prior.
+
+        The sampling counterpart of :meth:`linear_log_prior_correction`. Returns
+        ``None`` by default, and the caller keeps ``conditional_draw``, a draw (or
+        with ``use_mean=True`` the mean) of the reference-prior conditional.
+
+        Parameters
+        ----------
+        posterior
+            Conditional posterior of the marginalized linear parameters.
+        key
+            PRNG key, independent of the one that drew ``conditional_draw``.
+        conditional_draw
+            ``(k,)`` draw from the reference-prior conditional (its mean when
+            ``use_mean``), for implementations that transform it.
+        use_mean
+            Return the posterior mean instead of a draw.
+
+        Returns
+        -------
+        jax.Array or None
+            ``(k,)`` linear-parameter values in ``posterior.names`` order, or
+            ``None`` to keep ``conditional_draw``.
+        """
+        return None
+
+    def _required_marginalized(self) -> tuple[tuple[str, ...], str]:
+        """Linear names the prior correction needs marginalized, and the error text.
+
+        ``((), "")`` by default. See :func:`_require_amplitudes_marginalized`.
+        """
+        return (), ""
 
     @property
     def applies_linear_prior_correction(self) -> bool:
@@ -138,3 +217,45 @@ class AbstractParameterization(eqx.Module):
         parameters (spec §Tied linear parameters). ``False`` by default.
         """
         return False
+
+
+def _require_amplitudes_marginalized(
+    parameterization: AbstractParameterization,
+    marginalized_names: tuple[str, ...],
+    delta_fixed: tuple[str, ...] = (),
+) -> None:
+    """Raise unless ``parameterization``'s prior correction can apply.
+
+    A parameterization whose exact prior is a correction to the Gaussian
+    marginalization (``ThieleInnesRV``, ``ThieleInnesGaiaAstrometry``) needs the
+    corrected linear parameters marginalized; sampled or given ones would silently
+    get the reference prior instead (spec §ThieleInnesRV,
+    §ThieleInnesGaiaAstrometry). The one exception is all of them fixed by
+    ``Delta`` priors (``delta_fixed``), which needs no prior on them. Called on the
+    marginalized set actually built (``_build_marg_blocks``, which every
+    marginalized path goes through), with ``()`` where nothing is marginalized, and
+    on the requested names in auto mode, where that names the common cause sooner;
+    a no-op for every other parameterization.
+    """
+    names, msg = parameterization._required_marginalized()
+    if not set(names) <= set(marginalized_names) and not set(names) <= set(delta_fixed):
+        raise ValueError(msg)
+
+
+def _require_linear_priors(
+    parameterization: AbstractParameterization, linear_priors: dict | None
+) -> None:
+    """Raise if ``parameterization``'s exact prior would go without ``linear_priors``.
+
+    Its exact prior is a correction to marginalizing its linear parameters, which
+    needs priors; without them the result would silently carry no prior on them.
+    A no-op with priors, and for every other parameterization.
+    """
+    if linear_priors is None and parameterization.applies_linear_prior_correction:
+        msg = (
+            f"{type(parameterization).__name__}'s exact prior needs its linear "
+            "parameters marginalized, which cannot be done without linear_priors: "
+            "pass linear_priors, or use marginalized_names=() for the bare "
+            "likelihood at the given linear values."
+        )
+        raise ValueError(msg)

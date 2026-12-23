@@ -19,6 +19,7 @@ from harv.models.parameterizations import (
     FourierRV,
     StandardGaiaAstrometry,
     StandardRV,
+    ThieleInnesRV,
 )
 from harv.models.extensions import (
     FrameOffset,
@@ -54,6 +55,7 @@ __all__ = (
     "RVModel",
     "StandardGaiaAstrometry",
     "StandardRV",
+    "ThieleInnesRV",
     "default_sb2_prior",
     "null_model",
     "parameterizations",

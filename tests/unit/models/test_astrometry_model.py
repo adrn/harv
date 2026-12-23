@@ -13,8 +13,20 @@ import harv.models as hm
 from harv.data import AlongScanAstrometryData
 from harv.kepler.orbits import thiele_innes_unit
 from harv.models.astrometry import AlongScanAstrometryModel
+from harv.models.parameterizations.base import LinearPosterior
 from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
 from harv.simulate.astrometry import simulate_gaia_epoch_astrometry
+
+
+def _post(linear_map):
+    """A mean-only LinearPosterior, all the Thiele-Innes Jacobian reads."""
+    names = tuple(linear_map)
+    mean = (
+        jnp.stack([jnp.asarray(linear_map[n]) for n in names])
+        if names
+        else jnp.zeros(0)
+    )
+    return LinearPosterior(names, mean, None, None)
 
 
 def _make_astro_data(n_obs=50):
@@ -409,7 +421,7 @@ class TestMarginalizedLikelihoodMatchesDenseOracle:
 
         lp_dense, mean_dense = self._dense(model, nl, data, prior, marg)
         correction = param.linear_log_prior_correction(
-            dict(zip(marg, mean_dense, strict=True))
+            _post(dict(zip(marg, mean_dense, strict=True)))
         )
         expected = lp_dense if correction is None else lp_dense + correction
         assert jnp.allclose(mean, mean_dense, rtol=1e-9, atol=1e-9)
@@ -419,13 +431,10 @@ class TestMarginalizedLikelihoodMatchesDenseOracle:
         marg = ("ra0", "dec0", "pmra", "pmdec", "semi_major_axis")
         self._check(hm.StandardGaiaAstrometry(), _nl_values(), self._prior(marg), marg)
 
-    @pytest.mark.parametrize("correct", [False, True])
-    def test_thiele_innes(self, correct):
-        param = (
-            ThieleInnesGaiaAstrometry(a_floor=0.01, apply_jacobian_correction=True)
-            if correct
-            else ThieleInnesGaiaAstrometry()
-        )
+    def test_thiele_innes(self):
+        # The Gaussians are the prior here; the exact prior's correction is tested
+        # against brute force in test_thiele_innes_exact.py.
+        param = ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
         marg = ("ra0", "dec0", "pmra", "pmdec", "ti_A", "ti_B", "ti_F", "ti_G")
         nl = {"period": Q(300.0, "day"), "eccentricity": 0.6, "phase_peri": 0.2}
         self._check(param, nl, self._prior(marg), marg)
@@ -453,17 +462,29 @@ class TestScaleParallaxMarginalizesParallaxExactly:
         )
 
     @pytest.mark.parametrize(
-        ("param", "nl"),
+        ("param", "nl", "atol"),
         [
-            (hm.StandardGaiaAstrometry(), {**_nl_values(), "period": Q(1.0, "yr")}),
+            (
+                hm.StandardGaiaAstrometry(),
+                {**_nl_values(), "period": Q(1.0, "yr")},
+                1e-8,
+            ),
+            (
+                ThieleInnesGaiaAstrometry(orientation_prior="gaussian"),
+                {"period": Q(1.0, "yr"), "eccentricity": 0.3, "phase_peri": 0.2},
+                1e-8,
+            ),
+            # The exact prior's truncated-reference path against its plain one,
+            # each to its (U, V) quadrature's accuracy.
             (
                 ThieleInnesGaiaAstrometry(),
                 {"period": Q(1.0, "yr"), "eccentricity": 0.3, "phase_peri": 0.2},
+                1e-5,
             ),
         ],
-        ids=["standard", "thiele-innes"],
+        ids=["standard", "thiele-innes", "thiele-innes-exact"],
     )
-    def test_matches_quadrature_over_parallax(self, param, nl):
+    def test_matches_quadrature_over_parallax(self, param, nl, atol):
         data, _ = simulate_gaia_epoch_astrometry(
             seed=11,
             n_obs=40,
@@ -494,7 +515,9 @@ class TestScaleParallaxMarginalizesParallaxExactly:
         # The integrand is smooth and ~0 at both ends, where the trapezoid rule
         # reduces to a plain sum.
         grid = jnp.linspace(0.0, 60.0, 30_001)
-        ln_f = jax.jit(jax.vmap(ln_integrand))(grid)
+        # In batches: vmapping the exact prior's quadrature over all 30k points
+        # at once took several GB.
+        ln_f = jax.jit(lambda g: jax.lax.map(ln_integrand, g, batch_size=1_000))(grid)
         numeric = jax.scipy.special.logsumexp(ln_f) + jnp.log(grid[1] - grid[0])
 
-        assert float(analytic) == pytest.approx(float(numeric), rel=1e-9, abs=1e-8)
+        assert float(analytic) == pytest.approx(float(numeric), rel=1e-9, abs=atol)

@@ -21,7 +21,7 @@ from harv.models.parameterizations.gaia import (
     StandardGaiaAstrometry,
     ThieleInnesGaiaAstrometry,
 )
-from harv.models.parameterizations.rv import SqrtEccRV, StandardRV
+from harv.models.parameterizations.rv import SqrtEccRV, StandardRV, ThieleInnesRV
 from harv.samplers import convert_parameterization
 from harv.samplers.samples import Samples
 
@@ -184,6 +184,58 @@ class TestConvertRV:
         out_nl, out_lin = jax.vmap(fn)(nl, lin)
         assert out_nl["sqrte_cosw"].shape == (2,)
         assert out_lin["v_sys"].shape == (2,)
+
+
+class TestConvertThieleInnesRV:
+    def test_to_standard(self):
+        nl = {k: v for k, v in _rv_nonlinear().items() if k != "arg_peri"}
+        lin = {
+            "rv_kcosw": Q(jnp.array([3.0, -1.0]), "km/s"),
+            "rv_ksinw": Q(jnp.array([4.0, -1.0]), "km/s"),
+            "v_sys": Q(jnp.array([0.0, 1.0]), "km/s"),
+            "jitter": Q(jnp.array([0.2, 0.3]), "km/s"),
+        }
+        out_nl, out_lin = convert_parameterization(
+            nl, lin, source=ThieleInnesRV(), target=StandardRV()
+        )
+        assert jnp.allclose(
+            out_lin["rv_semiamp"].ustrip("km/s"), jnp.array([5.0, 2**0.5])
+        )
+        # atan2 gives (-pi, pi]; wrapped into StandardRV's [0, 2pi) prior range
+        assert jnp.allclose(
+            out_nl["arg_peri"].ustrip("rad"),
+            jnp.array([jnp.arctan2(4.0, 3.0), 1.25 * jnp.pi]),
+        )
+        assert set(out_lin) == {"rv_semiamp", "v_sys", "jitter"}
+        assert set(out_nl) == {"period", "eccentricity", "phase_peri", "arg_peri"}
+
+    def test_round_trip_recovers_inputs(self):
+        nl, lin = _rv_nonlinear(), _rv_linear()
+        ti_nl, ti_lin = convert_parameterization(
+            nl, lin, source=StandardRV(), target=ThieleInnesRV()
+        )
+        assert set(ti_lin) == {"rv_kcosw", "rv_ksinw", "v_sys"}
+        assert "arg_peri" not in ti_nl
+        back_nl, back_lin = convert_parameterization(
+            ti_nl, ti_lin, source=ThieleInnesRV(), target=StandardRV()
+        )
+        for key in nl:
+            assert jnp.allclose(back_nl[key].value, nl[key].value, atol=1e-12)
+        for key in lin:
+            assert jnp.allclose(back_lin[key].value, lin[key].value, atol=1e-12)
+
+    def test_under_jit(self):
+        nl, lin = _rv_nonlinear(), _rv_linear()
+        fn = jax.jit(
+            lambda n, ln: convert_parameterization(
+                n, ln, source=StandardRV(), target=ThieleInnesRV()
+            )
+        )
+        _, out_lin = fn(nl, lin)
+        assert jnp.allclose(
+            out_lin["rv_kcosw"].value,
+            lin["rv_semiamp"].value * jnp.cos(nl["arg_peri"].value),
+        )
 
 
 class TestConvertGaia:
@@ -379,7 +431,7 @@ class TestConvertGaia:
         ti_B = a * B_u
         ti_F = a * F_u
         ti_G = a * G_u
-        ti_X = ThieleInnesGaiaAstrometry(apply_jacobian_correction=False).design_matrix(
+        ti_X = ThieleInnesGaiaAstrometry(orientation_prior="gaussian").design_matrix(
             sin_f,
             cos_f,
             dt,

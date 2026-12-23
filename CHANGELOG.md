@@ -7,14 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Upcoming features and fixes
-
 ### Added
 
 - `MultiSurveyJitter` extension for a separate jitter term per instrument in multi-survey fits, with `MultiSurveyJitter.from_source_data` and `MultiSurveyJitter.priors` helpers. `plot_rv` uses each instrument's own jitter for its error bars.
 - `build_instrument_index` helper and `SourceData.instrument_index_by_type` for building the per-observation instrument index.
 - New section in the RV tutorial on multi-survey jitter.
 - `n_requested_samples` option on `RejectionSampler.run` and `run_with_samples`: draw the prior library in doubling chunks and stop once that many samples are accepted, like The Joker's `iterative_rejection_sample`.
+- `ThieleInnesRV`, a linear RV parameterization: the amplitudes `rv_kcosw`, `rv_ksinw` and `v_sys` are linear, so only `period`, `eccentricity` and `phase_peri` are sampled. Its prior is exactly `StandardRV`'s (half-normal `K` with the period-dependent scale, uniform `arg_peri`), applied as an exact correction to a Gaussian reference prior on the amplitudes, and posterior draws are exact. Convert to and from `StandardRV` with `harv.samplers.conversion` (`samples.convert_parameterization`). It needs both amplitudes marginalized: sampling them, `numpyro_model(..., marginalized=False)`, or an `extra_model` that leaves either amplitude unset and unmarginalized (with or without linear priors), raises `ValueError`. A near-singular amplitude covariance is floored at `10⁻¹⁴` of its largest variance, so the correction stays finite.
+- `AugmentedThieleInnesGaiaAstrometry`, a third Gaia parameterization with the same prior as `StandardGaiaAstrometry` and `ThieleInnesGaiaAstrometry`. It samples the two mixture variables of the exact orientation prior (`ti_u_mixture`, `ti_v_mixture`) instead of integrating them, so a likelihood call costs as much as a plain Gaussian marginalization, with five sampled parameters instead of three. Its linear orbit amplitudes are the circular components of the Thiele-Innes constants (`ti_z_plus_real`, `ti_z_plus_imag`, `ti_z_minus_real`, `ti_z_minus_imag`). Convert its samples to `ThieleInnesGaiaAstrometry` or `StandardGaiaAstrometry` with `samples.convert_parameterization`.
+- `MixtureScaledSemiMajorAxisPrior`, the amplitude prior of `AugmentedThieleInnesGaiaAstrometry`: `PeriodDependentSemiMajorAxisPrior` with its scale multiplied by `U √V` or `U √(1 − V)`.
+- `LinearPosterior` and a wider prior-correction hook on `AbstractParameterization`: `linear_log_prior_correction` now receives the full Gaussian conditional posterior (a `LinearPosterior`) instead of its mean, and the new `sample_linear_posterior` draws the linear parameters under the corrected prior.
+
+### Changed
+
+- **Breaking:** `ThieleInnesGaiaAstrometry` now applies the exact physical prior by default: uniform `arg_peri` and `lon_asc_node`, isotropic inclination (uniform `cos_i`) and a half-normal `semi_major_axis`, the same prior as `StandardGaiaAstrometry`. The new `orientation_prior` argument selects it: `"exact"` (the default) or `"gaussian"`, the old default. Before, the correction was off by default and only reachable through `from_data` or by setting `a_floor`. The old correction was an approximation evaluated at the conditional mean; the new one integrates the prior exactly, so the two parameterizations now give the same evidence.
+  - Evidence values change: by about 2-3 in ln Z relative to the old approximate correction, and by up to several relative to the plain Gaussian prior on the Thiele-Innes constants. Posterior orbit samples change accordingly.
+  - To keep the old Gaussian-prior behavior, pass `ThieleInnesGaiaAstrometry(orientation_prior="gaussian")`.
+  - The correction is a fixed ~4.4·10³-node quadrature, within 10⁻⁴ nats of brute force even for strong correlations between the constants and orbits many `sigma_a0` out. It makes a Thiele-Innes likelihood evaluation about 15 times costlier in a large `vmap` (the rejection sampler) and its gradient about 8 times. `orientation_prior="gaussian"` is as fast as before but keeps the Gaussian prior; `AugmentedThieleInnesGaiaAstrometry` is as fast with the exact prior.
+  - With the correction on, all four `ti_*` constants must be marginalized under the default zero-mean, equal-scale Gaussian priors. Sampling any of them, `numpyro_model(..., marginalized=False)`, an `extra_model` that leaves some unset and unmarginalized, or overriding only some of the four priors now raises (`ValueError` / `TypeError`) instead of silently using the Gaussian prior. A mixture prior on any marginalized parameter, or more than one truncated one, raises `NotImplementedError`.
+  - In a `JointModel` with shared or tied linear parameters, at most one component may apply a prior correction, and nothing may be tied into such a component (`NotImplementedError`). Since the correction is now on by default, this applies to `ThieleInnesGaiaAstrometry` components unless they pass `orientation_prior="gaussian"`.
+- Explicit evaluation without `linear_priors`, for every parameterization (these used to give wrong results without an error):
+  - `log_prob` uses the linear values in the values dict when `linear_values` is not given. It used to ignore them and use 0.
+  - Through `JointModel` it uses each component's values, shared ones included, instead of 0 for all, and applies the model's default ties: `JointModel.for_rv_and_gaia(...).log_prob(values, data, marginalized_names=())` uses `K = c a` instead of the given (or a zero) `K`.
+
+### Fixed
+
+- A truncated linear prior whose box lies far in the upper tail of the prior or of the conditional posterior (e.g. a positive parallax whose conditional mean is tens of σ below 0) no longer gives `log_prob = -inf` or NaN gradients: the box mass is now computed in the tail away from the mass, so it stays finite down to ~`e^-10^299`, and a box with no mass is `-inf` with a finite gradient, never NaN. Draws there were rejected outright before; they now get their (tiny) correct weight.
+
+### Removed
+
+- The `apply_jacobian_correction` argument of `ThieleInnesGaiaAstrometry` (in v0.2.0): use `orientation_prior` instead, `"exact"` for `True` and `"gaussian"` for `False`. Passing the old name raises `TypeError`.
+- `ThieleInnesGaiaAstrometry.from_data`: use `ThieleInnesGaiaAstrometry()` (or `ThieleInnesGaiaAstrometry(orientation_prior="gaussian")`). The exact prior derives nothing from the data.
+- The `a_floor`, `sin2i_floor` and `log_uniform_in_a` arguments of `ThieleInnesGaiaAstrometry`. They configured the old approximate correction; the exact prior needs no floors. Drop them from constructor calls.
 
 ## [0.2.0] - (XXXX-XX-XX)
 

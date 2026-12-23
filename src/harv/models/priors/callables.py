@@ -1,15 +1,17 @@
 """Custom prior distributions and callables that produce numpyro distributions."""
 
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, final
 
 import equinox as eqx
 import numpyro.distributions as dist
 from unxt import ustrip
+from unxt.quantity import AllowValue
 
 from harv.custom_types import ScalarQAngle, ScalarQLength, ScalarQSpeed, ScalarQTime
 from harv.distributions import QuantityDistribution
 
 __all__ = (
+    "MixtureScaledSemiMajorAxisPrior",
     "ParallaxDependentProperMotionPrior",
     "PeriodDependentKPrior",
     "PeriodDependentSemiMajorAxisPrior",
@@ -285,6 +287,82 @@ class PeriodDependentSemiMajorAxisPrior(eqx.Module):
             dist.Normal(loc=0.0, scale=ustrip(out_unit, sigma_angular)),
             out_unit,
         )
+
+
+@final
+class MixtureScaledSemiMajorAxisPrior(eqx.Module):
+    r"""Thiele-Innes amplitude prior of the exact orientation prior's scale mixture.
+
+    :class:`~harv.models.parameterizations.AugmentedThieleInnesGaiaAstrometry`
+    samples the mixture variables :math:`U \sim {\rm Uniform}(0, 1)`
+    (``ti_u_mixture``) and :math:`V \sim {\rm Beta}(1/2, 1/2)` (``ti_v_mixture``);
+    given them, the real and imaginary parts of :math:`z_\pm` are Gaussian with
+    scale
+
+    .. math::
+
+        \sigma_a U \sqrt{V} \;(z_+), \qquad \sigma_a U \sqrt{1 - V} \;(z_-),
+
+    where :math:`\sigma_a` is ``base``'s width
+    (:class:`PeriodDependentSemiMajorAxisPrior`). Averaged over :math:`(U, V)` this
+    is the isotropic orbit with a half-normal :math:`a_0` of scale :math:`\sigma_a`
+    (``docs/spec.md`` §AugmentedThieleInnesGaiaAstrometry).
+
+    Parameters
+    ----------
+    base
+        The prior whose scale is multiplied.
+    pair
+        ``"plus"`` (scale times :math:`U \sqrt{V}`) or ``"minus"`` (times
+        :math:`U \sqrt{1 - V}`).
+
+    Notes
+    -----
+    This class implements the ``LinearPriorCallable`` protocol. ``requires`` is
+    ``base``'s plus ``ti_u_mixture`` and ``ti_v_mixture``.
+
+    Examples
+    --------
+    >>> from unxt import Q
+    >>> from harv.models.priors.callables import (
+    ...     MixtureScaledSemiMajorAxisPrior, PeriodDependentSemiMajorAxisPrior,
+    ... )
+    >>> base = PeriodDependentSemiMajorAxisPrior(
+    ...     sigma_a0=Q(1.0, "AU"), period_ref=Q(1.0, "yr"),
+    ...     scale_parallax=Q(10.0, "mas"),
+    ... )
+    >>> prior = MixtureScaledSemiMajorAxisPrior(base, pair="minus")
+    >>> prior.requires
+    ('period', 'eccentricity', 'ti_u_mixture', 'ti_v_mixture')
+    >>> qd = prior({
+    ...     "period": Q(1.0, "yr"), "eccentricity": 0.1,
+    ...     "ti_u_mixture": 0.5, "ti_v_mixture": 0.75,
+    ... })
+    >>> float(qd.distribution.scale)  # 10 mas * 0.5 * sqrt(0.25)
+    2.5
+    """
+
+    base: PeriodDependentSemiMajorAxisPrior
+    pair: Literal["plus", "minus"] = eqx.field(static=True, default="plus")
+
+    def __check_init__(self) -> None:
+        if self.pair not in ("plus", "minus"):
+            msg = f'pair must be "plus" or "minus", got {self.pair!r}.'
+            raise ValueError(msg)
+
+    @property
+    def requires(self) -> tuple[str, ...]:
+        """Parameter values this prior reads; see ``pinned_linear_names``."""
+        return (*self.base.requires, "ti_u_mixture", "ti_v_mixture")
+
+    def __call__(self, params: dict[str, Any]) -> QuantityDistribution:
+        """Return ``base``'s prior with its scale multiplied by the mixture factor."""
+        qd = self.base(params)
+        u = ustrip(AllowValue, "", params["ti_u_mixture"])
+        v = ustrip(AllowValue, "", params["ti_v_mixture"])
+        frac = v if self.pair == "plus" else 1.0 - v
+        scale = qd.distribution.variance**0.5 * u * frac**0.5
+        return QuantityDistribution(dist.Normal(loc=0.0, scale=scale), qd.unit)
 
 
 class ParallaxDependentProperMotionPrior(eqx.Module):

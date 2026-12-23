@@ -28,6 +28,7 @@ __all__ = (
     "SqrtEccRV",
     "StandardGaiaAstrometry",
     "StandardRV",
+    "ThieleInnesRV",
     # Extensions
     "AbstractExtension",
     "FrameOffset",
@@ -97,6 +98,7 @@ from harv.models import (
     RVModel,
     StandardGaiaAstrometry,
     StandardRV,
+    ThieleInnesRV,
     HarvPrior,
     tied,
 )
