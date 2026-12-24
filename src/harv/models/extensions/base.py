@@ -13,15 +13,12 @@ This module defines:
 __all__ = ("AbstractExtension", "ParamInfo")
 
 from abc import abstractmethod
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import equinox as eqx
 import jax
 
 from harv.data import AbstractData
-
-if TYPE_CHECKING:
-    from harv.models.parameterizations.base import LinearPosterior
 
 
 class ParamInfo(eqx.Module):
@@ -78,13 +75,6 @@ class AbstractExtension(eqx.Module):
     Subclasses must implement :meth:`extra_params`. The design-matrix and
     covariance hooks have default no-op implementations that return their input
     unchanged.
-
-    The prior-correction hooks (:attr:`applies_linear_prior_correction`,
-    :meth:`linear_log_prior_correction`, :meth:`sample_linear_posterior`) mirror
-    :class:`~harv.models.parameterizations.base.AbstractParameterization`'s, for
-    extensions whose linear parameters carry an exact prior of their own
-    (:class:`~harv.models.extensions.KeplerianCompanion`). They are no-ops by
-    default.
 
     Plot-specific behavior is handled privately by plotting helpers rather than
     through this base extension API.
@@ -150,42 +140,3 @@ class AbstractExtension(eqx.Module):
             unchanged if not applicable.
         """
         return cov
-
-    @property
-    def applies_linear_prior_correction(self) -> bool:
-        """Whether this extension's linear parameters carry a prior correction.
-
-        ``False`` by default. See
-        :attr:`~harv.models.parameterizations.base.AbstractParameterization.applies_linear_prior_correction`.
-        """
-        return False
-
-    def linear_log_prior_correction(
-        self,
-        posterior: "LinearPosterior",  # noqa: ARG002
-    ) -> jax.Array | None:
-        """Log-prior correction for this extension's linear parameters.
-
-        ``None`` (no correction) by default. See
-        :meth:`~harv.models.parameterizations.base.AbstractParameterization.linear_log_prior_correction`.
-        """
-        return None
-
-    def sample_linear_posterior(
-        self,
-        posterior: "LinearPosterior",  # noqa: ARG002
-        key: jax.Array,  # noqa: ARG002
-        conditional_draw: jax.Array,  # noqa: ARG002
-        *,
-        use_mean: bool = False,  # noqa: ARG002
-    ) -> jax.Array | None:
-        """Draw of the linear parameters under this extension's corrected prior.
-
-        ``None`` (keep ``conditional_draw``) by default. See
-        :meth:`~harv.models.parameterizations.base.AbstractParameterization.sample_linear_posterior`.
-        """
-        return None
-
-    def _required_marginalized(self) -> tuple[tuple[str, ...], str]:
-        """Linear names the prior correction needs marginalized, and the error text."""
-        return (), ""

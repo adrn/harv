@@ -12,7 +12,7 @@ __all__ = (
 )
 
 import itertools
-from typing import Any, NamedTuple, final
+from typing import Any, NamedTuple, cast, final
 
 import equinox as eqx
 import jax
@@ -93,11 +93,8 @@ _Z_TO_TI = 2.0 * _TI_TO_Z.T
 # (tests/unit/models/test_thiele_innes_exact.py). Add a static accuracy field if
 # at-scale runs need the speed; AugmentedThieleInnesGaiaAstrometry is the fast path.
 _TI_N = 5
-_TI_GL = {
-    n: (0.5 * (1.0 + x), 0.5 * w)
-    for n in (_TI_N,)
-    for x, w in [np.polynomial.legendre.leggauss(n)]
-}
+_x, _w = np.polynomial.legendre.leggauss(_TI_N)
+_TI_GL = (0.5 * (1.0 + _x), 0.5 * _w)  # nodes, weights on [0, 1]
 _TI_K, _TI_PROBE_X = 48, (0.03, np.pi / 8, np.pi / 4, 3 * np.pi / 8, np.pi / 2 - 0.03)
 _TI_G_U, _TI_LEVELS_U, _TI_Y_SIG, _TI_Y_CUT = 4, (3.0,), 15.0, 45.0
 _TI_G_S, _TI_LEVELS_S, _TI_PEAK = 3, (2.0, 6.0, 15.0), (1.5, 3.5, 7.0)
@@ -1124,17 +1121,9 @@ def _ti_poly(K: jax.Array, dp: jax.Array, dm: jax.Array) -> jax.Array:
     return jnp.asarray(sum(K[j, k] * bp[j] * bm[k] for j in range(3) for k in range(3)))
 
 
-def _ti_box(prob: _TIProblem) -> tuple[ResolvedLinearPrior, int]:
-    """The truncation and the constrained index; only called when there is one."""
-    if prob.truncation is None or prob.c is None:  # pragma: no cover - guarded
-        msg = "no truncated reference parameter"
-        raise RuntimeError(msg)
-    return prob.truncation, prob.c
-
-
 def _ti_ln_box(prob: _TIProblem, mu: jax.Array, var: jax.Array) -> jax.Array:
     """Log mass inside the truncation box of ``N(mu, var)`` on the constrained one."""
-    t, c = _ti_box(prob)
+    t, c = cast("ResolvedLinearPrior", prob.truncation), cast("int", prob.c)
     # A node whose variance rounds to 0 is a point mass: 0 inside the box, -inf
     # outside. Its sd is replaced by 1 so the division adds no NaN gradient.
     pos = var > 0
@@ -1207,7 +1196,7 @@ def _ti_panels(
     Uniform in ``s`` where ``lin``, else in ``ln s`` (``0 < a``). Flat ``(k * n,)``
     outputs for ``k`` panels.
     """
-    t, w = _TI_GL[_TI_N]
+    t, w = _TI_GL
     lin = lin | (a <= 0)  # a panel from 0 is linear, whatever rounding said
     a, b, lin = a[:, None], b[:, None], lin[:, None]
     la, lb = jnp.log(jnp.where(lin, b, a)), jnp.log(b)  # log finite where a = 0
@@ -1305,7 +1294,7 @@ def _ti_outer(
     """
     m, S = prob.m, prob.S
     if prob.c is not None:
-        t, c = _ti_box(prob)
+        t, c = cast("ResolvedLinearPrior", prob.truncation), prob.c
         a, var = prob.cross[c], prob.cov[c, c]
         edge = jnp.clip(prob.mean[c], t.low[c], t.high[c])
         m = m + a * (edge - prob.mean[c]) / var
@@ -1516,6 +1505,6 @@ def _ti_sample(
         return draw
     col = prob.cov[:, c] - prob.cross @ solve(e_i, prob.cross[c])
     mu_c = prob.mean[c] - prob.cross[c] @ solve(e_i, prob.m)
-    t, _ = _ti_box(prob)
+    t = cast("ResolvedLinearPrior", prob.truncation)
     x_c = _trunc_normal_draw(key_c, mu_c, jnp.sqrt(col[c]), t.low[c], t.high[c])
     return draw + col / col[c] * (x_c - draw[c])

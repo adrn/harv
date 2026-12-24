@@ -140,18 +140,27 @@ def test_shared_mu_r_units_must_agree(setup):
             data, key=jax.random.key(0), n_prior_samples=100
         )
 
-    def comp(time_unit):
+
+def test_shared_extension_param_units_must_agree(setup):
+    _, data, linear = setup
+
+    def comp(obs_unit):
         return harv.AlongScanAstrometryModel(
             parameterization=FourierGaiaAstrometry(n_terms=0),
-            extensions=(harv.PerspectiveAcceleration(time_unit=time_unit),),
+            extensions=(harv.Jitter(obs_unit),),
         )
 
     mixed = harv.JointModel(
-        components={"a": comp("yr"), "b": comp("day")},
-        shared_params=("mu_r",),
+        components={"a": comp("mas"), "b": comp("arcsec")},
+        shared_params=("jitter",),
         shared_linear_params=("parallax",),
     )
+    prior = harv.HarvPrior(
+        nonlinear_priors={},
+        linear_priors=linear,
+        extension_priors={"jitter": dist.HalfNormal(1.0)},
+    )
     with pytest.raises(ValueError, match="different units"):
-        harv.RejectionSampler(_prior(linear), mixed).run(
+        harv.RejectionSampler(prior, mixed).run(
             data, key=jax.random.key(0), n_prior_samples=100
         )

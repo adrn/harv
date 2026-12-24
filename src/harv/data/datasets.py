@@ -17,6 +17,7 @@ from typing import Any, ClassVar
 import equinox as eqx
 import numpy as np
 import quaxed.numpy as jnp
+from astropy.coordinates import position_angle
 from unxt import AbstractQuantity, Q
 from unxt.quantity import ustrip
 
@@ -180,25 +181,6 @@ def _gnomonic_mas(
     return float(ustrip("mas", Q(xi, "rad"))), float(ustrip("mas", Q(eta, "rad")))
 
 
-def _position_angle(ra1: float, dec1: float, ra2: float, dec2: float) -> float:
-    """Position angle (east of north, radians) of point 2 seen from point 1.
-
-    Examples
-    --------
-    >>> round(_position_angle(0.0, 0.0, 0.0, 0.1), 12)  # due north
-    0.0
-    >>> round(_position_angle(0.0, 0.0, 0.1, 0.0), 12)  # due east
-    1.570796326795
-    """
-    dra = ra2 - ra1
-    return float(
-        np.arctan2(
-            np.sin(dra) * np.cos(dec2),
-            np.cos(dec1) * np.sin(dec2) - np.sin(dec1) * np.cos(dec2) * np.cos(dra),
-        )
-    )
-
-
 class AlongScanAstrometryData(AbstractAstrometryData):
     """Along-scan epoch astrometry, with ``scan_angle`` in the Gaia convention.
 
@@ -324,7 +306,8 @@ class AlongScanAstrometryData(AbstractAstrometryData):
             )
             raise ValueError(msg)
         xi, eta = _gnomonic_mas(a1, d1, a2, d2)
-        phi = _position_angle(a2, d2, a1, d1) + np.pi - _position_angle(a1, d1, a2, d2)
+        back, forth = position_angle(a2, d2, a1, d1), position_angle(a1, d1, a2, d2)
+        phi = back.rad + np.pi - forth.rad
         phi = float(np.arctan2(np.sin(phi), np.cos(phi)))  # small, not ~2*pi
 
         al_unit, angle_unit = str(self.al_position.unit), str(self.scan_angle.unit)

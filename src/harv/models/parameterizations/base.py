@@ -14,9 +14,10 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import equinox as eqx
 import jax
 
-from harv.models.extensions.base import AbstractExtension, ParamInfo
+from harv.models.extensions.base import ParamInfo
 
 if TYPE_CHECKING:
+    from harv.models.extensions.companion import KeplerianCompanion
     from harv.models.priors import HarvPrior
     from harv.stats.marginalized import ResolvedLinearPrior
 
@@ -220,7 +221,7 @@ class AbstractParameterization(eqx.Module):
 
 
 def _require_amplitudes_marginalized(
-    parameterization: AbstractParameterization | AbstractExtension,
+    parameterization: "AbstractParameterization | KeplerianCompanion",
     marginalized_names: tuple[str, ...],
     delta_fixed: tuple[str, ...] = (),
 ) -> None:
@@ -236,7 +237,7 @@ def _require_amplitudes_marginalized(
     marginalized path goes through), with ``()`` where nothing is marginalized, and
     on the requested names in auto mode, where that names the common cause sooner;
     a no-op for every other parameterization. Components call it for each
-    extension too (a ``KeplerianCompanion``'s amplitudes).
+    ``KeplerianCompanion`` too.
     """
     names, msg = parameterization._required_marginalized()
     if not set(names) <= set(marginalized_names) and not set(names) <= set(delta_fixed):
@@ -244,7 +245,7 @@ def _require_amplitudes_marginalized(
 
 
 def _require_linear_priors(
-    parameterization: AbstractParameterization | AbstractExtension,
+    parameterization: "AbstractParameterization | KeplerianCompanion",
     linear_priors: dict | None,
 ) -> None:
     """Raise if ``parameterization``'s exact prior would go without ``linear_priors``.

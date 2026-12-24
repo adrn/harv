@@ -1631,10 +1631,7 @@ ______________________________________________________________________
 
 ### `AbstractExtension`
 
-An `eqx.Module` base class providing three inference-time hooks (and the
-prior-correction hooks of §`AbstractParameterization`,
-`applies_linear_prior_correction`, `linear_log_prior_correction` and
-`sample_linear_posterior`, no-ops by default; §`KeplerianCompanion` uses them):
+An `eqx.Module` base class providing three inference-time hooks:
 
 1. `extra_params() -> tuple[ParamInfo, ...]` -- declare new parameters
    (nonlinear and/or linear). **Required** (abstract).
@@ -1720,8 +1717,8 @@ Hipparcos-to-ICRS alignment is good to ±0.6 mas at J1991.25 and ±0.25 mas/yr p
 ### `PerspectiveAcceleration`
 
 Fits the radial proper motion `μ_r = ϖ v_r / A` (§Tangent-plane coordinates and
-perspective acceleration) as one nonlinear parameter, `mu_r` (unit `1/time_unit`,
-default `1/yr`). The exact model is the linear one divided by `1 + μ_r (t − time_ref)`,
+perspective acceleration) as one nonlinear parameter, `mu_r` (unit
+`1/yr`). The exact model is the linear one divided by `1 + μ_r (t − time_ref)`,
 so the extension divides every design-matrix row by that factor: the model stays
 linear in the linear parameters, and `ra0`, `dec0`, `pmra`, `pmdec` and `parallax` are
 the values at `time_ref`.
@@ -1898,7 +1895,7 @@ Per-instrument jitter, so that one noisy instrument does not inflate the errors 
 the others (as a single shared `Jitter` would). Stores an integer
 `instrument_index` (shape `(n_obs,)`, mapping each stacked observation to an
 instrument) and declares one nonlinear parameter per instrument, named
-`f"{prefix}{instrument}"` (default prefix `"jitter_"`, so `jitter_espresso`, ...;
+`f"jitter_{instrument}"` (`jitter_espresso`, ...;
 the prefix keeps them distinct from `MultiSurveyOffset`'s bare instrument names).
 Every instrument gets a jitter: there is no reference instrument.
 `modify_covariance` adds each observation's `jitter_<instrument>**2` to its diagonal
@@ -2311,7 +2308,7 @@ Rules:
   rows whenever any component's covariance is 2-D (e.g. a GP on the RVs), which is
   much more expensive than the per-component path for large astrometric data sets;
 - a tied parameter's component must not apply such a correction, i.e. neither its
-  parameterization's nor any extension's `applies_linear_prior_correction` may be
+  parameterization's nor any `KeplerianCompanion`'s `applies_linear_prior_correction` may be
   `True` (`NotImplementedError`): `ThieleInnesGaiaAstrometry`'s exact prior, applied
   when `orientation_prior="exact"`, needs its four constants to have independent
   reference priors;

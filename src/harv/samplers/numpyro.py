@@ -59,6 +59,7 @@ from harv.samplers.rejection import (
     _prepare_sampler_model,
     _unit_priors,
     _warn_block_correlation,
+    _with_linear_units,
     _wrap_unit_values,
 )
 from harv.samplers.samples import Samples, _find_namespaced_keys
@@ -1621,35 +1622,7 @@ class NumpyroSampler(AbstractSampler):
             model, lambda a: _sample_one(*a), (keys, filtered), _DRAW_CHUNK
         )
 
-        # Attach units
-        if isinstance(model, JointModel):
-            # Detect which per-component param names appear in more than one
-            # component (for namespacing), and handle shared top-level params.
-            name_counts: dict[str, int] = {}
-            for comp in model.components.values():
-                for name in comp._all_linear_names():
-                    name_counts[name] = name_counts.get(name, 0) + 1
-
-            shared_units = model._shared_linear_units(data)
-
-            final: dict[str, AbstractQuantity] = {}
-            for key, value in result.items():
-                if isinstance(value, dict):
-                    # Per-component sub-dict.
-                    comp_name = key
-                    comp = model.components[comp_name]
-                    units = comp._linear_param_units(data[comp_name])
-                    for nm, arr in value.items():
-                        final_name = (
-                            f"{comp_name}.{nm}" if name_counts.get(nm, 1) > 1 else nm
-                        )
-                        final[final_name] = Q(arr, units.get(nm, ""))
-                else:
-                    # Shared top-level param (joint path).
-                    final[key] = Q(value, shared_units.get(key, ""))
-            return final
-        units = model._linear_param_units(data)
-        return {name: Q(arr, units.get(name, "")) for name, arr in result.items()}
+        return _with_linear_units(model, result, data)
 
     def _extract_linear_from_posterior(
         self,

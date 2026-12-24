@@ -40,6 +40,7 @@ from harv.models._helpers import (
     pinned_linear_names,
 )
 from harv.models.extensions.base import AbstractExtension, ParamInfo
+from harv.models.extensions.companion import KeplerianCompanion
 from harv.models.parameterizations.base import (
     AbstractParameterization,
     LinearPosterior,
@@ -142,7 +143,7 @@ BLOCK_CORRELATION_WARNING = 0.5
 class _Corrector(NamedTuple):
     """A prior-correction hook owner and the posterior as it sees it."""
 
-    hook: Any  # AbstractParameterization | AbstractExtension
+    hook: Any  # AbstractParameterization | KeplerianCompanion
     posterior: LinearPosterior
 
 
@@ -383,24 +384,27 @@ class AbstractComponentModel(eqx.Module):
         names = self._base_nonlinear_names()
         return {p.name: p.unit for p in self._param_infos() if p.name in names}
 
+    def _hook_owners(self) -> tuple[Any, ...]:
+        """What has the prior-correction hooks: the parameterization and companions."""
+        companions = (e for e in self.extensions if isinstance(e, KeplerianCompanion))
+        return (self.parameterization, *companions)
+
     def _correction_hooks(self) -> tuple[Any, ...]:
-        """The parameterization and extensions that apply a linear prior correction."""
+        """The hook owners that apply a linear prior correction."""
         return tuple(
-            h
-            for h in (self.parameterization, *self.extensions)
-            if h.applies_linear_prior_correction
+            h for h in self._hook_owners() if h.applies_linear_prior_correction
         )
 
     def _require_amplitudes_marginalized(
         self, marginalized_names: tuple[str, ...], delta_fixed: tuple[str, ...] = ()
     ) -> None:
-        """Raise unless every prior correction (model and extensions) can apply."""
-        for hook in (self.parameterization, *self.extensions):
+        """Raise unless every prior correction (model and companions) can apply."""
+        for hook in self._hook_owners():
             _require_amplitudes_marginalized(hook, marginalized_names, delta_fixed)
 
     def _require_linear_priors(self, linear_priors: dict | None) -> None:
-        """Raise if any exact prior (model or extension) would go without priors."""
-        for hook in (self.parameterization, *self.extensions):
+        """Raise if any exact prior (model or companion) would go without priors."""
+        for hook in self._hook_owners():
             _require_linear_priors(hook, linear_priors)
 
     def _extract_explicit_linear_values(
