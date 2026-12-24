@@ -581,8 +581,15 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
     time_unit = (
         str(_data.time.unit) if _data is not None else str(samples["period"].unit)
     )
-    rv_unit = (
-        str(_data.rv.unit) if _data is not None else str(samples["rv_semiamp"].unit)
+    # Without data, any RV amplitude gives the unit (joint names are "comp.name").
+    rv_unit = str(
+        _data.rv.unit
+        if _data is not None
+        else next(
+            q.unit
+            for name, q in samples.linear.items()
+            if name.split(".")[-1] in ("rv_semiamp", "rv_kcosw", "v_sys")
+        )
     )
 
     # Extract median period and time_ref for phase-folding and plotting

@@ -13,6 +13,7 @@ import harv.models as hm
 from harv.data import AlongScanAstrometryData
 from harv.kepler.orbits import thiele_innes_unit
 from harv.models.astrometry import AlongScanAstrometryModel
+from harv.models.extensions import FrameOffset
 from harv.models.parameterizations.base import LinearPosterior
 from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
 from harv.simulate.astrometry import simulate_gaia_epoch_astrometry
@@ -521,3 +522,14 @@ class TestScaleParallaxMarginalizesParallaxExactly:
         numeric = jax.scipy.special.logsumexp(ln_f) + jnp.log(grid[1] - grid[0])
 
         assert float(analytic) == pytest.approx(float(numeric), rel=1e-9, abs=atol)
+
+
+def test_frame_offset_time_unit_must_match_the_model():
+    ext = FrameOffset(epoch=Q(0.0, "day"))
+    with pytest.raises(ValueError, match="pm_time_unit"):
+        AlongScanAstrometryModel(pm_time_unit="day", extensions=(ext,))
+    # Two spellings of one unit agree.
+    AlongScanAstrometryModel(pm_time_unit="year", extensions=(ext,))
+    ext = FrameOffset(epoch=Q(0.0, "day"), time_unit="day")
+    model = AlongScanAstrometryModel(pm_time_unit="day", extensions=(ext,))
+    assert model.extensions[0].time_unit == "day"

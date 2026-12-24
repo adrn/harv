@@ -436,10 +436,11 @@ def test_full_joint_mcmc_with_a_companion_the_first_component_lacks():
     assert jnp.isfinite(trace["ln_lik"]["fn"].log_factor)
     values = {k: site["value"] for k, site in trace.items() if k != "ln_lik"}
     assert set(linear_b) <= set(values)  # one site each, under the shared name
-    # The amplitude prior is scale_parallax * sigma_a0 * (P/yr)^(2/3) * U sqrt(V), mas.
+    # The amplitude prior, in mas, is
+    # scale_parallax * sigma_a0 * (P/yr)^(2/3) * U sin(pi v / 2).
     width = (
         PLX * 0.1 * (values["period_b"] / 365.25) ** (2 / 3)
-        * values["ti_u_mixture_b"] * values["ti_v_mixture_b"] ** 0.5
+        * values["ti_u_mixture_b"] * jnp.sin(jnp.pi / 2 * values["ti_v_mixture_b"])
     )  # fmt: skip
     d = trace["ti_z_plus_real_b"]["fn"]
     assert float(d.variance) ** 0.5 == pytest.approx(float(width), rel=1e-6)

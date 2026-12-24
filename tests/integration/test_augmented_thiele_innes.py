@@ -100,3 +100,34 @@ def test_marginalized_nuts_runs(runs):
     for name in ("period", "ti_u_mixture", "ti_z_plus_real", "ti_z_minus_imag"):
         x = post[name]
         assert np.all(np.isfinite(np.asarray(getattr(x, "value", x))))
+
+
+def test_optimize_has_a_finite_optimum():
+    """ln_prior must not reward a vanishing amplitude without bound.
+
+    The orbit is nearly face-on, so one amplitude is consistent with zero.
+    """
+    data, _ = simulate_gaia_epoch_astrometry(
+        seed=0,
+        n_obs=60,
+        period=Q(300.0, "day"),
+        eccentricity=0.2,
+        semi_major_axis=Q(1.0, "mas"),
+        inclination=Q(5.0, "deg"),
+        parallax=Q(10.0, "mas"),
+        al_error=Q(0.2, "mas"),
+    )
+    param = AugmentedThieleInnesGaiaAstrometry()
+    model = AlongScanAstrometryModel(parameterization=param)
+    prior = param.default_prior(**SCALES)
+    warm = RejectionSampler(prior, model, batch_size=10_000).run(
+        data, n_prior_samples=50_000, top_k=2, key=jr.key(0)
+    )
+    best = NumpyroSampler(prior, model).optimize(warm, data, key=jr.key(1))
+    # The mixture variables' prior is flat, so ln_prior is the orbit's alone.
+    orbit = {n: prior.nonlinear_priors[n] for n in ("period", "eccentricity")}
+    want = sum(
+        d.log_prob(best[n].ustrip("day") if n == "period" else best[n].value)
+        for n, d in ((k, getattr(v, "distribution", v)) for k, v in orbit.items())
+    )
+    np.testing.assert_allclose(best.ln_prior, want, rtol=1e-10)

@@ -3,6 +3,8 @@
 progress_bar, kernel_kwargs and mcmc_kwargs, and which init keys reach MCMC.run.
 """
 
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 import numpyro
@@ -11,6 +13,7 @@ import numpyro.infer
 import pytest
 from numpyro.infer import NUTS
 from unxt import Q
+from unxt.quantity import AllowValue, ustrip
 
 import harv
 import harv.models as hm
@@ -167,3 +170,96 @@ def test_extra_init_params_for_no_site_raises(setup):
             progress_bar=False,
             **TINY,
         )
+
+
+@pytest.mark.parametrize("as_dict", [False, True])
+def test_inverse_mass_matrix_without_dense_mass_runs(setup, as_dict):
+    """harv's periodic mass blocks must not conflict with the caller's matrix."""
+    sampler, data, init = setup
+    sites = ("arg_peri", "eccentricity", "period", "phase_peri")
+    m = jnp.ones(6)  # the two periodic sites have two coordinates each
+    post = sampler.run(
+        data,
+        init_samples=init,
+        key=jax.random.key(1),
+        kernel_kwargs={"inverse_mass_matrix": {sites: m} if as_dict else m},
+        progress_bar=False,
+        **TINY,
+    )
+    assert jnp.isfinite(post["period"].value).all()
+
+
+def test_nonlinear_delta_prior_is_fixed_not_sampled():
+    """The circular nuisance companion of docs/at-scale.md, under NUTS."""
+    t = jnp.linspace(0.0, 300.0, 20)
+    data = harv.RVData(
+        time=Q(t, "day"),
+        rv=Q(5.0 * jnp.sin(2 * jnp.pi * t / 100.0), "km/s"),
+        rv_err=Q(jnp.full(20, 0.5), "km/s"),
+    )
+    nuisance = hm.KeplerianCompanion(hm.ThieleInnesRV(), name="b")
+    ext_priors, linear_b = nuisance.default_prior(
+        period_min=Q(300.0, "day"),
+        period_max=Q(3000.0, "day"),
+        sigma_K0=Q(10.0, "km/s"),
+        eccentricity=dist.Delta(0.0),
+        phase_peri=dist.Delta(0.0),
+    )
+    base = hm.ThieleInnesRV().default_prior(
+        period_min=Q(50.0, "day"),
+        period_max=Q(200.0, "day"),
+        sigma_K0=Q(10.0, "km/s"),
+        sigma_v0=Q(10.0, "km/s"),
+    )
+    prior = harv.HarvPrior(
+        nonlinear_priors=base.nonlinear_priors,
+        linear_priors={**base.linear_priors, **linear_b},
+        extension_priors=ext_priors,
+    )
+    model = harv.RVModel(parameterization=hm.ThieleInnesRV(), extensions=(nuisance,))
+    init = harv.RejectionSampler(prior, model, batch_size=2000).run(
+        data, key=jax.random.key(0), n_prior_samples=10_000, top_k=1
+    )
+    sampler = harv.NumpyroSampler(prior, model)
+    best = sampler.optimize(init, data, key=jax.random.key(1))
+    post = sampler.run(
+        data,
+        init_samples=best,
+        key=jax.random.key(2),
+        num_chains=1,
+        num_warmup=50,
+        num_samples=20,
+        progress_bar=False,
+    )
+    for s in (best, post):
+        for name in ("eccentricity_b", "phase_peri_b"):
+            assert s[name].shape == (s.n_samples,)
+            assert (jnp.asarray(ustrip(AllowValue, "", s[name])) == 0.0).all()
+        assert jnp.isfinite(s["rv_kcosw_b"].value).all()
+    assert jnp.unique(post["period"].value).size > 10  # the chain moves
+    (sites,) = sampler.inverse_mass_matrix(best, data)
+    assert "eccentricity_b" not in sites
+
+
+@pytest.mark.parametrize("method", ["run", "optimize"])
+def test_all_delta_model_points_to_the_rejection_sampler(setup, method):
+    """With every nonlinear parameter fixed there is nothing for NUTS to move."""
+    _, data, _ = setup
+    prior = hm.ThieleInnesRV().default_prior(
+        period=harv.QD(dist.Delta(100.0), "day"),
+        eccentricity=dist.Delta(0.0),
+        phase_peri=dist.Delta(0.0),
+        sigma_K0=Q(10.0, "km/s"),
+        sigma_v0=Q(10.0, "km/s"),
+    )
+    model = harv.RVModel(parameterization=hm.ThieleInnesRV())
+    init = harv.RejectionSampler(prior, model, batch_size=100).run(
+        data, key=jax.random.key(0), n_prior_samples=100, top_k=1
+    )
+    sampler = harv.NumpyroSampler(prior, model)
+    call = {
+        "run": partial(sampler.run, data, init_samples=init, **TINY),
+        "optimize": partial(sampler.optimize, init, data),
+    }[method]
+    with pytest.raises(ValueError, match="no parameters to sample"):
+        call(key=jax.random.key(1))

@@ -274,7 +274,9 @@ class AlongScanAstrometryData(AbstractAstrometryData):
         Raises
         ------
         ValueError
-            If this dataset's ``reference`` is ``None``.
+            If this dataset's ``reference`` is ``None``, or if the data were already
+            corrected with :meth:`with_perspective_correction` and the point moves:
+            the correction rescaled the positions, so the shift would be wrong.
 
         Examples
         --------
@@ -314,6 +316,13 @@ class AlongScanAstrometryData(AbstractAstrometryData):
             # both position angles would be atan2(0, 0), a spurious 180-degree
             # rotation.
             return dataclasses.replace(self, reference=new)
+        if self.perspective_epoch is not None:
+            msg = (
+                "with_reference cannot move data that were already corrected for "
+                "perspective acceleration, because the correction rescaled the "
+                "positions. Call with_reference before with_perspective_correction."
+            )
+            raise ValueError(msg)
         xi, eta = _gnomonic_mas(a1, d1, a2, d2)
         phi = _position_angle(a2, d2, a1, d1) + np.pi - _position_angle(a1, d1, a2, d2)
         phi = float(np.arctan2(np.sin(phi), np.cos(phi)))  # small, not ~2*pi

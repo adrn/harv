@@ -3,6 +3,7 @@
 from typing import Any, Literal, final
 
 import equinox as eqx
+import jax.numpy as jnp
 import numpyro.distributions as dist
 from unxt import ustrip
 from unxt.quantity import AllowValue
@@ -308,10 +309,10 @@ class MixtureScaledSemiMajorAxisPrior(eqx.Module):
     r"""Thiele-Innes amplitude prior of the exact orientation prior's scale mixture.
 
     :class:`~harv.models.parameterizations.AugmentedThieleInnesGaiaAstrometry`
-    samples the mixture variables :math:`U \sim {\rm Uniform}(0, 1)`
-    (``ti_u_mixture``) and :math:`V \sim {\rm Beta}(1/2, 1/2)` (``ti_v_mixture``);
-    given them, the real and imaginary parts of :math:`z_\pm` are Gaussian with
-    scale
+    samples two mixture variables, both uniform on (0, 1): :math:`U`
+    (``ti_u_mixture``) and :math:`v` (``ti_v_mixture``), with
+    :math:`V = \sin^2(\pi v / 2)`, so that :math:`V \sim {\rm Beta}(1/2, 1/2)`.
+    Given them, the real and imaginary parts of :math:`z_\pm` are Gaussian with scale
 
     .. math::
 
@@ -351,9 +352,9 @@ class MixtureScaledSemiMajorAxisPrior(eqx.Module):
     ('period', 'eccentricity', 'ti_u_mixture', 'ti_v_mixture')
     >>> qd = prior({
     ...     "period": Q(1.0, "yr"), "eccentricity": 0.1,
-    ...     "ti_u_mixture": 0.5, "ti_v_mixture": 0.75,
+    ...     "ti_u_mixture": 0.5, "ti_v_mixture": 2 / 3,  # V = 0.75
     ... })
-    >>> float(qd.distribution.scale)  # 10 mas * 0.5 * sqrt(0.25)
+    >>> round(float(qd.distribution.scale), 12)  # 10 mas * 0.5 * sqrt(0.25)
     2.5
     """
 
@@ -376,8 +377,9 @@ class MixtureScaledSemiMajorAxisPrior(eqx.Module):
         qd = self.base(params)
         u = ustrip(AllowValue, "", params["ti_u_mixture" + self.base.suffix])
         v = ustrip(AllowValue, "", params["ti_v_mixture" + self.base.suffix])
-        frac = v if self.pair == "plus" else 1.0 - v
-        scale = qd.distribution.variance**0.5 * u * frac**0.5
+        # sqrt(V) or sqrt(1 - V), with V = sin^2(pi v / 2)
+        root = (jnp.sin if self.pair == "plus" else jnp.cos)(0.5 * jnp.pi * v)
+        scale = qd.distribution.variance**0.5 * u * root
         return QuantityDistribution(dist.Normal(loc=0.0, scale=scale), qd.unit)
 
 

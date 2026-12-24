@@ -49,9 +49,14 @@ from unxt.quantity import AllowValue, ustrip
 from harv.custom_types import NFloatArray, NFrequency, NTime, ScalarQTime
 from harv.data.containers import AbstractDatasetContainer
 from harv.data.datasets import AbstractData, AlongScanAstrometryData, RVData
-from harv.models._helpers import _is_callable_prior
+from harv.models._helpers import (
+    _LIKELIHOOD_CHUNK,
+    _is_callable_prior,
+    _vmap_corrected,
+)
 from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.extensions.base import AbstractExtension
+from harv.models.extensions.frame_offset import FrameOffset
 from harv.models.parameterizations.fourier import FourierGaiaAstrometry, FourierRV
 from harv.models.priors import HarvPrior
 from harv.models.rv import RVModel
@@ -444,15 +449,17 @@ def _dataset_delta_lnl(
         fourier_cls, n_terms, n_obs, n_ext_linear, profile=prior is False
     )
 
-    model = cast(
-        "AbstractComponentModel",
-        model_cls(
-            parameterization=fourier_cls(n_terms=eff_terms), extensions=extensions
-        ),
-    )
-    base_model = cast(
-        "AbstractComponentModel",
-        model_cls(parameterization=fourier_cls(n_terms=0), extensions=extensions),
+    # A FrameOffset's time unit must be the model's.
+    frames = [e for e in extensions if isinstance(e, FrameOffset)]
+    units = {"pm_time_unit": frames[0].time_unit} if frames else {}
+    model, base_model = (
+        cast(
+            "AbstractComponentModel",
+            model_cls(
+                parameterization=fourier_cls(n_terms=n), extensions=extensions, **units
+            ),
+        )
+        for n in (eff_terms, 0)
     )
 
     period_grid = 1.0 / f_grid
@@ -494,11 +501,15 @@ def _dataset_delta_lnl(
         # PeriodDependentKPrior on v_sys). Then its baseline genuinely varies
         # across the grid and subtracting a single value would tilt every Delta.
         if any(_is_callable_prior(p) for p in base_lp.values()):
-            lnl0 = jax.jit(jax.vmap(base_at))(p_vals)
+            lnl0 = jax.jit(
+                lambda p: _vmap_corrected(base_model, base_at, p, _LIKELIHOOD_CHUNK)
+            )(p_vals)
         else:
             lnl0 = base_at(p_vals[0])
 
-    lnl = jax.jit(jax.vmap(lnl_at))(p_vals)
+    lnl = jax.jit(lambda p: _vmap_corrected(model, lnl_at, p, _LIKELIHOOD_CHUNK))(
+        p_vals
+    )
     return lnl - lnl0, lnl0, eff_terms
 
 

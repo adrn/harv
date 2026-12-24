@@ -12,6 +12,7 @@ from typing import Any, final
 
 import jax
 import quaxed.numpy as jnp
+from unxt import unit
 from unxt.quantity import AllowValue, ustrip
 
 from harv.data import AlongScanAstrometryData
@@ -20,6 +21,7 @@ from harv.models._helpers import _true_anomaly_at_data
 from harv.models.component import AbstractComponentModel
 from harv.models.extensions.base import AbstractExtension, ParamInfo
 from harv.models.extensions.companion import _ALONG_SCAN_COMPANIONS, _check_companions
+from harv.models.extensions.frame_offset import FrameOffset
 from harv.models.extensions.perspective import PerspectiveAcceleration
 from harv.models.parameterizations.fourier import FourierGaiaAstrometry
 from harv.models.parameterizations.gaia import (
@@ -76,6 +78,17 @@ class AlongScanAstrometryModel(AbstractComponentModel):
                 "KeplerianCompanion), so that it scales every column."
             )
             raise ValueError(msg)
+        for ext in self.extensions:
+            if isinstance(ext, FrameOffset) and unit(ext.time_unit) != unit(
+                self.pm_time_unit
+            ):
+                msg = (
+                    f"FrameOffset has time_unit={ext.time_unit!r} but the model has "
+                    f"pm_time_unit={self.pm_time_unit!r}. They must match: the model "
+                    "reads the frame_pmra and frame_pmdec priors, and labels their "
+                    "samples, in its own unit."
+                )
+                raise ValueError(msg)
         _check_companions(
             self.extensions,
             _ALONG_SCAN_COMPANIONS,

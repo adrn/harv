@@ -641,7 +641,7 @@ class TestAugmentedCompanion:
         ext = KeplerianCompanion(ATI, name="b")
         model = AlongScanAstrometryModel(parameterization=TI, extensions=(ext,))
         lin = {n: p for n, p in priors.items() if n not in TI_B}
-        # U ~ Uniform(0, 1); V = sin^2(theta) ~ Beta(1/2, 1/2) for uniform theta.
+        # U and v ~ Uniform(0, 1); the priors below are set at V = sin^2(pi v / 2).
         x, w = np.polynomial.legendre.leggauss(32)
         x, w = 0.5 * (x + 1), 0.5 * w
         u, v = (g.ravel() for g in np.meshgrid(x, np.sin(0.5 * np.pi * x) ** 2))

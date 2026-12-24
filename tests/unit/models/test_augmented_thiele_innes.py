@@ -72,7 +72,9 @@ def _aug_model():
 
 
 def _aug_nl(u, v):
-    return {**NL, "ti_u_mixture": u, "ti_v_mixture": v}
+    """Nonlinear values at ``(U, V)``; the sampled v has ``V = sin^2(pi v / 2)``."""
+    v_site = 2 / jnp.pi * jnp.arcsin(jnp.sqrt(v))
+    return {**NL, "ti_u_mixture": u, "ti_v_mixture": v_site}
 
 
 def test_z_map_inverts_ti_to_z():
@@ -117,7 +119,7 @@ def test_sky_orbit_is_ti_sky_orbit():
 
 
 def test_mixture_scaled_prior_scale_and_requires():
-    params = {"period": Q(PERIOD, "day"), "ti_u_mixture": 0.6, "ti_v_mixture": 0.2}
+    params = {**_aug_nl(0.6, 0.2), "period": Q(PERIOD, "day")}
     plus = Z_PRIORS["ti_z_plus_real"](params)
     minus = Z_PRIORS["ti_z_minus_real"](params)
     assert float(plus.distribution.scale) == pytest.approx(SIGMA_A * 0.6 * 0.2**0.5)

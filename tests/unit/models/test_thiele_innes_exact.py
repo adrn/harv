@@ -11,6 +11,7 @@ written in z space, and the draws against importance-reweighted reference draws 
 that dense rule.
 """
 
+import pickle
 from typing import ClassVar
 
 import jax
@@ -1436,3 +1437,25 @@ class TestSamplersWithoutLinearPriors:
             model.numpyro_model(
                 {"period": dist.Uniform(10, 100)}, data, priors, marginalized_names=marg
             )
+
+
+def test_v020_pickles_keep_their_prior():
+    """v0.2.0 had no orientation_prior; its default was the Gaussian prior."""
+    old = {
+        "a_floor": None,
+        "sin2i_floor": None,
+        "log_uniform_in_a": None,
+        "apply_jacobian_correction": False,
+    }
+    p = object.__new__(ThieleInnesGaiaAstrometry)
+    p.__setstate__(old)
+    assert p == ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
+
+    # The old approximate correction no longer exists.
+    p = object.__new__(ThieleInnesGaiaAstrometry)
+    with pytest.raises(ValueError, match=r"v0\.2\.0"):
+        p.__setstate__(old | {"apply_jacobian_correction": True, "a_floor": 0.01})
+
+    for prior in ("exact", "gaussian"):
+        p = ThieleInnesGaiaAstrometry(orientation_prior=prior)
+        assert pickle.loads(pickle.dumps(p)) == p  # noqa: S301

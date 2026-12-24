@@ -1213,12 +1213,18 @@ def _sample_nonlinear_params(
     Returns a dict of sampled values. QuantityDistribution values are
     sampled from the underlying distribution; the unit is stored in the
     prior for later conversion. A joint prior is one site (``"sqrte_cosw,sqrte_sinw"``)
-    with a deterministic site per name, so posteriors are keyed by name.
+    with a deterministic site per name, so posteriors are keyed by name. A ``Delta``
+    fixes its parameter, so it is a deterministic site too: as a sample site it would
+    be a coordinate with zero density everywhere but one point.
     """
     values: dict[str, Any] = {}
     for names, d in _nonlinear_groups(nonlinear_priors).items():
         if len(names) == 1:
-            values[names[0]] = numpyro.sample(names[0], d)
+            values[names[0]] = (
+                numpyro.deterministic(names[0], jnp.asarray(d.v))
+                if _is_delta(d)
+                else numpyro.sample(names[0], d)
+            )
             continue
         draw = numpyro.sample(_joint_site_name(names), d)
         for name, v in _split_group(names, draw).items():

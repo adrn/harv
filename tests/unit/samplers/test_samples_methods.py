@@ -918,6 +918,31 @@ class TestNumpyroSamplerCombinedWithJitter:
 
 
 @pytest.mark.skipif(not HAS_MPL, reason="matplotlib is required for plotting")
+def test_plot_rv_without_data_for_thiele_innes_rv():
+    """The RV unit comes from the samples, which have no ``rv_semiamp`` here."""
+    one = jnp.ones(2)
+    samples = Samples(
+        nonlinear={
+            "period": Q(100.0 * one, "day"),
+            "eccentricity": Q(0.1 * one, ""),
+            "phase_peri": Q(0.2 * one, ""),
+        },
+        linear={
+            "rv_kcosw": Q(3.0 * one, "km/s"),
+            "rv_ksinw": Q(4.0 * one, "km/s"),
+            "v_sys": Q(1.0 * one, "km/s"),
+        },
+        model_type="RVModel",
+        metadata={"time_ref": 0.0, "time_ref_unit": "day"},
+    )
+    model = hm.RVModel(parameterization=hm.ThieleInnesRV())
+    ax = plot_rv(samples, model=model)
+    assert len(ax.lines) > 0
+    assert "km" in ax.get_ylabel()
+    plt.close("all")
+
+
+@pytest.mark.skipif(not HAS_MPL, reason="matplotlib is required for plotting")
 class TestPlotRV:
     """Tests for harv.plot.plot_rv."""
 

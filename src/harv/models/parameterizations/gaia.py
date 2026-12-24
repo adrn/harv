@@ -533,6 +533,24 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
             )
             raise ValueError(msg)
 
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Unpickle, mapping a v0.2.0 state to the prior it stood for.
+
+        v0.2.0 had no ``orientation_prior``, so its pickles would otherwise pick up
+        the class default ``"exact"`` and silently change prior.
+        """
+        if "orientation_prior" not in state:
+            if state.get("apply_jacobian_correction"):
+                msg = (
+                    "This ThieleInnesGaiaAstrometry was pickled by harv v0.2.0 with "
+                    "apply_jacobian_correction=True, an approximate correction that "
+                    "no longer exists. Build the prior and sampler again with "
+                    "ThieleInnesGaiaAstrometry(), which applies the exact prior."
+                )
+                raise ValueError(msg)
+            state = {"orientation_prior": "gaussian"}
+        self.__dict__.update(state)
+
     def params(self) -> tuple[ParamInfo, ...]:
         """All parameters declared by this parameterization (nonlinear first)."""
         return (
@@ -928,8 +946,8 @@ class AugmentedThieleInnesGaiaAstrometry(AbstractParameterization):
         r"""Build a :class:`~harv.models.priors.HarvPrior` with the exact prior.
 
         Nonlinear priors: ``period``, ``eccentricity``, ``phase_peri`` as
-        :meth:`ThieleInnesGaiaAstrometry.default_prior`; ``ti_u_mixture``
-        ``Uniform(0, 1)`` and ``ti_v_mixture`` ``Beta(1/2, 1/2)``.
+        :meth:`ThieleInnesGaiaAstrometry.default_prior`; ``ti_u_mixture`` and
+        ``ti_v_mixture`` ``Uniform(0, 1)``.
 
         Linear priors: ``ra0``, ``dec0``, ``pmra``, ``pmdec``, ``parallax`` as
         :meth:`StandardGaiaAstrometry.default_prior` (including ``scale_parallax``);
@@ -964,7 +982,7 @@ class AugmentedThieleInnesGaiaAstrometry(AbstractParameterization):
             "eccentricity": HALF_NORMAL_ECC,
             "phase_peri": PeriodicUniform(0.0, 1.0),
             "ti_u_mixture": dist.Uniform(0.0, 1.0),
-            "ti_v_mixture": dist.Beta(0.5, 0.5),
+            "ti_v_mixture": dist.Uniform(0.0, 1.0),
         }
         linear_priors: dict[str, LinearPriorDist] = {
             **_astrometric_linear_priors(

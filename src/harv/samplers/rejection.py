@@ -22,10 +22,13 @@ from unxt.quantity import ustrip
 from harv.data.containers import InputData
 from harv.distributions import JointPrior, QuantityDistribution
 from harv.models._helpers import (
+    _DRAW_CHUNK,
+    _LIKELIHOOD_CHUNK,
     LinearRole,
     _evaluate_nonlinear_log_prior,
     _nonlinear_unit,
     _unwrap_dist,
+    _vmap_corrected,
     classify_linear_prior,
     pinned_linear_names,
 )
@@ -2141,14 +2144,17 @@ class RejectionSampler(AbstractSampler):
 
         def evaluate(batch: dict[str, jax.Array], data: Any) -> jax.Array:
             wrapped = _wrap_unit_values(batch, unit_priors, base_names)
-            return jax.vmap(
+            return _vmap_corrected(
+                model,
                 lambda s: model.log_prob(
                     s,
                     data,
                     linear_priors=eff_linear or None,
                     marginalized_names=marginalize_names,
-                )
-            )(wrapped)
+                ),
+                wrapped,
+                _LIKELIHOOD_CHUNK,
+            )
 
         mesh = _device_mesh(self.batch_size)
         if mesh is None:
@@ -2238,7 +2244,9 @@ class RejectionSampler(AbstractSampler):
                 marginalized_names=marginalized_names,
             )
 
-        return jax.vmap(_sample_one)(keys, nonlinear_samples)
+        return _vmap_corrected(
+            model, lambda a: _sample_one(*a), (keys, nonlinear_samples), _DRAW_CHUNK
+        )
 
     def _sample_linear_parameters(
         self,

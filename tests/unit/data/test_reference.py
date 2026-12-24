@@ -4,12 +4,13 @@ Covers ``AlongScanAstrometryData.reference`` / ``with_reference`` and the
 shared-reference rules in ``SourceData`` and ``stack_datasets`` (not ``SystemData``).
 """
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from unxt import Q, ustrip
 
 import harv
-from harv.data import SystemData, stack_datasets
+from harv.data import AlongScanAstrometryData, SystemData, stack_datasets
 
 MAS = np.radians(1 / 3.6e6)
 
@@ -157,3 +158,21 @@ def test_stack_datasets_passes_reference_through():
     assert stacked.n_obs == 6
     with pytest.raises(ValueError, match="reference"):
         stack_datasets({"a": _simple((1.0, 2.0)), "b": _simple((3.0, 2.0))})
+
+
+def test_with_reference_refuses_perspective_corrected_data():
+    """The shift would miss the correction's scaling (0.8 mas here)."""
+    data = AlongScanAstrometryData(
+        time=Q([0.0, 9000.0], "day"),
+        al_position=Q([10.0, 5000.0], "mas"),
+        al_position_err=Q([0.1, 0.1], "mas"),
+        scan_angle=Q([0.0, 1.0], "rad"),
+        parallax_factor=jnp.zeros(2),
+        reference=(10.0, 0.0),
+        time_ref=Q(0.0, "day"),
+    )
+    corrected = data.with_perspective_correction(
+        radial_velocity=Q(-110.0, "km/s"), parallax=Q(547.0, "mas")
+    )
+    with pytest.raises(ValueError, match="before with_perspective_correction"):
+        corrected.with_reference(10.0, 1.0 / 3600)

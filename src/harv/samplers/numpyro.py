@@ -27,6 +27,8 @@ from unxt.quantity import ustrip
 from harv.data.containers import InputData
 from harv.distributions import QuantityDistribution
 from harv.models._helpers import (
+    _DRAW_CHUNK,
+    _LIKELIHOOD_CHUNK,
     NonlinearPriorDist,
     _evaluate_nonlinear_log_prior,
     _explicit_scalar_dist,
@@ -37,6 +39,7 @@ from harv.models._helpers import (
     _split_group,
     _stack_group,
     _unwrap_dist,
+    _vmap_corrected,
     _without_validation,
 )
 from harv.models.component import (
@@ -150,18 +153,19 @@ def _require_latent_sites(
 ) -> None:
     """Raise if the marginalized model would have no sample site for MCMC to move.
 
-    This is the null model with every linear parameter marginalized and no jitter:
-    its likelihood is one number, which ``RejectionSampler`` evaluates exactly.
+    This is the null model with every linear parameter marginalized and no jitter, or
+    any model whose nonlinear parameters are all fixed by ``Delta`` priors: its
+    likelihood is one number, which ``RejectionSampler`` evaluates exactly.
     ``also`` appends a caller-specific remedy to the message.
     """
-    if all_priors or explicit_linear_names(
+    if not all(map(_is_delta, all_priors.values())) or explicit_linear_names(
         effective_linear_prior or {}, effective_marginalized_names
     ):
         return
     msg = (
         "This model has no parameters to sample: every linear parameter is "
-        "analytically marginalized and there are no nonlinear ones (e.g. the null "
-        "model without jitter). Use RejectionSampler instead, whose ln_Z_int is "
+        "analytically marginalized and there are no free nonlinear ones (e.g. the "
+        "null model without jitter). Use RejectionSampler instead, whose ln_Z_int is "
         "then exact and whose linear draws come from the exact conditional "
         f"posterior{also}."
     )
@@ -415,13 +419,14 @@ def _kernel_kwargs(
     A well-constrained periodic site is a narrow streak along the radius of its
     2-D unconstrained space, diagonal off the axes, which a diagonal mass matrix
     cannot adapt to. HMC/NUTS get one dense block per such site (all other sites
-    stay diagonal), unless the user set ``dense_mass``.
+    stay diagonal), unless the user set ``dense_mass`` or an
+    ``inverse_mass_matrix``, whose layout the blocks would contradict.
     """
     kwargs = dict(kernel_kwargs or {})
     if (
         isinstance(kernel, type)
         and issubclass(kernel, _numpyro_infer.HMC)
-        and "dense_mass" not in kwargs
+        and not {"dense_mass", "inverse_mass_matrix"} & set(kwargs)
         and periodic
     ):
         kwargs["dense_mass"] = [(name,) for name in periodic]
@@ -1343,6 +1348,12 @@ class NumpyroSampler(AbstractSampler):
         _all_nl_priors: dict[str, Any] = dict(prior.nonlinear_priors)
         _all_nl_priors.update(nonlinear_extension_priors)
 
+        # Likewise a Delta prior's fixed value, which is not a latent site.
+        n_draws = len(next(iter(posterior.values())))
+        for name, d in _all_nl_priors.items():
+            if _is_delta(d) and name not in posterior:
+                posterior[name] = jnp.full(n_draws, _unwrap_dist(d).v)
+
         nonlinear_q: dict[str, AbstractQuantity] = {}
         for key, d in _all_nl_priors.items():
             if key in posterior:
@@ -1482,7 +1493,7 @@ class NumpyroSampler(AbstractSampler):
                 marginalized_names=effective_marginalized_names,
             )
 
-        return jax.vmap(_one)(filtered)
+        return _vmap_corrected(model, _one, filtered, _LIKELIHOOD_CHUNK)
 
     def _sample_conditional_linear(  # noqa: C901
         self,
@@ -1606,7 +1617,9 @@ class NumpyroSampler(AbstractSampler):
                 use_mean=use_mean,
             )
 
-        result = jax.vmap(_sample_one)(keys, filtered)
+        result = _vmap_corrected(
+            model, lambda a: _sample_one(*a), (keys, filtered), _DRAW_CHUNK
+        )
 
         # Attach units
         if isinstance(model, JointModel):

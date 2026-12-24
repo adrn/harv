@@ -382,7 +382,9 @@ plane at the new one. The approximation drops terms of second order in the
 separation and in the source's distance from the reference points: about 10⁻³ mas
 at 30″ and 5×10⁻³ mas at 1′, at any declination. That's negligible for the
 arcsecond-scale offsets between one source's catalog positions. It raises
-`ValueError` if `reference` is `None`, since the transform needs the old point.
+`ValueError` if `reference` is `None`, since the transform needs the old point, and if
+`perspective_epoch` is set and the point moves: the perspective correction rescaled the
+positions, so the shift above would no longer apply.
 
 Datasets fit jointly must use one reference point (see §Shared reference epoch).
 
@@ -432,7 +434,7 @@ whose `perspective_epoch` is already set. A positive `v_r` (receding)
 gives a positive `μ_r`. The values enter only through `c`, so their errors matter at
 second order. It returns a copy, with the static field `perspective_epoch` set to the
 `time_ref` it used (JD, days; `None` on uncorrected data). Apply it after
-`with_reference`. The fitted `ra0`, `dec0`, `pmra`, `pmdec` and `parallax` are then the
+`with_reference`, which refuses corrected data. The fitted `ra0`, `dec0`, `pmra`, `pmdec` and `parallax` are then the
 values at that epoch.
 
 Changing `time_ref` afterwards multiplies a dataset by `1 + μ_r (T_new − T_old)`. That
@@ -1342,8 +1344,12 @@ the cheaper likelihood for more prior draws than `ThieleInnesGaiaAstrometry`
 exported from `harv.models.parameterizations`, like `ThieleInnesGaiaAstrometry`.
 
 - Nonlinear: `period`, `eccentricity`, `phase_peri`, `ti_u_mixture` (`U`),
-  `ti_v_mixture` (`V`). `U` and `V` are nuisance parameters of the prior with no
-  physical meaning of their own.
+  `ti_v_mixture` (`v`, with `V = sin²(π v / 2)`). They are nuisance parameters of the
+  prior with no physical meaning of their own. The sampled variable is `v` and not `V`
+  because `v` is uniform, while `V`'s `Beta(1/2, 1/2)` density is infinite at 0 and 1.
+  `optimize` and `Samples.map_sample` maximize the density in the sampled coordinates,
+  so in `V` they would have no finite optimum: whenever the data allow one of `z₊`,
+  `z₋` to vanish, that end would win whatever the likelihood says.
 - Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax`, and the real and imaginary
   parts of `z₊ = (A + G + i(B − F))/2` and `z₋ = (A − G + i(B + F))/2`, the circular
   components of the Thiele-Innes constants in harv's convention
@@ -1358,7 +1364,7 @@ sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
 `HarvPrior` with:
 
 - Nonlinear: `period`, `eccentricity`, `phase_peri` as `ThieleInnesGaiaAstrometry`;
-  `ti_u_mixture ~ Uniform(0, 1)`, `ti_v_mixture ~ Beta(1/2, 1/2)`.
+  `ti_u_mixture` and `ti_v_mixture ~ Uniform(0, 1)`.
 - Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax` as
   `StandardGaiaAstrometry.default_prior`, including `scale_parallax`.
 - Linear (amplitudes): `ti_z_plus_*` get `N(0, σ_a² U² V)` and `ti_z_minus_*` get
@@ -1366,15 +1372,15 @@ sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
   `PeriodDependentSemiMajorAxisPrior` gives `semi_major_axis` in
   `StandardGaiaAstrometry`. A callable prior, `MixtureScaledSemiMajorAxisPrior`
   (`harv.models.priors.callables`), wraps that class and multiplies its scale by
-  `U √V` or `U √(1 − V)`; its `requires` adds `ti_u_mixture` and `ti_v_mixture`.
+  `U √V = U sin(π v / 2)` or `U √(1 − V) = U cos(π v / 2)`; its `requires` adds `ti_u_mixture` and `ti_v_mixture`.
   Overriding the amplitude priors replaces the physical prior with whatever is
   given; nothing checks it.
 
 Marginalizing the four amplitudes or sampling them are both exact: the prior is
 Gaussian given the sampled `(U, V)`, so there is no prior correction
 (`applies_linear_prior_correction` is `False`) and none of
-`ThieleInnesGaiaAstrometry`'s refusals apply. NUTS samples `ti_v_mixture` through
-numpyro's support transform for the Beta, which removes its endpoint singularities.
+`ThieleInnesGaiaAstrometry`'s refusals apply. NUTS samples `ti_u_mixture` and
+`ti_v_mixture` through numpyro's support transform for the unit interval.
 
 Converting samples: `a₀ = |z₊| + |z₋|`, `cos i = (|z₊| − |z₋|) / a₀`,
 `Ω + ω = arg z₊`, `Ω − ω = arg z₋`, with the `(ω + π, Ω + π)` mirror chosen as for
@@ -1697,7 +1703,10 @@ ext = FrameOffset(epoch=Q(Time("J1991.25").jd, "day"))  # time_unit="yr", must m
 
 Its `ParamInfo` units are the dimension names `"angle"` and `"angular_speed"`, which
 `AlongScanAstrometryModel` maps to the data's unit and that unit per `pm_time_unit`, as
-for its own parameters (mas and mas/yr for data in mas). Other extensions' linear
+for its own parameters (mas and mas/yr for data in mas). The model raises `ValueError`
+if `time_unit` and `pm_time_unit` are different units, since the priors would then be
+read in the wrong one, and `periodogram` builds its models with the `FrameOffset`'s
+`time_unit`. Other extensions' linear
 parameters, including those with the default unit `""`, take the observation unit.
 
 Put it on the component whose frame differs (Hipparcos; Gaia defines the frame). It
@@ -2471,6 +2480,10 @@ method that returns a no-argument callable suitable for `numpyro.infer.MCMC`:
 
 `JointModel.numpyro_model` composes per-component log-probs with shared
 nonlinear sampling.
+
+In both modes a nonlinear parameter with a `Delta` prior is fixed: it is recorded with
+`numpyro.deterministic`, like a `Delta` linear parameter, so it is not a coordinate of
+the sampler. The returned `Samples` still carry it, with its fixed value.
 
 In both modes, the data log-likelihood (the marginal one when
 `marginalized=True`) enters as a single `numpyro.factor` site named `"ln_lik"`.
@@ -3443,6 +3456,15 @@ can starve a full node of memory bandwidth. The default of 100,000 remains a
 reasonable starting point on CPU; tune it under the contention you will actually
 run. See `docs/at-scale.md`.
 
+**Exact Thiele-Innes prior.** A model whose parameterization or extensions integrate a
+prior correction (`applies_linear_prior_correction`) holds hundreds of quadrature nodes
+per row in the likelihood and thousands in the posterior draws, so a batch is split
+further: 10,000 rows at a time for the likelihood and 1,000 for the draws, in both
+samplers and in the periodogram (`harv.models._helpers._vmap_corrected`). That is about
+0.25 GB per orbit for either step, whatever `batch_size` or the number of accepted
+samples. Measured on an M4 Max at the default `batch_size`, one likelihood batch peaked
+at 0.9 GB instead of 4.7 GB and took the same time. Other models are not split.
+
 `batch_size` bounds the likelihood's working set, not the library: `run` still
 holds every draw and its log-likelihood until selection. `max_samples_in_memory`
 bounds that (§`run`), and must be a multiple of `batch_size`.
@@ -3658,7 +3680,8 @@ site is a narrow streak along the radius in that plane, diagonal unless the angl
 multiple of `π/2`, and a diagonal mass matrix cannot adapt to it. When the kernel is
 `HMC` or `NUTS` (or a subclass) and `kernel_kwargs` holds no `dense_mass`, `run`
 therefore passes `dense_mass=[(site,), ...]`: one dense block per periodic site, every
-other site diagonal. A `PeriodicUniform(lows, highs).to_event(n)` site, whose support
+other site diagonal. It adds no blocks when there is an `inverse_mass_matrix` in
+`kernel_kwargs`, because its layout would contradict them. A `PeriodicUniform(lows, highs).to_event(n)` site, whose support
 wraps the interval in `independent`, is one periodic site and gets one block. The sites
 come from the same seeded trace of the numpyro model that selects the init sites
 (below), so joint and component-qualified names are those numpyro uses. A `dense_mass`
@@ -3720,7 +3743,7 @@ Two model variants are supported via `marginalized`:
 - `marginalized=False`: MCMC samples all parameters jointly (nonlinear + linear).
 
 A marginalized model with no sample site at all (a null model without jitter,
-§Null models) raises `ValueError` from `run` and `optimize`, pointing to
+§Null models, or one whose nonlinear parameters are all fixed by `Delta` priors) raises `ValueError` from `run` and `optimize`, pointing to
 `RejectionSampler`, which is exact there.
 
 ### `NumpyroSampler.optimize(samples, data, *, key, max_passes=10, tol=1e-4) -> Samples`
@@ -3821,7 +3844,8 @@ The sites are those of `run(marginalized=True)` without `extra_model`, so the ma
 fits only that configuration, and only with `dense_mass=True`. With
 `marginalized=False`, with `extra_model`, or with a `dense_mass` that splits the sites
 into other blocks, numpyro fails with an `AssertionError` about conflicting site names.
-With the default diagonal mass matrix numpyro keeps only the matrix's diagonal.
+Without `dense_mass`, `run` adds no periodic blocks (§MCMC sampling) and numpyro keeps
+only the matrix's diagonal.
 
 Three checks raise a `ValueError`, and eigenvalues are never clipped:
 
@@ -5100,7 +5124,8 @@ created and returned; otherwise draws into `ax` and returns `None`.
 
 - `samples` -- `Samples` from rejection or MCMC sampling.
 - `data` -- `RVData`, `SourceData`, `SystemData`, or `None`. When `None`, only
-  posterior orbit curves are drawn (no data points).
+  posterior orbit curves are drawn (no data points), in the unit of the samples' RV
+  amplitudes.
 - `extensions` -- tuple of `AbstractExtension` instances. `plot_rv()` has
   built-in plotting support for currently supported plot-aware extensions,
   specifically GP conditional-mean overlays, monomial trend overlays in the
@@ -5215,6 +5240,11 @@ load_sampler(path)           # -> sampler
 Persist a fully-constructed sampler (prior, parameterization, extensions) to
 disk using Python `pickle`. The round-trip preserves all Python objects including
 numpyro distribution objects in static pytree fields.
+
+A `ThieleInnesGaiaAstrometry` saved by v0.2.0, which had no `orientation_prior`, loads as
+`orientation_prior="gaussian"`, the prior it stood for. One saved with
+`apply_jacobian_correction=True` raises `ValueError`, since that approximate correction
+no longer exists.
 
 ```python
 import harv
