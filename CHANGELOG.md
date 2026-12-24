@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `NumpyroSampler.optimize` and `NumpyroSampler.inverse_mass_matrix` no longer end at a point with an infinite loss (e.g. an overflowing jitter) when BFGS's line search fails. jax's BFGS can report the loss of a different point than the one it returns, and the restart loop trusted it; it now evaluates the loss itself and recovers from the failure.
 - A truncated linear prior whose box lies far in the upper tail of the prior or of the conditional posterior (e.g. a positive parallax whose conditional mean is tens of σ below 0) no longer gives `log_prob = -inf` or NaN gradients: the box mass is now computed in the tail away from the mass, so it stays finite down to ~`e^-10^299`, and a box with no mass is `-inf` with a finite gradient, never NaN. Draws there were rejected outright before; they now get their (tiny) correct weight.
 
 ### Removed
