@@ -393,3 +393,31 @@ def test_fixed_linear_delta_is_read_in_the_model_unit(setup):
     assert jnp.allclose(explicit["rv_semiamp"].to("km/s").value, 5.0)
     # Fixing it through the marginalized path is the same model.
     assert jnp.allclose(explicit.ln_likelihood, marginalized.ln_likelihood, atol=1e-3)
+
+
+def test_joint_model_samples_each_components_callable_prior(setup):
+    """Two components' unmarginalized period-dependent K priors are two sites."""
+    _, data, _ = setup
+    base = _rv_prior()
+    model = hm.JointModel(
+        components={"a": harv.RVModel(), "b": harv.RVModel()},
+        shared_params=tuple(base.nonlinear_priors),
+    )
+    prior = harv.HarvPrior(
+        nonlinear_priors=base.nonlinear_priors,
+        linear_priors={
+            f"{c}.{n}": d for c in "ab" for n, d in base.linear_priors.items()
+        },
+    )
+    both = harv.SourceData(a=data, b=data)
+    init = harv.RejectionSampler(prior, model, batch_size=2000).run(
+        both, key=jax.random.key(0), n_prior_samples=4000, top_k=1
+    )
+    sampler = harv.NumpyroSampler(
+        prior, model, marginalized_names=("a.v_sys", "b.v_sys")
+    )
+    post = sampler.run(
+        both, init_samples=init, key=jax.random.key(1), progress_bar=False, **TINY
+    )
+    for c in "ab":
+        assert jnp.isfinite(post[f"{c}.rv_semiamp"].value).all()

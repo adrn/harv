@@ -1665,6 +1665,7 @@ class JointModel(eqx.Module):
                         target_u,
                         nonlinear_values,
                         extra_values=explicit_linear_q,
+                        site_name=f"{comp_name}.{name}",
                         parameterization=joint.components[comp_name].parameterization,
                     )
                     nonlinear_values[f"{comp_name}.{name}"] = raw
