@@ -3710,9 +3710,13 @@ compiles once per call whatever the number of samples. Because BFGS often quits
 early when its line search fails, each sample restarts BFGS up to `max_passes`
 times from the previous result and stops when the loss change falls below `tol`.
 It keeps the lowest-loss point, counting the warm start itself, so it never
-returns a point worse than its warm start. A failed line search (a NaN or higher
-loss) never replaces a better point, and a pass that ends at a non-finite loss
-is restarted from the best point rather than from its own result. The first pass
+returns a point worse than its warm start. After a failed line search, jax's BFGS
+can return a point whose loss is not the one it reports (e.g. a jitter so large that
+its square overflows), so each pass is scored by re-evaluating the loss at the point
+it returned. A pass that ends at a NaN or no lower loss never replaces the best
+point; instead the best point takes one downhill gradient step (the best of 20
+halving steps, the longest at most 1), because a restart from the same place would
+fail the same way. The first pass
 is compared against an infinite loss, so `max_passes=1` never converges. A
 sample that never meets `tol` gets a `UserWarning`, only when `verbose=True`.
 

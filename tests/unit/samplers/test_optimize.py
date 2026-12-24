@@ -497,13 +497,38 @@ class TestBfgsRestarts:
             return jnp.where(u[0] > 1.5, jnp.nan, -u[0])  # downhill, then NaN
 
         u, change = hn._bfgs_restarts(loss, jnp.zeros(1), 5, 1e-4)
-        np.testing.assert_allclose(u, [1.0])
+        assert 1.0 <= u[0] <= 1.5  # the first pass, or a finite step past it
         assert not change < 1e-4
 
     @pytest.mark.usefixtures("step_by_one")
     def test_uphill_pass_never_replaces_the_start(self):
-        u, _ = hn._bfgs_restarts(jnp.sum, jnp.zeros(2), 3, 1e-4)
+        def bowl(u: jax.Array) -> jax.Array:
+            return jnp.sum(u**2)
+
+        u, _ = hn._bfgs_restarts(bowl, jnp.zeros(2), 3, 1e-4)
         np.testing.assert_allclose(u, [0.0, 0.0])
+
+    def test_pass_is_scored_at_the_point_it_returns(self):
+        """jax's BFGS can report the loss of a point other than the one it returns.
+
+        A log-scale coordinate, flat below the mode and overflowing above it, plus
+        a stiff direction: from some of these starts a pass ends where the loss is
+        inf (or no better) while it reports a good one. Every start must recover.
+        """
+
+        def loss(u: jax.Array) -> jax.Array:
+            return 0.5 * jnp.exp(2 * u[0]) - u[0] + 5e3 * (u[1] - 1.0) ** 2
+
+        starts = jnp.stack([jnp.linspace(-20.0, -5.0, 61), jnp.full(61, 1.01)], 1)
+
+        @jax.jit
+        @jax.vmap
+        def run(u: jax.Array) -> tuple[jax.Array, jax.Array]:
+            return hn._bfgs_restarts(loss, u, 10, 1e-4)
+
+        u, change = run(starts)
+        np.testing.assert_allclose(u, np.tile([0.0, 1.0], (61, 1)), atol=1e-3)
+        assert np.all(change < 1e-4)
 
 
 def test_latent_shapes():

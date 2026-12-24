@@ -355,34 +355,49 @@ def _bfgs_restarts(
     """Restart BFGS from its last point until the loss changes by less than *tol*.
 
     jax's BFGS often stops early when its line search fails, and a restart
-    recovers further progress. A pass that ends at a non-finite loss is restarted
-    from the best point instead. Returns the lowest-loss point seen, *u0*
-    included, so never one worse than the start, and the last loss change, so
-    the run converged if ``last_change < tol``. The first pass is compared
-    against ``inf``, so ``max_passes=1`` never converges.
+    recovers further progress. After a failed line search it can also return a
+    point whose loss is not the one it reports (e.g. a jitter that overflows), so
+    each pass is scored by evaluating *loss* at its point. If a pass is no better
+    than the best point, that point first takes a short downhill step, because
+    restarting from the same place would fail the same way. Returns the lowest-loss
+    point seen, *u0* included, so never one worse than the start, and the last loss
+    change, so the run converged if ``last_change < tol``. The first pass is
+    compared against ``inf``, so ``max_passes=1`` never converges.
     """
 
     def keep_going(carry: tuple[Any, ...]) -> jax.Array:
         i, *_, last_change = carry
         return (i < max_passes) & ~(last_change < tol)
 
+    def downhill(u: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """The best of 20 halving gradient steps, the longest at most 1."""
+        g = jax.grad(loss)(u)
+        g = g / jnp.maximum(jnp.linalg.norm(g), 1.0)
+        steps = u - 0.5 ** jnp.arange(20)[:, None] * g
+        losses = jax.lax.map(loss, steps)
+        i = jnp.argmin(jnp.where(jnp.isnan(losses), jnp.inf, losses))
+        return steps[i], losses[i]
+
     def one_pass(carry: tuple[Any, ...]) -> tuple[Any, ...]:
-        i, u, prev_loss, best_u, best_loss, _ = carry
-        res = minimize(loss, u, method="BFGS")
-        better = res.fun < best_loss
-        best_u = jnp.where(better, res.x, best_u)
+        i, prev_loss, best_u, best_loss, _ = carry
+        x = minimize(loss, best_u, method="BFGS").x
+        fun = loss(x)
+        improved = fun < best_loss
+        step_u, step_loss = downhill(best_u)
+        new_u = jnp.where(improved, x, step_u)
+        new_loss = jnp.where(improved, fun, step_loss)
+        better = new_loss < best_loss
         return (
             i + 1,
-            jnp.where(jnp.isfinite(res.fun), res.x, best_u),
-            res.fun,
-            best_u,
-            jnp.where(better, res.fun, best_loss),
-            jnp.abs(prev_loss - res.fun),
+            fun,
+            jnp.where(better, new_u, best_u),
+            jnp.where(better, new_loss, best_loss),
+            jnp.abs(prev_loss - fun),
         )
 
     inf = jnp.asarray(jnp.inf, u0.dtype)
-    carry = (0, u0, inf, u0, loss(u0), inf)
-    _, _, _, best_u, _, last_change = jax.lax.while_loop(keep_going, one_pass, carry)
+    carry = (0, inf, u0, loss(u0), inf)
+    _, _, best_u, _, last_change = jax.lax.while_loop(keep_going, one_pass, carry)
     return best_u, last_change
 
 
