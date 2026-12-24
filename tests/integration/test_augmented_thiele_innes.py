@@ -94,9 +94,9 @@ def test_marginalized_nuts_runs(runs):
         num_samples=20,
         progress_bar=False,
     )
-    v = np.asarray(post["ti_v_mixture"])
-    assert v.shape == (20,)
-    assert np.all((v > 0) & (v < 1))
+    w = np.asarray(post["ti_w_mixture"])
+    assert w.shape == (20,)
+    assert np.all((w > 0) & (w < 1))
     for name in ("period", "ti_u_mixture", "ti_z_plus_real", "ti_z_minus_imag"):
         x = post[name]
         assert np.all(np.isfinite(np.asarray(getattr(x, "value", x))))

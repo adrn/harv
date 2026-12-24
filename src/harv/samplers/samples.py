@@ -1290,7 +1290,7 @@ class Samples(eqx.Module):
         details of the conversion.
 
         Samples from :class:`AugmentedThieleInnesAstrometry` (``ti_z_*``
-        amplitudes) convert too, dropping ``ti_u_mixture`` and ``ti_v_mixture``.
+        amplitudes) convert too, dropping ``ti_u_mixture`` and ``ti_w_mixture``.
 
         Returns
         -------

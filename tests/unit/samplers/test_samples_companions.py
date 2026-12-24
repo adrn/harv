@@ -44,7 +44,7 @@ def _augmented(nonlinear, size):
     nonlinear, ti = _thiele_innes(nonlinear, size)
     A, B, F, G = ti.values()
     half = Q(jnp.full(N, 0.5), "")
-    return {**nonlinear, "ti_u_mixture": half, "ti_v_mixture": half}, {
+    return {**nonlinear, "ti_u_mixture": half, "ti_w_mixture": half}, {
         "ti_z_plus_real": (A + G) * 0.5,
         "ti_z_plus_imag": (B - F) * 0.5,
         "ti_z_minus_real": (A - G) * 0.5,

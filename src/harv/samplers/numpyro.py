@@ -31,12 +31,10 @@ from harv.models._helpers import (
     _LIKELIHOOD_CHUNK,
     NonlinearPriorDist,
     _evaluate_nonlinear_log_prior,
-    _explicit_scalar_dist,
     _is_callable_prior,
     _joint_site_name,
     _nonlinear_groups,
     _nonlinear_unit,
-    _split_group,
     _stack_group,
     _unwrap_dist,
     _vmap_corrected,
@@ -46,12 +44,11 @@ from harv.models.component import (
     AbstractComponentModel,
     _apply_unit_conversions,
     _is_delta,
-    _resolve_linear_priors,
+    _sample_explicit_linear_priors,
     _sample_nonlinear_params,
 )
 from harv.models.joint import JointModel
 from harv.models.priors import HarvPrior
-from harv.samplers._prior_resolution import explicit_linear_names
 from harv.samplers.base import AbstractSampler, _validate_data
 from harv.samplers.rejection import (
     _CALLER_FRAME_SKIP,
@@ -145,30 +142,23 @@ def _build_all_priors(
     return all_priors
 
 
-def _require_latent_sites(
-    all_priors: dict[str, NonlinearPriorDist],
-    effective_linear_prior: dict[str, Any] | None,
-    effective_marginalized_names: tuple[str, ...] | None,
-    *,
-    also: str = "",
-) -> None:
-    """Raise if the marginalized model would have no sample site for MCMC to move.
+def _require_latent_sites(latent: Collection[str], *, also: str = "") -> None:
+    """Raise if the model has no sample site (*latent*) for MCMC to move.
 
     This is the null model with every linear parameter marginalized and no jitter, or
-    any model whose nonlinear parameters are all fixed by ``Delta`` priors: its
-    likelihood is one number, which ``RejectionSampler`` evaluates exactly.
-    ``also`` appends a caller-specific remedy to the message.
+    any model whose unmarginalized parameters are all fixed (by ``Delta`` priors or
+    ``extra_model``): its likelihood is one number, which ``RejectionSampler``
+    evaluates exactly if a linear parameter is free. ``also`` appends a
+    caller-specific remedy to the message.
     """
-    if not all(map(_is_delta, all_priors.values())) or explicit_linear_names(
-        effective_linear_prior or {}, effective_marginalized_names
-    ):
+    if latent:
         return
     msg = (
-        "This model has no parameters to sample: every linear parameter is "
-        "analytically marginalized and there are no free nonlinear ones (e.g. the "
-        "null model without jitter). Use RejectionSampler instead, whose ln_Z_int is "
-        "then exact and whose linear draws come from the exact conditional "
-        f"posterior{also}."
+        "This model has no parameters to sample: every one is analytically "
+        "marginalized or fixed (e.g. the null model without jitter, or Delta priors). "
+        "Use RejectionSampler with at least one free linear parameter marginalized "
+        "instead: its ln_Z_int is then exact and its linear draws come from the exact "
+        f"conditional posterior{also}."
     )
     raise ValueError(msg)
 
@@ -498,57 +488,13 @@ def _build_extra_numpyro_model(
         explicit_names = tuple(
             name for name in free_names if name not in set(requested_marginalized_names)
         )
-        explicit_direct_prior = {
-            name: linear_priors[name]
-            for name in explicit_names
-            if name in linear_priors
-            and (
-                not callable(linear_priors[name])
-                or isinstance(
-                    linear_priors[name],
-                    (dist.Distribution, QuantityDistribution),
-                )
-            )
-        }
-        explicit_callable_prior = {
-            name: linear_priors[name]
-            for name in explicit_names
-            if name in linear_priors
-            and callable(linear_priors[name])
-            and not isinstance(
-                linear_priors[name],
-                (dist.Distribution, QuantityDistribution),
-            )
-        }
-
-        explicit_linear_values = dict(fixed_linear)
-        explicit_linear_q = {
-            name: Q(value, param_units.get(name, ""))
-            if param_units.get(name, "")
-            else value
-            for name, value in fixed_linear.items()
-        }
-
-        for name, prior_dist in explicit_direct_prior.items():
-            raw = numpyro.sample(name, _unwrap_dist(prior_dist))
-            target_unit = param_units.get(name, "")
-            if isinstance(prior_dist, QuantityDistribution) and target_unit:
-                raw = ustrip(target_unit, Q(raw, str(prior_dist.unit)))
-            explicit_linear_values[name] = raw
-            explicit_linear_q[name] = Q(raw, target_unit) if target_unit else raw
-
-        for name, prior_dist in explicit_callable_prior.items():
-            target_unit = param_units.get(name, "")
-            resolved_prior = _resolve_linear_priors(
-                {name: prior_dist},
-                nonlinear_values,
-                {name: target_unit},
-                extra_values=explicit_linear_q,
-                parameterization=component.parameterization,
-            )
-            raw = numpyro.sample(name, _explicit_scalar_dist(resolved_prior))
-            explicit_linear_values[name] = raw
-            explicit_linear_q[name] = Q(raw, target_unit) if target_unit else raw
+        explicit_linear_values = _sample_explicit_linear_priors(
+            {n: linear_priors[n] for n in explicit_names if n in linear_priors},
+            param_units,
+            nonlinear_values,
+            component,
+            fixed=fixed_linear,
+        )
 
         if marginalized and requested_marginalized_names:
             numpyro.factor(
@@ -616,7 +562,7 @@ class NumpyroSampler(AbstractSampler):
     ... )  # doctest: +SKIP
     """
 
-    def run(  # noqa: C901
+    def run(
         self,
         data: InputData,
         *,
@@ -740,13 +686,6 @@ class NumpyroSampler(AbstractSampler):
 
         prior = self.prior
         all_priors = _build_all_priors(prior, nonlinear_extension_priors)
-        if marginalized and extra_model is None:
-            _require_latent_sites(
-                all_priors,
-                effective_linear_prior,
-                effective_marginalized_names,
-                also=", or run with marginalized=False",
-            )
 
         # Build numpyro model
         if extra_model is not None:
@@ -771,6 +710,16 @@ class NumpyroSampler(AbstractSampler):
                 ),
             )
 
+        latent = _latent_sites(numpyro_model)
+        _require_latent_sites(
+            latent,
+            also=(
+                ", or run with marginalized=False"
+                if marginalized and extra_model is None
+                else ""
+            ),
+        )
+
         # Build init_params from rejection-sampler posterior. Only run warns on
         # sign twins: optimize refines each sample on its own.
         _warn_mixed_sign_inits(
@@ -787,7 +736,6 @@ class NumpyroSampler(AbstractSampler):
             extra_model=extra_model,
             extra_init_params=extra_init_params,
         )
-        latent = _latent_sites(numpyro_model)
         init_params = _site_inits(latent, init_params, extra_init_params)
         init_params = _unconstrain_init_params(
             init_params,
@@ -930,7 +878,12 @@ class NumpyroSampler(AbstractSampler):
 
         def solve(u: jax.Array) -> tuple[dict[str, jax.Array], jax.Array]:
             u_best, last_change = _bfgs_restarts(loss, u, max_passes, tol)
-            return constrain_fn(numpyro_model, (), {}, unravel(u_best)), last_change
+            # The deterministic sites too: they hold the fixed parameters, and each
+            # name of a joint prior.
+            best = constrain_fn(
+                numpyro_model, (), {}, unravel(u_best), return_deterministic=True
+            )
+            return best, last_change
 
         # ponytail: loss closes over the data, so this compiles once per optimize
         # call. Thread model and data through eqx.filter_jit, as rejection.py
@@ -1146,11 +1099,6 @@ class NumpyroSampler(AbstractSampler):
             self.prior, self.model, self.marginalized_names, verbose=self.verbose
         )
         all_priors = _build_all_priors(self.prior, prepared.nonlinear_extension_priors)
-        _require_latent_sites(
-            all_priors,
-            prepared.effective_linear_prior,
-            prepared.effective_marginalized_names,
-        )
         numpyro_model = prepared.model.numpyro_model(
             all_priors,
             # data validated at entry; correlated with the polymorphic model.
@@ -1159,6 +1107,7 @@ class NumpyroSampler(AbstractSampler):
             marginalized=True,
             marginalized_names=prepared.effective_marginalized_names,
         )
+        _require_latent_sites(_latent_sites(numpyro_model))
         init = self._build_init_params(
             prepared.model,
             samples,
@@ -1334,26 +1283,16 @@ class NumpyroSampler(AbstractSampler):
         return_logprobs: bool = False,
         use_mean: bool = False,
     ) -> Samples:
-        """Convert a numpyro posterior dict into a :class:`Samples` container."""
-        prior = self.prior
+        """Convert a numpyro posterior dict into a :class:`Samples` container.
 
-        # A MAP (``guide.median``) holds only latent sites, so a joint prior's
-        # per-name values must be split out of its stacked site here.
-        posterior = dict(posterior)
-        for names in _nonlinear_groups(prior.nonlinear_priors):
-            site = _joint_site_name(names)
-            if len(names) > 1 and site in posterior:
-                posterior.update(_split_group(names, posterior[site]))
+        *posterior* includes the deterministic sites, which hold fixed parameters and
+        each name of a joint prior.
+        """
+        prior = self.prior
 
         # Build nonlinear dict with units from the prior.
         _all_nl_priors: dict[str, Any] = dict(prior.nonlinear_priors)
         _all_nl_priors.update(nonlinear_extension_priors)
-
-        # Likewise a Delta prior's fixed value, which is not a latent site.
-        n_draws = len(next(iter(posterior.values())))
-        for name, d in _all_nl_priors.items():
-            if _is_delta(d) and name not in posterior:
-                posterior[name] = jnp.full(n_draws, _unwrap_dist(d).v)
 
         nonlinear_q: dict[str, AbstractQuantity] = {}
         for key, d in _all_nl_priors.items():

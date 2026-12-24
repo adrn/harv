@@ -6,6 +6,7 @@ over (U, V) its evidence must be ThieleInnesAstrometry's exact one, which is in
 turn StandardAstrometry's (tests/unit/models/test_thiele_innes_exact.py).
 """
 
+import dataclasses
 from typing import ClassVar
 
 import jax
@@ -32,7 +33,7 @@ from harv.models.priors.callables import (
     MixtureScaledSemiMajorAxisPrior,
     PeriodDependentSemiMajorAxisPrior,
 )
-from harv.samplers import Samples, convert_parameterization
+from harv.samplers import RejectionSampler, Samples, convert_parameterization
 
 from .test_thiele_innes_exact import (
     CASES,
@@ -72,9 +73,9 @@ def _aug_model():
 
 
 def _aug_nl(u, v):
-    """Nonlinear values at ``(U, V)``; the sampled v has ``V = sin^2(pi v / 2)``."""
-    v_site = 2 / jnp.pi * jnp.arcsin(jnp.sqrt(v))
-    return {**NL, "ti_u_mixture": u, "ti_v_mixture": v_site}
+    """Nonlinear values at ``(U, V)``; the sampled w has ``V = sin^2(pi w / 2)``."""
+    w = 2 / jnp.pi * jnp.arcsin(jnp.sqrt(v))
+    return {**NL, "ti_u_mixture": u, "ti_w_mixture": w}
 
 
 def test_z_map_inverts_ti_to_z():
@@ -135,7 +136,7 @@ def test_mixture_scaled_prior_scale_and_requires():
         "eccentricity",
         "parallax",
         "ti_u_mixture",
-        "ti_v_mixture",
+        "ti_w_mixture",
     )
     with pytest.raises((TypeError, ValueError), match="pair"):
         MixtureScaledSemiMajorAxisPrior(_BASE, pair="both")
@@ -148,7 +149,7 @@ def test_default_prior():
         "eccentricity",
         "phase_peri",
         "ti_u_mixture",
-        "ti_v_mixture",
+        "ti_w_mixture",
     }
     assert set(prior.linear_priors) == {
         "ra0",
@@ -239,7 +240,7 @@ class TestConversion:
         "eccentricity": jnp.array([0.3, 0.2]),
         "phase_peri": jnp.array([0.2, 0.6]),
         "ti_u_mixture": jnp.array([0.5, 0.9]),
-        "ti_v_mixture": jnp.array([0.3, 0.6]),
+        "ti_w_mixture": jnp.array([0.3, 0.6]),
     }
     shared: ClassVar = {
         "ra0": Q(jnp.array([0.0, 0.1]), "mas"),
@@ -420,3 +421,15 @@ class TestOrientationPrior:
         )
         got = model.log_prob(NL, _data(*CASES["weak"]), linear_priors=priors)
         assert float(got) == pytest.approx(-116.23677760063535, rel=0, abs=1e-9)
+
+
+def test_prior_library_holding_the_old_v_is_refused():
+    """``ti_v_mixture`` once held V itself; a library with it must not be reused."""
+    prior = AUG.default_prior(**SCALES)
+    draws = prior.sample(10, key=jr.key(0), model=_aug_model())
+    old = {k.replace("ti_w", "ti_v"): q for k, q in draws.nonlinear.items()}
+    draws = dataclasses.replace(draws, nonlinear=old)
+    with pytest.raises(ValueError, match=r"Missing: .*ti_w_mixture"):
+        RejectionSampler(prior, _aug_model()).run_with_samples(
+            _data(*CASES["weak"]), draws, key=jr.key(1)
+        )

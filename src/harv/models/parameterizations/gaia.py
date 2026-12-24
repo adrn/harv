@@ -866,7 +866,7 @@ class AugmentedThieleInnesAstrometry(AbstractParameterization):
     (``docs/spec.md`` §AugmentedThieleInnesAstrometry).
 
     - Nonlinear: ``period``, ``eccentricity``, ``phase_peri``, ``ti_u_mixture``,
-      ``ti_v_mixture`` (5 params)
+      ``ti_w_mixture`` (5 params)
     - Linear: ``ra0``, ``dec0``, ``pmra``, ``pmdec``, ``parallax``,
       ``ti_z_plus_real``, ``ti_z_plus_imag``, ``ti_z_minus_real``,
       ``ti_z_minus_imag`` (9 params)
@@ -876,7 +876,7 @@ class AugmentedThieleInnesAstrometry(AbstractParameterization):
     >>> from harv.models.parameterizations import AugmentedThieleInnesAstrometry
     >>> p = AugmentedThieleInnesAstrometry()
     >>> [pp.name for pp in p.nonlinear_params()]
-    ['period', 'eccentricity', 'phase_peri', 'ti_u_mixture', 'ti_v_mixture']
+    ['period', 'eccentricity', 'phase_peri', 'ti_u_mixture', 'ti_w_mixture']
     >>> p.applies_linear_prior_correction
     False
     """
@@ -888,7 +888,7 @@ class AugmentedThieleInnesAstrometry(AbstractParameterization):
             ParamInfo("eccentricity", ""),
             ParamInfo("phase_peri", ""),
             ParamInfo("ti_u_mixture", ""),
-            ParamInfo("ti_v_mixture", ""),
+            ParamInfo("ti_w_mixture", ""),
             ParamInfo("ra0", "angle", linear=True),
             ParamInfo("dec0", "angle", linear=True),
             ParamInfo("pmra", "angular_speed", linear=True),
@@ -946,7 +946,7 @@ class AugmentedThieleInnesAstrometry(AbstractParameterization):
 
         Nonlinear priors: ``period``, ``eccentricity``, ``phase_peri`` as
         :meth:`ThieleInnesAstrometry.default_prior`; ``ti_u_mixture`` and
-        ``ti_v_mixture`` ``Uniform(0, 1)``.
+        ``ti_w_mixture`` ``Uniform(0, 1)``.
 
         Linear priors: ``ra0``, ``dec0``, ``pmra``, ``pmdec``, ``parallax`` as
         :meth:`StandardAstrometry.default_prior` (including ``scale_parallax``);
@@ -981,7 +981,7 @@ class AugmentedThieleInnesAstrometry(AbstractParameterization):
             "eccentricity": HALF_NORMAL_ECC,
             "phase_peri": PeriodicUniform(0.0, 1.0),
             "ti_u_mixture": dist.Uniform(0.0, 1.0),
-            "ti_v_mixture": dist.Uniform(0.0, 1.0),
+            "ti_w_mixture": dist.Uniform(0.0, 1.0),
         }
         linear_priors: dict[str, LinearPriorDist] = {
             **_astrometric_linear_priors(

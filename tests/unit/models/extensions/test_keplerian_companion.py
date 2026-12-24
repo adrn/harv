@@ -570,7 +570,7 @@ class TestAugmentedCompanion:
         ext = KeplerianCompanion(ATI, name="b")
         assert [p.name for p in ext.extra_params()] == [
             "period_b", "eccentricity_b", "phase_peri_b",
-            "ti_u_mixture_b", "ti_v_mixture_b",
+            "ti_u_mixture_b", "ti_w_mixture_b",
             "ti_z_plus_real_b", "ti_z_plus_imag_b",
             "ti_z_minus_real_b", "ti_z_minus_imag_b",
         ]  # fmt: skip
@@ -579,8 +579,8 @@ class TestAugmentedCompanion:
     @pytest.mark.parametrize("own", [TI, ATI])
     def test_columns_are_the_two_single_models(self, own):
         data, values = _sim_astro(600.0, 0.5, 2500.0, 3.0)
-        values |= dict.fromkeys(("ti_u_mixture", "ti_v_mixture"), 0.5)
-        values |= {n + "_b": 0.5 for n in ("ti_u_mixture", "ti_v_mixture")}
+        values |= dict.fromkeys(("ti_u_mixture", "ti_w_mixture"), 0.5)
+        values |= {n + "_b": 0.5 for n in ("ti_u_mixture", "ti_w_mixture")}
         b = {k.removesuffix("_b"): v for k, v in values.items() if k.endswith("_b")}
         model = AlongScanAstrometryModel(
             parameterization=own, extensions=(KeplerianCompanion(ATI, name="b"),)
@@ -604,7 +604,7 @@ class TestAugmentedCompanion:
         ext_p, lin_p = KeplerianCompanion(ATI, name="b").default_prior(**scales)
         assert sorted(ext_p) == [
             "eccentricity_b", "period_b", "phase_peri_b",
-            "ti_u_mixture_b", "ti_v_mixture_b",
+            "ti_u_mixture_b", "ti_w_mixture_b",
         ]  # fmt: skip
         assert len(lin_p) == 4
         bare = ATI.default_prior(
@@ -613,7 +613,7 @@ class TestAugmentedCompanion:
         ).linear_priors  # fmt: skip
         orbit = {
             "period": Q(8.0, "yr"), "eccentricity": 0.2,
-            "ti_u_mixture": 0.5, "ti_v_mixture": 0.9,
+            "ti_u_mixture": 0.5, "ti_w_mixture": 0.9,
         }  # fmt: skip
         plx = {"parallax": Q(10.0, "mas")}
         for name, prior in lin_p.items():
@@ -647,7 +647,7 @@ class TestAugmentedCompanion:
         u, v = (g.ravel() for g in np.meshgrid(x, np.sin(0.5 * np.pi * x) ** 2))
 
         def lp(uv):
-            nl = {**values, "ti_u_mixture_b": uv[0], "ti_v_mixture_b": uv[1]}
+            nl = {**values, "ti_u_mixture_b": uv[0], "ti_w_mixture_b": uv[1]}
             sp = uv[0] * jnp.sqrt(uv[1])
             sm = uv[0] * jnp.sqrt(1 - uv[1])
             z = {

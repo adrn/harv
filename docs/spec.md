@@ -1351,7 +1351,7 @@ same physical prior on the orbit (`ω`, `Ω`, `cos i` uniform, `a₀` half-norma
 | Parameterization | Sampled | Orbit amplitudes (linear) |
 |---|---|---|
 | `StandardAstrometry` | `period`, `eccentricity`, `phase_peri`, `arg_peri`, `lon_asc_node`, `cos_i` | `semi_major_axis` |
-| `AugmentedThieleInnesAstrometry` | `period`, `eccentricity`, `phase_peri`, `ti_u_mixture`, `ti_v_mixture` | `ti_z_plus_real`, `ti_z_plus_imag`, `ti_z_minus_real`, `ti_z_minus_imag` |
+| `AugmentedThieleInnesAstrometry` | `period`, `eccentricity`, `phase_peri`, `ti_u_mixture`, `ti_w_mixture` | `ti_z_plus_real`, `ti_z_plus_imag`, `ti_z_minus_real`, `ti_z_minus_imag` |
 | `ThieleInnesAstrometry` | `period`, `eccentricity`, `phase_peri` | `ti_A`, `ti_B`, `ti_F`, `ti_G` |
 
 Given `(U, V)` the prior on the orbit amplitudes is exactly Gaussian, so each
@@ -1362,9 +1362,9 @@ the cheaper likelihood for more prior draws than `ThieleInnesAstrometry`
 exported from `harv.models.parameterizations`, like `ThieleInnesAstrometry`.
 
 - Nonlinear: `period`, `eccentricity`, `phase_peri`, `ti_u_mixture` (`U`),
-  `ti_v_mixture` (`v`, with `V = sin²(π v / 2)`). They are nuisance parameters of the
-  prior with no physical meaning of their own. The sampled variable is `v` and not `V`
-  because `v` is uniform, while `V`'s `Beta(1/2, 1/2)` density is infinite at 0 and 1.
+  `ti_w_mixture` (`w`, with `V = sin²(π w / 2)`). They are nuisance parameters of the
+  prior with no physical meaning of their own. The sampled variable is `w` and not `V`
+  because `w` is uniform, while `V`'s `Beta(1/2, 1/2)` density is infinite at 0 and 1.
   `optimize` and `Samples.map_sample` maximize the density in the sampled coordinates,
   so in `V` they would have no finite optimum: whenever the data allow one of `z₊`,
   `z₋` to vanish, that end would win whatever the likelihood says.
@@ -1382,7 +1382,7 @@ sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
 `HarvPrior` with:
 
 - Nonlinear: `period`, `eccentricity`, `phase_peri` as `ThieleInnesAstrometry`;
-  `ti_u_mixture` and `ti_v_mixture ~ Uniform(0, 1)`.
+  `ti_u_mixture` and `ti_w_mixture ~ Uniform(0, 1)`.
 - Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax` as
   `StandardAstrometry.default_prior`, including `scale_parallax`.
 - Linear (amplitudes): `ti_z_plus_*` get `N(0, σ_a² U² V)` and `ti_z_minus_*` get
@@ -1390,7 +1390,7 @@ sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
   `PeriodDependentSemiMajorAxisPrior` gives `semi_major_axis` in
   `StandardAstrometry`. A callable prior, `MixtureScaledSemiMajorAxisPrior`
   (`harv.models.priors.callables`), wraps that class and multiplies its scale by
-  `U √V = U sin(π v / 2)` or `U √(1 − V) = U cos(π v / 2)`; its `requires` adds `ti_u_mixture` and `ti_v_mixture`.
+  `U √V = U sin(π w / 2)` or `U √(1 − V) = U cos(π w / 2)`; its `requires` adds `ti_u_mixture` and `ti_w_mixture`.
   Overriding the amplitude priors replaces the physical prior with whatever is
   given; nothing checks it.
 
@@ -1398,12 +1398,12 @@ Marginalizing the four amplitudes or sampling them are both exact: the prior is
 Gaussian given the sampled `(U, V)`, so there is no prior correction
 (`applies_linear_prior_correction` is `False`) and none of
 `ThieleInnesAstrometry`'s refusals apply. NUTS samples `ti_u_mixture` and
-`ti_v_mixture` through numpyro's support transform for the unit interval.
+`ti_w_mixture` through numpyro's support transform for the unit interval.
 
 Converting samples: `a₀ = |z₊| + |z₋|`, `cos i = (|z₊| − |z₋|) / a₀`,
 `Ω + ω = arg z₊`, `Ω − ω = arg z₋`, with the `(ω + π, Ω + π)` mirror chosen as for
 `ThieleInnesAstrometry`. `samples.convert_parameterization` converts to
-`ThieleInnesAstrometry` (the linear map above; `ti_u_mixture` and `ti_v_mixture` are
+`ThieleInnesAstrometry` (the linear map above; `ti_u_mixture` and `ti_w_mixture` are
 dropped) and to `StandardAstrometry` (through it), as does
 `samples.thiele_innes_to_campbell()`. Converting *into* this class raises
 `NotImplementedError`, since nothing supplies `(U, V)`.
@@ -1823,7 +1823,7 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   Thiele-Innes astrometry: nonlinear `period_b`, `eccentricity_b`, `phase_peri_b`;
   linear `ti_A_b`, `ti_B_b`, `ti_F_b`, `ti_G_b`. Around the augmented
   parameterization there are also the nonlinear `ti_u_mixture_b` and
-  `ti_v_mixture_b`, and the linear parameters are `ti_z_plus_real_b`, ... Nonlinear units are the wrapped
+  `ti_w_mixture_b`, and the linear parameters are `ti_z_plus_real_b`, ... Nonlinear units are the wrapped
   parameterization's (`period_b` a time); linear ones are its dimension names, which
   the model maps to the data's units as for its own parameters (§`FrameOffset`).
   Unlike other extension parameters, the companion's nonlinear parameters are
@@ -1902,7 +1902,7 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   linear_priors=...)` or merge them into an existing prior. `PeriodDependentKPrior`
   and `PeriodDependentSemiMajorAxisPrior` get a static `suffix` field (default `""`)
   so that they read `period_b` and `eccentricity_b`; `MixtureScaledSemiMajorAxisPrior`
-  follows its `base`'s suffix, also for `ti_u_mixture_b` and `ti_v_mixture_b`; `parallax` stays bare, since it
+  follows its `base`'s suffix, also for `ti_u_mixture_b` and `ti_w_mixture_b`; `parallax` stays bare, since it
   belongs to the source. The suffix is the full string appended (`suffix="_b"`), and
   `requires` carries it. `default_prior` raises `TypeError` for any other callable
   whose `requires` names one of the companion's own parameters, or that does not
@@ -2536,9 +2536,10 @@ method that returns a no-argument callable suitable for `numpyro.infer.MCMC`:
 `JointModel.numpyro_model` composes per-component log-probs with shared
 nonlinear sampling.
 
-In both modes a nonlinear parameter with a `Delta` prior is fixed: it is recorded with
-`numpyro.deterministic`, like a `Delta` linear parameter, so it is not a coordinate of
-the sampler. The returned `Samples` still carry it, with its fixed value.
+In both modes a parameter with a `Delta` prior is fixed: it is recorded with
+`numpyro.deterministic`, so it is not a coordinate of the sampler. This holds for
+nonlinear parameters, for each name of a joint `Delta`, and for linear parameters that
+are not marginalized. The returned `Samples` still carry it, with its fixed value.
 
 In both modes, the data log-likelihood (the marginal one when
 `marginalized=True`) enters as a single `numpyro.factor` site named `"ln_lik"`.
@@ -3797,9 +3798,10 @@ Two model variants are supported via `marginalized`:
   conditionally sampled afterward to populate the returned `Samples`.
 - `marginalized=False`: MCMC samples all parameters jointly (nonlinear + linear).
 
-A marginalized model with no sample site at all (a null model without jitter,
-§Null models, or one whose nonlinear parameters are all fixed by `Delta` priors) raises `ValueError` from `run` and `optimize`, pointing to
-`RejectionSampler`, which is exact there.
+A model with no sample site at all (a null model without jitter, §Null models, or one
+whose unmarginalized parameters are all fixed, linear ones included) raises `ValueError`
+from `run`, `optimize` and `inverse_mass_matrix`, whether or not it is marginalized. If a
+linear parameter is free, `RejectionSampler` is exact there.
 
 ### `NumpyroSampler.optimize(samples, data, *, key, max_passes=10, tol=1e-4) -> Samples`
 

@@ -819,10 +819,10 @@ reference.
 
 Instead of computing the average over $U$ and $V$ inside every likelihood evaluation, we can
 let the sampler do it.
-We add them to the list of sampled parameters (`ti_u_mixture` and `ti_v_mixture`), with the
+We add them to the list of sampled parameters (`ti_u_mixture` and `ti_w_mixture`), with the
 priors from the recipe in Section 4.
-For $V$, `ti_v_mixture` is the uniform variable behind it: $v = 2 x / \pi$, so that
-$V = \sin^2(\pi v / 2)$ and $v$ is uniform between 0 and 1.
+For $V$, `ti_w_mixture` is the uniform variable behind it: $w = 2 x / \pi$, so that
+$V = \sin^2(\pi w / 2)$ and $w$ is uniform between 0 and 1.
 At given values of $U$ and $V$, the prior on the amplitudes is an ordinary Gaussian, so the
 analytic marginalization applies directly, with no correction and no numerical integral.
 This is a common trick in statistics known as *data augmentation*, which is where the name

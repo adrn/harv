@@ -263,3 +263,133 @@ def test_all_delta_model_points_to_the_rejection_sampler(setup, method):
     }[method]
     with pytest.raises(ValueError, match="no parameters to sample"):
         call(key=jax.random.key(1))
+
+
+def _rv_prior(nonlinear=None, linear=None):
+    """StandardRV's default prior with some entries replaced."""
+    base = hm.StandardRV().default_prior(
+        period_min=Q(50.0, "day"),
+        period_max=Q(200.0, "day"),
+        sigma_K0=Q(10.0, "km/s"),
+        sigma_v0=Q(10.0, "km/s"),
+    )
+    return harv.HarvPrior(
+        nonlinear_priors={**base.nonlinear_priors, **(nonlinear or {})},
+        linear_priors={**base.linear_priors, **(linear or {})},
+    )
+
+
+ALL_FIXED = {
+    "period": harv.QD(dist.Delta(100.0), "day"),
+    "arg_peri": dist.Delta(0.3),
+    **harv.joint(("eccentricity", "phase_peri"), dist.Delta(jnp.zeros(2), event_dim=1)),
+}
+LINEAR_FIXED = {
+    "rv_semiamp": harv.QD(dist.Delta(5000.0), "m/s"),  # not the model's km/s
+    "v_sys": harv.QD(dist.Delta(1.0), "km/s"),
+}
+
+
+def _init(prior, data):
+    return harv.RejectionSampler(prior, harv.RVModel(), batch_size=2000).run(
+        data, key=jax.random.key(0), n_prior_samples=4000, top_k=1
+    )
+
+
+@pytest.mark.parametrize(
+    "delta",
+    [
+        dist.Delta(jnp.array([0.1, 0.2]), event_dim=1),
+        dist.Delta(jnp.array([0.1, 0.2])).to_event(1),
+    ],
+    ids=["event_dim", "to_event"],
+)
+def test_joint_delta_prior_is_fixed_not_sampled(setup, delta):
+    """A joint Delta fixes each of its names, as a scalar one does."""
+    _, data, _ = setup
+    prior = _rv_prior(harv.joint(("eccentricity", "phase_peri"), delta))
+    init = _init(prior, data)
+    sampler = harv.NumpyroSampler(prior, harv.RVModel())
+    best = sampler.optimize(init, data, key=jax.random.key(1))
+    (sites,) = sampler.inverse_mass_matrix(best, data)
+    assert set(sites) == {"period", "arg_peri"}
+    post = sampler.run(
+        data, init_samples=best, key=jax.random.key(2), progress_bar=False, **TINY
+    )
+    for s in (best, post):
+        for name, value in (("eccentricity", 0.1), ("phase_peri", 0.2)):
+            assert s[name].shape == (s.n_samples,)
+            assert (jnp.asarray(ustrip(AllowValue, "", s[name])) == value).all()
+
+
+@pytest.mark.parametrize("path", ["explicit", "full", "extra_model", "optimize"])
+def test_fixed_linear_delta_is_not_a_sample_site(setup, path):
+    """A Delta linear prior that is not marginalized is fixed on every path."""
+    _, data, _ = setup
+    prior = _rv_prior(linear={"v_sys": LINEAR_FIXED["v_sys"]})
+    init = _init(prior, data)
+    names = None if path == "full" else ()
+    sampler = harv.NumpyroSampler(prior, harv.RVModel(), marginalized_names=names)
+    if path == "optimize":
+        post = sampler.optimize(init, data, key=jax.random.key(1))
+        (sites,) = sampler.inverse_mass_matrix(post, data)
+        assert "v_sys" not in sites
+        assert "rv_semiamp" in sites
+    else:
+        kwargs = {}
+        if path == "full":
+            kwargs = {"marginalized": False}
+        if path == "extra_model":
+            kwargs = {
+                "extra_model": lambda _: {"rv_semiamp": jnp.asarray(5.0)},
+                "extra_init_params": {},
+            }
+        post = sampler.run(
+            data,
+            init_samples=init,
+            key=jax.random.key(1),
+            progress_bar=False,
+            **kwargs,
+            **TINY,
+        )
+    assert (post["v_sys"].to("km/s").value == 1.0).all()
+    assert jnp.isfinite(post["rv_semiamp"].value).all()
+
+
+@pytest.mark.parametrize("path", ["explicit", "full", "extra_model", "optimize"])
+def test_all_fixed_model_is_refused_on_every_path(setup, path):
+    """Fixed linear parameters do not count as something for MCMC to move."""
+    _, data, _ = setup
+    prior = _rv_prior(ALL_FIXED, LINEAR_FIXED)
+    init = _init(_rv_prior(ALL_FIXED), data)
+    names = None if path == "full" else ()
+    sampler = harv.NumpyroSampler(prior, harv.RVModel(), marginalized_names=names)
+    call = partial(sampler.run, data, init_samples=init, **TINY)
+    if path == "full":
+        call = partial(call, marginalized=False)
+    if path == "extra_model":
+        call = partial(
+            call,
+            extra_model=lambda _: {"rv_semiamp": jnp.asarray(5.0)},
+            extra_init_params={},
+        )
+    if path == "optimize":
+        call = partial(sampler.optimize, init, data)
+    with pytest.raises(ValueError, match="no parameters to sample"):
+        call(key=jax.random.key(1))
+
+
+def test_fixed_linear_delta_is_read_in_the_model_unit(setup):
+    """5000 m/s fixes K at 5 km/s when it is not marginalized."""
+    _, data, _ = setup
+    prior = _rv_prior(linear={"rv_semiamp": LINEAR_FIXED["rv_semiamp"]})
+    init = _init(prior, data)
+    explicit, marginalized = (
+        harv.NumpyroSampler(prior, harv.RVModel(), marginalized_names=names).optimize(
+            init, data, key=jax.random.key(1)
+        )
+        for names in (("v_sys",), None)
+    )
+    assert jnp.allclose(explicit["rv_semiamp"].to("km/s").value, 5.0)
+    # Fixing it through the marginalized path is the same model.
+    assert jnp.allclose(explicit.ln_likelihood, marginalized.ln_likelihood, atol=1e-3)

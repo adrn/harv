@@ -7,7 +7,7 @@ parameterizations only:
 - Gaia astrometry: ``StandardAstrometry <-> ThieleInnesAstrometry``, and
   ``AugmentedThieleInnesAstrometry -> ThieleInnesAstrometry`` (and on to
   ``StandardAstrometry``); not back, since nothing sets ``ti_u_mixture`` and
-  ``ti_v_mixture``
+  ``ti_w_mixture``
 
 Parameters not declared by the source parameterization (for example, extension
 parameters such as jitter or polynomial-trend coefficients) are preserved
@@ -106,7 +106,7 @@ def convert_parameterization(
     augmented = AugmentedThieleInnesAstrometry
     if isinstance(source, augmented) and not isinstance(target, augmented):
         # z -> (A, B, F, G) is linear; the mixture variables have no counterpart.
-        mixture = ("ti_u_mixture", "ti_v_mixture")
+        mixture = ("ti_u_mixture", "ti_w_mixture")
         nonlinear = {k: v for k, v in nonlinear.items() if k not in mixture}
         linear = {
             **{k: v for k, v in linear.items() if k not in _Z_NAMES},
@@ -116,7 +116,7 @@ def convert_parameterization(
     elif isinstance(target, augmented) and not isinstance(source, augmented):
         msg = (
             "Cannot convert to AugmentedThieleInnesAstrometry: nothing sets "
-            "its ti_u_mixture and ti_v_mixture."
+            "its ti_u_mixture and ti_w_mixture."
         )
         raise NotImplementedError(msg)
 

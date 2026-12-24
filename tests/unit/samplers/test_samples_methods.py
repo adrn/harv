@@ -1690,7 +1690,7 @@ class TestPlotGaiaSkyOrbit:
             nonlinear={
                 **{k: v for k, v in s.nonlinear.items() if k not in drop},
                 "ti_u_mixture": Q(jnp.array([0.5]), ""),
-                "ti_v_mixture": Q(jnp.array([0.4]), ""),
+                "ti_w_mixture": Q(jnp.array([0.4]), ""),
             },
             linear={
                 **{k: v for k, v in s.linear.items() if k != "semi_major_axis"},
