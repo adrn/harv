@@ -130,10 +130,10 @@ form.
 That leaves only an average over $\lambda$, and we can do it in one of two ways:
 
 - *Integrate* over $\lambda$ numerically, inside each likelihood evaluation.
-  `ThieleInnesRV` and `ThieleInnesGaiaAstrometry` do this.
+  `ThieleInnesRV` and `ThieleInnesAstrometry` do this.
 - *Sample* $\lambda$ along with the period, eccentricity, and phase, and let the sampler do
   the averaging.
-  `AugmentedThieleInnesGaiaAstrometry` does this.
+  `AugmentedThieleInnesAstrometry` does this.
 
 ## 2. Radial velocities: `ThieleInnesRV`
 
@@ -474,7 +474,7 @@ This is the well-known mirror ambiguity of astrometric orbits, which RVs can bre
 
 ### What we want
 
-The physical prior, which is the same one that `StandardGaiaAstrometry` uses, says that:
+The physical prior, which is the same one that `StandardAstrometry` uses, says that:
 
 - orbits are randomly oriented in space, so $\omega$ and $\Omega$ are uniform and $\cos i$ is
   uniform between $-1$ and $1$;
@@ -677,10 +677,10 @@ In our benchmarks with simulated *Gaia*-like data and with HD 4747, using this p
 the logarithm of the total evidence (i.e., $Z$ averaged over period, eccentricity, and phase
 as well) by 0.7 to 6.7, and noticeably shifted the posteriors for weak signals and partial
 orbits.
-It is still available as `ThieleInnesGaiaAstrometry(orientation_prior="gaussian")`, because
+It is still available as `ThieleInnesAstrometry(orientation_prior="gaussian")`, because
 it is fast and fine for a quick look at data with a clear signal.
 
-## 5. Integrating over $U$ and $V$: `ThieleInnesGaiaAstrometry`
+## 5. Integrating over $U$ and $V$: `ThieleInnesAstrometry`
 
 ### The evidence for one member
 
@@ -773,7 +773,7 @@ $$
 \frac{Z(U, \sin^2 x)}{Z_\mathrm{ref}} \right] \quad .
 $$
 
-This is the key equation behind `ThieleInnesGaiaAstrometry`.
+This is the key equation behind `ThieleInnesAstrometry`.
 It says to try every member of the mixture, ask how well each one explains the data, and take
 the average, weighted by the prior on $U$ and $V$.
 Again, if the data say nothing about the orbit ($m = 0$ and $S = I$), then $M = I$, every
@@ -815,7 +815,7 @@ Its prior is then a Gaussian cut off at zero, so for each member we also multipl
 fraction of the parallax posterior that is positive, relative to the same fraction for the
 reference.
 
-## 6. Sampling $U$ and $V$: `AugmentedThieleInnesGaiaAstrometry`
+## 6. Sampling $U$ and $V$: `AugmentedThieleInnesAstrometry`
 
 Instead of computing the average over $U$ and $V$ inside every likelihood evaluation, we can
 let the sampler do it.
@@ -859,9 +859,9 @@ They differ in how the size and orientation are handled:
 
 | Parameterization | Sampled parameters | Linear orbit parameters | How the orientation is handled |
 |---|---|---|---|
-| `StandardGaiaAstrometry` | $P, e$, phase, $\omega, \Omega, \cos i$ | $a_0$ | the angles are sampled |
-| `AugmentedThieleInnesGaiaAstrometry` | $P, e$, phase, $U, V$ | components of $z_+, z_-$ | the angles are marginalized, and $U, V$ are sampled |
-| `ThieleInnesGaiaAstrometry` | $P, e$, phase | $A, B, F, G$ | the angles are marginalized, and $U, V$ are integrated numerically |
+| `StandardAstrometry` | $P, e$, phase, $\omega, \Omega, \cos i$ | $a_0$ | the angles are sampled |
+| `AugmentedThieleInnesAstrometry` | $P, e$, phase, $U, V$ | components of $z_+, z_-$ | the angles are marginalized, and $U, V$ are sampled |
+| `ThieleInnesAstrometry` | $P, e$, phase | $A, B, F, G$ | the angles are marginalized, and $U, V$ are integrated numerically |
 
 For RVs, `StandardRV` samples $\omega$, and `ThieleInnesRV` integrates numerically over the
 single mixture variable.

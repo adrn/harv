@@ -43,7 +43,7 @@ neither in scope yet:
    the number of nodes.
 """
 
-__all__ = ("FourierGaiaAstrometry", "FourierRV")
+__all__ = ("FourierAstrometry", "FourierGaiaAstrometry", "FourierRV")
 
 from typing import Any, final
 
@@ -322,8 +322,8 @@ class FourierRV(AbstractParameterization):
 
 
 @final
-class FourierGaiaAstrometry(AbstractParameterization):
-    """Kepler-free Gaia along-scan parameterization: astrometric solution + Fourier.
+class FourierAstrometry(AbstractParameterization):
+    """Kepler-free along-scan parameterization: astrometric solution + Fourier.
 
     Declares the following parameters:
 
@@ -337,17 +337,17 @@ class FourierGaiaAstrometry(AbstractParameterization):
     Per harmonic ``k`` with mean longitude ``M = 2*pi*(t - time_ref)/P``, the four
     columns are ``[cos(kM)*cos_psi, cos(kM)*sin_psi, sin(kM)*cos_psi,
     sin(kM)*sin_psi]`` — the circular-orbit Thiele-Innes structure (compare
-    :class:`~harv.models.parameterizations.gaia.ThieleInnesGaiaAstrometry` at
+    :class:`~harv.models.parameterizations.gaia.ThieleInnesAstrometry` at
     ``e = 0``), with eccentricity distortion absorbed by ``k > 1`` terms. The
     five astrometric-solution columns match
-    :class:`~harv.models.parameterizations.gaia.StandardGaiaAstrometry`.
+    :class:`~harv.models.parameterizations.gaia.StandardAstrometry`.
     ``n_terms = 0`` is the valid null model: the 5-parameter astrometric
     solution alone, and no ``period``.
 
     Examples
     --------
-    >>> from harv.models.parameterizations.fourier import FourierGaiaAstrometry
-    >>> p = FourierGaiaAstrometry(n_terms=1)
+    >>> from harv.models.parameterizations.fourier import FourierAstrometry
+    >>> p = FourierAstrometry(n_terms=1)
     >>> [pp.name for pp in p.params()][:6]
     ['period', 'ra0', 'dec0', 'pmra', 'pmdec', 'parallax']
     >>> [pp.name for pp in p.linear_params()][5:]
@@ -535,7 +535,7 @@ class FourierGaiaAstrometry(AbstractParameterization):
                     amp_tilted,
                     sigma_amp,
                     "sigma_a0",
-                    "For Gaia data sigma_a0 is a length (e.g. Q(1.0, 'AU')) and "
+                    "For astrometry sigma_a0 is a length (e.g. Q(1.0, 'AU')) and "
                     "sigma_amp an angle (e.g. Q(1.0, 'mas')).",
                 )
         extension_priors: dict[str, PriorDist] = {}
@@ -545,3 +545,9 @@ class FourierGaiaAstrometry(AbstractParameterization):
             linear_priors=linear_priors,
             extension_priors=extension_priors,
         )
+
+
+# Back-compat (2026-12 rename): former name, to be deprecated in the future. Kept
+# in this module because samplers saved by v0.2.0 name the class by module and name.
+# Drop together with the other GaiaAstrometry* aliases.
+FourierGaiaAstrometry = FourierAstrometry

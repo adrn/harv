@@ -73,9 +73,9 @@ PARAMETERIZATIONS: tuple[str, ...] = (
     "StandardRV",
     "SqrtEccRV",
     "FourierRV",
-    "StandardGaiaAstrometry",
-    "ThieleInnesGaiaAstrometry",
-    "FourierGaiaAstrometry",
+    "StandardAstrometry",
+    "ThieleInnesAstrometry",
+    "FourierAstrometry",
 )
 
 RV_PARAMETERIZATIONS = PARAMETERIZATIONS[:3]
@@ -86,7 +86,7 @@ GAIA_PARAMETERIZATIONS = PARAMETERIZATIONS[3:]
 # Curves A and B already establish that the six behave alike up to a constant, so
 # the batch_size and backend axes -- the expensive ones -- only need one RV and one
 # astrometry representative.
-REPRESENTATIVE: tuple[str, ...] = ("StandardRV", "StandardGaiaAstrometry")
+REPRESENTATIVE: tuple[str, ...] = ("StandardRV", "StandardAstrometry")
 
 
 @dataclass(frozen=True, order=True)
@@ -279,7 +279,7 @@ def build_prior_and_model(parameterization: str) -> tuple[Any, Any]:
     """
     import harv.models as hm
     from harv.models.astrometry import AlongScanAstrometryModel
-    from harv.models.parameterizations import ThieleInnesGaiaAstrometry
+    from harv.models.parameterizations import ThieleInnesAstrometry
     from harv.models.rv import RVModel
 
     rv_period_bounds = {"period_min": Q(10.0, "day"), "period_max": Q(3000.0, "day")}
@@ -312,19 +312,19 @@ def build_prior_and_model(parameterization: str) -> tuple[Any, Any]:
             )
             return prior, RVModel(parameterization=param)
 
-        case "StandardGaiaAstrometry":
-            param = hm.StandardGaiaAstrometry()
+        case "StandardAstrometry":
+            param = hm.StandardAstrometry()
             prior = param.default_prior(**gaia_period_bounds, **gaia_scales)
             return prior, AlongScanAstrometryModel(parameterization=param)
 
-        case "ThieleInnesGaiaAstrometry":
+        case "ThieleInnesAstrometry":
             # The exact prior (the default) is the cost being measured.
-            param = ThieleInnesGaiaAstrometry()
+            param = ThieleInnesAstrometry()
             prior = param.default_prior(**gaia_period_bounds, **gaia_scales)
             return prior, AlongScanAstrometryModel(parameterization=param)
 
-        case "FourierGaiaAstrometry":
-            param = hm.FourierGaiaAstrometry(n_terms=2)
+        case "FourierAstrometry":
+            param = hm.FourierAstrometry(n_terms=2)
             prior = param.default_prior(
                 **gaia_period_bounds,
                 sigma_amp=Q(10.0, "mas"),

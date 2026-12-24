@@ -18,7 +18,7 @@ from unxt import Q
 
 import harv
 from harv.data import SystemData
-from harv.models.parameterizations import FourierGaiaAstrometry
+from harv.models.parameterizations import FourierAstrometry
 
 MAS = (1 * apu.mas).to_value(apu.rad)
 T_REF = Time("J2017.5", scale="tcb").jd  # day
@@ -60,7 +60,7 @@ def setup():
 
     def comp():
         return harv.AlongScanAstrometryModel(
-            parameterization=FourierGaiaAstrometry(n_terms=0),
+            parameterization=FourierAstrometry(n_terms=0),
             extensions=(harv.PerspectiveAcceleration(),),
         )
 
@@ -146,7 +146,7 @@ def test_shared_extension_param_units_must_agree(setup):
 
     def comp(obs_unit):
         return harv.AlongScanAstrometryModel(
-            parameterization=FourierGaiaAstrometry(n_terms=0),
+            parameterization=FourierAstrometry(n_terms=0),
             extensions=(harv.Jitter(obs_unit),),
         )
 

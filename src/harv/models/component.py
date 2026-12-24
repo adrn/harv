@@ -887,7 +887,7 @@ class AbstractComponentModel(eqx.Module):
 
         # Optional prior corrections from the parameterization and extensions, for
         # linear parameters whose physical prior is not the Gaussian reference used
-        # to marginalize: ThieleInnesGaiaAstrometry's or ThieleInnesRV's exact
+        # to marginalize: ThieleInnesAstrometry's or ThieleInnesRV's exact
         # prior, also for a KeplerianCompanion. Several blocks are factorized.
         hooks = self._correction_hooks()
         if hooks:

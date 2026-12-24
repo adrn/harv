@@ -1,9 +1,9 @@
-"""Tests for AugmentedThieleInnesGaiaAstrometry and the orientation_prior switch.
+"""Tests for AugmentedThieleInnesAstrometry and the orientation_prior switch.
 
-docs/spec.md §AugmentedThieleInnesGaiaAstrometry: the exact prior of
-ThieleInnesGaiaAstrometry with its scale-mixture variables (U, V) sampled. Averaged
-over (U, V) its evidence must be ThieleInnesGaiaAstrometry's exact one, which is in
-turn StandardGaiaAstrometry's (tests/unit/models/test_thiele_innes_exact.py).
+docs/spec.md §AugmentedThieleInnesAstrometry: the exact prior of
+ThieleInnesAstrometry with its scale-mixture variables (U, V) sampled. Averaged
+over (U, V) its evidence must be ThieleInnesAstrometry's exact one, which is in
+turn StandardAstrometry's (tests/unit/models/test_thiele_innes_exact.py).
 """
 
 from typing import ClassVar
@@ -23,9 +23,9 @@ from harv.kepler.orbits import campbell_from_thiele_innes
 from harv.models import JointModel, RVModel
 from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.parameterizations import (
-    AugmentedThieleInnesGaiaAstrometry,
-    StandardGaiaAstrometry,
-    ThieleInnesGaiaAstrometry,
+    AugmentedThieleInnesAstrometry,
+    StandardAstrometry,
+    ThieleInnesAstrometry,
 )
 from harv.models.parameterizations.gaia import _TI_TO_Z, _Z_NAMES, _ti_from_z
 from harv.models.priors.callables import (
@@ -46,7 +46,7 @@ from .test_thiele_innes_exact import (
     _model,
 )
 
-AUG = AugmentedThieleInnesGaiaAstrometry()
+AUG = AugmentedThieleInnesAstrometry()
 # sigma_a = sigma_a0 [AU] (P / period_ref)^(2/3) parallax = 0.2 AU * 10 mas = SIGMA_A.
 _BASE = PeriodDependentSemiMajorAxisPrior(
     sigma_a0=Q(SIGMA_A / 10.0, "AU"),
@@ -99,7 +99,7 @@ def test_design_matrix_is_ti_columns_through_the_linear_map():
         {"eccentricity": 0.4},
     )
     X_aug = AUG.design_matrix(*args)
-    X_ti = ThieleInnesGaiaAstrometry().design_matrix(*args)
+    X_ti = ThieleInnesAstrometry().design_matrix(*args)
     assert X_aug.shape == (n, 9)
     assert np.allclose(X_aug[:, :5], X_ti[:, :5], rtol=0, atol=0)
     # The same orbit through either set of columns.
@@ -113,7 +113,7 @@ def test_sky_orbit_is_ti_sky_orbit():
     z = dict(zip(_Z_NAMES, jnp.array([0.4, -0.3, 0.1, 0.2]), strict=True))
     times = Q(jnp.linspace(0.0, 500.0, 7), "day")
     got = AUG.sky_orbit(NL, z, times)
-    want = ThieleInnesGaiaAstrometry().sky_orbit(NL, _ti_from_z(z), times)
+    want = ThieleInnesAstrometry().sky_orbit(NL, _ti_from_z(z), times)
     for g, w in zip(got, want, strict=True):
         assert np.allclose(g, w, rtol=0, atol=1e-14)
 
@@ -206,7 +206,7 @@ def _panels(n, edges):
 
 @pytest.mark.parametrize("case", ["weak", "strong", "face_on", "sub_orbit"])
 def test_evidence_averaged_over_mixture_is_ti_exact(case):
-    """ln E_{U,V}[Z_aug(U, V)] = ThieleInnesGaiaAstrometry's exact ln Z (spec).
+    """ln E_{U,V}[Z_aug(U, V)] = ThieleInnesAstrometry's exact ln Z (spec).
 
     A dense product rule: Gauss-Legendre panels in U graded towards both ends, and
     in x with V = sin^2 x (Beta(1/2, 1/2) is uniform in x). Measured within 5e-7 of
@@ -260,7 +260,7 @@ class TestConversion:
             self.nl,
             {**self.shared, **self.z},
             source=AUG,
-            target=ThieleInnesGaiaAstrometry(),
+            target=ThieleInnesAstrometry(),
         )
         assert set(nl) == {"period", "eccentricity", "phase_peri"}
         assert set(lin) == {*self.shared, *TI}
@@ -274,7 +274,7 @@ class TestConversion:
             self.nl,
             {**self.shared, **self.z},
             source=AUG,
-            target=ThieleInnesGaiaAstrometry(),
+            target=ThieleInnesAstrometry(),
         )
         t = jnp.stack([lin[n].ustrip("mas") for n in TI])
         z = _TI_TO_Z @ t
@@ -287,7 +287,7 @@ class TestConversion:
             self.nl,
             {**self.shared, **self.z},
             source=AUG,
-            target=StandardGaiaAstrometry(),
+            target=StandardAstrometry(),
         )
         zp = self.z["ti_z_plus_real"].ustrip("mas") + 1j * self.z[
             "ti_z_plus_imag"
@@ -306,18 +306,18 @@ class TestConversion:
         # 2 pi.
         assert np.allclose(np.exp(1j * (om + w)), zp / np.abs(zp), atol=1e-12)
         assert np.allclose(np.exp(1j * (om - w)), zm / np.abs(zm), atol=1e-12)
-        # And the same as going through ThieleInnesGaiaAstrometry by hand.
+        # And the same as going through ThieleInnesAstrometry by hand.
         nl_ti, lin_ti = convert_parameterization(
             self.nl,
             {**self.shared, **self.z},
             source=AUG,
-            target=ThieleInnesGaiaAstrometry(),
+            target=ThieleInnesAstrometry(),
         )
         nl2, lin2 = convert_parameterization(
             nl_ti,
             lin_ti,
-            source=ThieleInnesGaiaAstrometry(),
-            target=StandardGaiaAstrometry(),
+            source=ThieleInnesAstrometry(),
+            target=StandardAstrometry(),
         )
         for d, d2 in ((nl, nl2), (lin, lin2)):
             for k, v in d2.items():
@@ -334,7 +334,7 @@ class TestConversion:
             self.nl,
             {**self.shared, **self.z},
             source=AUG,
-            target=StandardGaiaAstrometry(),
+            target=StandardAstrometry(),
         )
         assert set(got.nonlinear) == set(want_nl)
         assert set(got.linear) == set(want_lin)
@@ -350,7 +350,7 @@ class TestConversion:
             convert_parameterization(
                 {k: v for k, v in self.nl.items() if "mixture" not in k},
                 {**self.shared, **dict.fromkeys(TI, self.z[_Z_NAMES[0]])},
-                source=ThieleInnesGaiaAstrometry(),
+                source=ThieleInnesAstrometry(),
                 target=AUG,
             )
 
@@ -394,9 +394,9 @@ class TestUnsupported:
                 period_max=Q(500.0, "day"),
             )
 
-    def test_for_rv_and_gaia_refuses(self):
+    def test_for_rv_and_astrometry_refuses(self):
         with pytest.raises(TypeError, match="thiele_innes_to_campbell"):
-            JointModel.for_rv_and_gaia({"rv": RVModel(), "astro": _aug_model()})
+            JointModel.for_rv_and_astrometry({"rv": RVModel(), "astro": _aug_model()})
 
     def test_no_prior_correction(self):
         assert AUG.applies_linear_prior_correction is False
@@ -406,17 +406,17 @@ class TestUnsupported:
 class TestOrientationPrior:
     def test_invalid_value_raises(self):
         with pytest.raises(ValueError, match="orientation_prior"):
-            ThieleInnesGaiaAstrometry(orientation_prior="isotropic")
+            ThieleInnesAstrometry(orientation_prior="isotropic")
 
     def test_old_keyword_raises(self):
         with pytest.raises(TypeError, match="apply_jacobian_correction"):
-            ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)  # ty: ignore
+            ThieleInnesAstrometry(apply_jacobian_correction=False)  # ty: ignore
 
     def test_gaussian_matches_old_switch_off(self):
         """Pinned at 3297f02 with ``apply_jacobian_correction=False``."""
         priors = {**OTHER, **{n: dist.Normal(0.0, 2.0) for n in TI}}
         model = AlongScanAstrometryModel(
-            parameterization=ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
+            parameterization=ThieleInnesAstrometry(orientation_prior="gaussian")
         )
         got = model.log_prob(NL, _data(*CASES["weak"]), linear_priors=priors)
         assert float(got) == pytest.approx(-116.23677760063535, rel=0, abs=1e-9)

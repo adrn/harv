@@ -29,10 +29,10 @@ from harv.models.extensions import Jitter, MonomialTrend
 from harv.models.extensions.base import ParamInfo
 from harv.models.extensions.gp import GP
 from harv.models.joint import JointModel
-from harv.models.parameterizations import AugmentedThieleInnesGaiaAstrometry
+from harv.models.parameterizations import AugmentedThieleInnesAstrometry
 from harv.models.priors import HarvPrior
 from harv.models.rv import RVModel
-from harv.plot import get_alpha, plot_gaia_astrometry, plot_gaia_sky_orbit, plot_rv
+from harv.plot import get_alpha, plot_astrometry, plot_rv, plot_sky_orbit
 from harv.samplers.numpyro import NumpyroSampler
 from harv.samplers.samples import Samples
 
@@ -642,7 +642,7 @@ class TestNumpyroSamplerNonGaussianLinear:
             scan_angle=Q(jnp.linspace(0.0, 3.14, n_obs), "rad"),
             parallax_factor=jnp.full(n_obs, 0.5),
         )
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             period_min=Q(100.0, "day"),
             period_max=Q(1000.0, "day"),
             sigma_a0=Q(5.0, "AU"),
@@ -744,7 +744,7 @@ class TestNumpyroSamplerCombinedWithJitter:
         astro_model = AlongScanAstrometryModel()
         rv_model_inst = RVModel(extensions=(Jitter(obs_unit="km/s"),))
 
-        joint = JointModel.for_rv_and_gaia(
+        joint = JointModel.for_rv_and_astrometry(
             components={"astro": astro_model, "rv": rv_model_inst}
         )
 
@@ -1549,36 +1549,36 @@ class TestPlotCornerTruths:
 
 
 @pytest.mark.skipif(not HAS_MPL, reason="matplotlib is required for plotting")
-class TestPlotGaiaAstrometry:
-    """Tests for harv.plot.plot_gaia_astrometry."""
+class TestPlotAstrometry:
+    """Tests for harv.plot.plot_astrometry."""
 
     def test_returns_figure(self, astro_samples, gaia_data):
-        """plot_gaia_astrometry() returns a matplotlib Figure when axes=None."""
-        fig = plot_gaia_astrometry(astro_samples[0], data=gaia_data)
+        """plot_astrometry() returns a matplotlib Figure when axes=None."""
+        fig = plot_astrometry(astro_samples[0], data=gaia_data)
         assert hasattr(fig, "savefig")
         plt.close("all")
 
     def test_figure_has_two_axes(self, astro_samples, gaia_data):
         """The two-panel astrometry plot produces exactly two Axes."""
-        fig = plot_gaia_astrometry(astro_samples[0], data=gaia_data)
+        fig = plot_astrometry(astro_samples[0], data=gaia_data)
         assert len(fig.axes) == 2
         plt.close("all")
 
     def test_sky_panel_equal_aspect(self, astro_samples, gaia_data):
         """The sky-projection panel (axes[0]) uses equal aspect ratio."""
-        fig = plot_gaia_astrometry(astro_samples[0], data=gaia_data)
+        fig = plot_astrometry(astro_samples[0], data=gaia_data)
         assert fig.axes[0].get_aspect() != "auto"
         plt.close("all")
 
     def test_multiple_samples_raises(self, astro_samples, gaia_data):
         """Passing more than one sample raises a friendly ValueError."""
         with pytest.raises(ValueError, match="exactly one posterior sample"):
-            plot_gaia_astrometry(astro_samples, data=gaia_data)
+            plot_astrometry(astro_samples, data=gaia_data)
         plt.close("all")
 
     def test_residual_panel_labelled_with_zero_line(self, astro_samples, gaia_data):
         """The residual panel (axes[1]) is labelled and has a y=0 reference line."""
-        fig = plot_gaia_astrometry(astro_samples[0], data=gaia_data)
+        fig = plot_astrometry(astro_samples[0], data=gaia_data)
         ax_resid = fig.axes[1]
         assert ax_resid.get_xlabel().startswith("time")
         assert "residual" in ax_resid.get_ylabel()
@@ -1628,8 +1628,8 @@ class TestPlotGaiaAstrometry:
             model_type=sample.model_type,
             metadata=sample.metadata,
         )
-        fig_plain = plot_gaia_astrometry(sample, data=gaia_data)
-        fig_trend = plot_gaia_astrometry(
+        fig_plain = plot_astrometry(sample, data=gaia_data)
+        fig_trend = plot_astrometry(
             sample_with_trend,
             data=gaia_data,
             model=AlongScanAstrometryModel(extensions=(trend,)),
@@ -1650,8 +1650,8 @@ class TestPlotGaiaAstrometry:
             model_type=sample.model_type,
             metadata=sample.metadata,
         )
-        fig_plain = plot_gaia_astrometry(sample, data=gaia_data)
-        fig_jitter = plot_gaia_astrometry(
+        fig_plain = plot_astrometry(sample, data=gaia_data)
+        fig_jitter = plot_astrometry(
             sample_with_jitter,
             data=gaia_data,
             model=AlongScanAstrometryModel(extensions=(jitter,)),
@@ -1665,20 +1665,20 @@ class TestPlotGaiaAstrometry:
 
 @pytest.mark.skipif(not HAS_MPL, reason="matplotlib is required for plotting")
 class TestPlotGaiaSkyOrbit:
-    """Tests for harv.plot.plot_gaia_sky_orbit."""
+    """Tests for harv.plot.plot_sky_orbit."""
 
     def _model(self):
         return AlongScanAstrometryModel()
 
     def test_returns_figure_no_data(self, astro_samples):
         """Without data, only the orbit ellipse is drawn."""
-        fig = plot_gaia_sky_orbit(astro_samples[0], None, self._model())
+        fig = plot_sky_orbit(astro_samples[0], None, self._model())
         assert hasattr(fig, "savefig")
         plt.close("all")
 
     def test_returns_figure_with_data(self, astro_samples, gaia_data):
         """With data, scan-direction segments are drawn at each epoch."""
-        fig = plot_gaia_sky_orbit(astro_samples[0], gaia_data, self._model())
+        fig = plot_sky_orbit(astro_samples[0], gaia_data, self._model())
         assert hasattr(fig, "savefig")
         plt.close("all")
 
@@ -1703,9 +1703,9 @@ class TestPlotGaiaSkyOrbit:
             metadata=s.metadata,
         )
         model = AlongScanAstrometryModel(
-            parameterization=AugmentedThieleInnesGaiaAstrometry()
+            parameterization=AugmentedThieleInnesAstrometry()
         )
-        fig = plot_gaia_sky_orbit(sample, None, model)
+        fig = plot_sky_orbit(sample, None, model)
         x, y = fig.axes[0].lines[0].get_data()
         assert np.ptp(np.asarray(x)) > 0
         assert np.ptp(np.asarray(y)) > 0
@@ -1713,14 +1713,14 @@ class TestPlotGaiaSkyOrbit:
 
     def test_equal_aspect(self, astro_samples):
         """The sky-orbit axes use equal aspect ratio."""
-        fig = plot_gaia_sky_orbit(astro_samples[0], model=self._model())
+        fig = plot_sky_orbit(astro_samples[0], model=self._model())
         assert fig.axes[0].get_aspect() != "auto"
         plt.close("all")
 
 
 @pytest.mark.skipif(not HAS_MPL, reason="matplotlib is required for plotting")
 class TestPlotCombined:
-    """Tests for plot_rv and plot_gaia_astrometry on combined (joint) samples."""
+    """Tests for plot_rv and plot_astrometry on combined (joint) samples."""
 
     def test_plot_rv_on_combined_samples(self, combined_samples):
         """plot_rv works on combined samples that include RV parameters."""
@@ -1728,11 +1728,9 @@ class TestPlotCombined:
         assert ax is not None
         plt.close("all")
 
-    def test_plot_gaia_astrometry_on_combined_samples(
-        self, combined_samples, gaia_data
-    ):
-        """plot_gaia_astrometry works on combined samples with astrometry params."""
-        fig = plot_gaia_astrometry(combined_samples[0], data=gaia_data)
+    def test_plot_astrometry_on_combined_samples(self, combined_samples, gaia_data):
+        """plot_astrometry works on combined samples with astrometry params."""
+        fig = plot_astrometry(combined_samples[0], data=gaia_data)
         assert hasattr(fig, "savefig")
         plt.close("all")
 

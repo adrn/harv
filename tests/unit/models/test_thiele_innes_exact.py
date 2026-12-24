@@ -1,11 +1,11 @@
-"""Tests for ThieleInnesGaiaAstrometry's exact physical prior.
+"""Tests for ThieleInnesAstrometry's exact physical prior.
 
-docs/spec.md §ThieleInnesGaiaAstrometry: with the correction on, the prior on the
-Thiele-Innes constants is StandardGaiaAstrometry's (uniform omega, Omega, cos i and a
+docs/spec.md §ThieleInnesAstrometry: with the correction on, the prior on the
+Thiele-Innes constants is StandardAstrometry's (uniform omega, Omega, cos i and a
 half-normal a_0), integrated as a (U, V) Gaussian scale mixture by fixed quadrature.
 The oracles here never use that mixture: the evidence is checked against a brute-force
 integral over (a_0, omega, Omega, cos i) through harv's own ``thiele_innes_unit`` (and
-once through StandardGaiaAstrometry itself), the quadrature against adaptive
+once through StandardAstrometry itself), the quadrature against adaptive
 quadrature of the same integrand, a dense graded rule, and the same expectation
 written in z space, and the draws against importance-reweighted reference draws and
 that dense rule.
@@ -34,8 +34,8 @@ from harv.models.parameterizations import gaia as gaia_mod
 from harv.models.parameterizations.base import LinearPosterior
 from harv.models.parameterizations.gaia import (
     _TI_TO_Z,
-    StandardGaiaAstrometry,
-    ThieleInnesGaiaAstrometry,
+    StandardAstrometry,
+    ThieleInnesAstrometry,
     _ti_ln_box,
     _ti_problem,
 )
@@ -94,7 +94,7 @@ def _data(a, inc, err, baseline, seed=1):
 def _model(correct=True):
     orientation = "exact" if correct else "gaussian"
     return AlongScanAstrometryModel(
-        parameterization=ThieleInnesGaiaAstrometry(orientation_prior=orientation)
+        parameterization=ThieleInnesAstrometry(orientation_prior=orientation)
     )
 
 
@@ -206,7 +206,7 @@ def _posterior_z(m, S) -> LinearPosterior:
 def _correction_z(m, S):
     """The correction for the z-block ``N(m, S)``, jitted: one compile for all."""
     post = LinearPosterior(TI, m, S, jnp.full(4, np.sqrt(2.0)), jnp.zeros(4))
-    return ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
+    return ThieleInnesAstrometry().linear_log_prior_correction(post)
 
 
 _correction_z_grad = jax.jit(jax.grad(_correction_z, argnums=(0, 1)))
@@ -255,7 +255,7 @@ class TestExactEvidence:
     @pytest.mark.parametrize("case", list(CASES))
     def test_matches_brute_force_physical_prior(self, posteriors, case):
         post = posteriors[case]
-        got = ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
+        got = ThieleInnesAstrometry().linear_log_prior_correction(post)
         want = _ln_ratio_brute(post)
         assert float(got) == pytest.approx(want, abs=1e-4)
 
@@ -266,11 +266,11 @@ class TestExactEvidence:
         )
 
     def test_log_prob_equals_standard_averaged_over_orientation(self):
-        """End to end: the same evidence as StandardGaiaAstrometry (spec)."""
+        """End to end: the same evidence as StandardAstrometry (spec)."""
         data = _data(*CASES["weak"])
         got = _model().log_prob(NL, data, linear_priors=PRIORS)
 
-        std = AlongScanAstrometryModel(parameterization=StandardGaiaAstrometry())
+        std = AlongScanAstrometryModel(parameterization=StandardAstrometry())
         std_priors = {**OTHER, "semi_major_axis": dist.Normal(0.0, SIGMA_A)}
 
         def lp(w, Om, ci):
@@ -293,7 +293,7 @@ class TestExactEvidence:
     def test_correction_is_needed(self, posteriors):
         """The Gaussian reference alone is off by nats; so was the old correction."""
         for post in posteriors.values():
-            c = ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
+            c = ThieleInnesAstrometry().linear_log_prior_correction(post)
             assert abs(float(c)) > 0.5
 
     @pytest.mark.parametrize("scale", [0.5, 2.0])
@@ -301,7 +301,7 @@ class TestExactEvidence:
         post = LinearPosterior(
             TI, jnp.zeros(4), scale**2 * jnp.eye(4), jnp.full(4, scale), jnp.zeros(4)
         )
-        c = ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
+        c = ThieleInnesAstrometry().linear_log_prior_correction(post)
         assert abs(float(c)) < 1e-4
 
 
@@ -312,7 +312,7 @@ class TestQuadrature:
     def test_matches_adaptive_quadrature(self, posteriors, case):
         post = posteriors[case]
         m, S = _z_block(post)
-        got = ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
+        got = ThieleInnesAstrometry().linear_log_prior_correction(post)
         assert float(got) == pytest.approx(_ln_integral_adaptive(m, S), abs=1e-4)
 
     @pytest.mark.parametrize(
@@ -336,7 +336,7 @@ class TestQuadrature:
             jnp.full(4, np.sqrt(2.0)),
             jnp.zeros(4),
         )
-        got = ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
+        got = ThieleInnesAstrometry().linear_log_prior_correction(post)
         assert float(got) == pytest.approx(_ln_integral_adaptive(m, S), abs=1e-4)
 
     # Reference values: a dense composite Gauss-Legendre rule in (U, x), panels
@@ -526,7 +526,7 @@ class TestPosteriorDraws:
     )
     def test_draws_and_mean_match_dense_rule(self, m, S):
         post = _posterior_z(m, S)
-        p = ThieleInnesGaiaAstrometry()
+        p = ThieleInnesAstrometry()
         R = jnp.asarray(_TI_TO_Z)
         L = jnp.linalg.cholesky(post.cov)
 
@@ -553,7 +553,7 @@ class TestPosteriorDraws:
     def test_truncated_reference_draws(self):
         """scale_parallax marginalizes parallax under a HalfNormal: a truncated box."""
         data = _data(*CASES["strong"])
-        param = ThieleInnesGaiaAstrometry()
+        param = ThieleInnesAstrometry()
         prior = param.default_prior(
             period_min=Q(10.0, "day"),
             period_max=Q(1000.0, "day"),
@@ -624,7 +624,7 @@ def test_rejection_sampler_recovers_orbit():
         parallax=Q(10.0, "mas"),
         al_error=Q(0.2, "mas"),
     )
-    param = ThieleInnesGaiaAstrometry()
+    param = ThieleInnesAstrometry()
     prior = param.default_prior(
         period_min=Q(20.0, "day"),
         period_max=Q(2000.0, "day"),
@@ -653,7 +653,7 @@ class TestNeverSilentlyGaussian:
 
     def test_full_numpyro_model_refuses(self):
         model, data = self._model_data()
-        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+        with pytest.raises(ValueError, match="StandardAstrometry"):
             model.numpyro_model(
                 {"period": dist.Uniform(10, 100)}, data, PRIORS, marginalized=False
             )
@@ -672,7 +672,7 @@ class TestNeverSilentlyGaussian:
             shared_params=("period", "eccentricity", "phase_peri"),
         )
         priors = {f"{c}.{k}": v for c in "ab" for k, v in PRIORS.items()}
-        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+        with pytest.raises(ValueError, match="StandardAstrometry"):
             joint.numpyro_model(
                 {"period": dist.Uniform(10, 100)},
                 SourceData(a=data, b=data),
@@ -692,7 +692,7 @@ class TestNeverSilentlyGaussian:
         explicit = {
             n: jnp.asarray(1.0) for n in model._all_linear_names() if n not in marg
         }
-        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+        with pytest.raises(ValueError, match="StandardAstrometry"):
             model.log_prob(
                 NL,
                 data,
@@ -704,12 +704,12 @@ class TestNeverSilentlyGaussian:
     def test_non_gaussian_constant_prior_refuses(self):
         model, data = self._model_data()
         priors = {**PRIORS, "ti_G": dist.Uniform(-10.0, 10.0)}
-        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+        with pytest.raises(ValueError, match="StandardAstrometry"):
             model.log_prob({**NL, "ti_G": 1.0}, data, linear_priors=priors)
 
     def test_sample_conditional_partial_refuses(self):
         model, data = self._model_data()
-        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+        with pytest.raises(ValueError, match="StandardAstrometry"):
             model.sample_conditional_linear(
                 {**NL, "ti_A": jnp.asarray(1.0)},
                 data,
@@ -726,8 +726,8 @@ class TestNeverSilentlyGaussian:
             jnp.ones(3),
             jnp.zeros(3),
         )
-        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
-            ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
+        with pytest.raises(ValueError, match="StandardAstrometry"):
+            ThieleInnesAstrometry().linear_log_prior_correction(post)
 
     @pytest.mark.parametrize(
         "override",
@@ -765,7 +765,7 @@ class TestNeverSilentlyGaussian:
     def test_rejection_sampler_with_sampled_constants_refuses(self):
         _, data = self._model_data()
         # Prior-cache constants would be N(0, 2 sigma_a^2) each: the reference.
-        prior = ThieleInnesGaiaAstrometry().default_prior(
+        prior = ThieleInnesAstrometry().default_prior(
             period_min=Q(20.0, "day"),
             period_max=Q(2000.0, "day"),
             sigma_parallax=Q(20.0, "mas"),
@@ -777,7 +777,7 @@ class TestNeverSilentlyGaussian:
         sampler = RejectionSampler(
             prior, _model(), marginalized_names=("ra0", "dec0", "pmra", "pmdec")
         )
-        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+        with pytest.raises(ValueError, match="StandardAstrometry"):
             sampler.run(data, n_prior_samples=1000, key=jr.key(0))
 
 
@@ -805,7 +805,7 @@ def test_extra_model_refuses(fixed, marginalized):
     if marginalized and not fixed:  # all four marginalized: the exact path
         assert "ln_lik" in numpyro.handlers.trace(run).get_trace()
         return
-    with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+    with pytest.raises(ValueError, match="StandardAstrometry"):
         run()
 
 
@@ -837,7 +837,7 @@ def test_extra_model_without_linear_priors(fixed, marginalized):
         assert bool(jnp.isfinite(site["fn"].log_prob(site["value"])))
         return
     # marginalized=True with no priors also refuses the rest (no linear_priors).
-    with pytest.raises(ValueError, match=r"StandardGaiaAstrometry|linear_priors"):
+    with pytest.raises(ValueError, match=r"StandardAstrometry|linear_priors"):
         run()
 
 
@@ -875,7 +875,7 @@ class TestTruncatedUnderflow:
     @staticmethod
     def _correction_and_grad(post) -> tuple[float, jax.Array]:
         def f(mean):
-            return ThieleInnesGaiaAstrometry().linear_log_prior_correction(
+            return ThieleInnesAstrometry().linear_log_prior_correction(
                 post._replace(mean=mean)
             )
 
@@ -890,15 +890,13 @@ class TestTruncatedUnderflow:
         val, grad = self._correction_and_grad(far)
         assert val == pytest.approx(self._correction_and_grad(inside)[0], abs=1e-10)
         assert bool(jnp.all(jnp.isfinite(grad)))
-        draw = ThieleInnesGaiaAstrometry().sample_linear_posterior(
-            far, jr.key(0), far.mean
-        )
+        draw = ThieleInnesAstrometry().sample_linear_posterior(far, jr.key(0), far.mean)
         assert bool(jnp.all(jnp.isfinite(draw)))
 
     def test_reference_box_underflow_gives_minus_inf(self):
         # A box mass below e^-1.8e308 does underflow; -inf, not NaN.
         post = self._posterior(plx_mean=-1e160, corr=0.0, m_z=0.5)
-        c = ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
+        c = ThieleInnesAstrometry().linear_log_prior_correction(post)
         assert float(c) == -jnp.inf
 
     @staticmethod
@@ -981,7 +979,7 @@ class TestTruncatedUnderflow:
         the rule unchanged.
         """
         post = self._z_posterior(0.99)
-        p = ThieleInnesGaiaAstrometry()
+        p = ThieleInnesAstrometry()
         val = float(p.linear_log_prior_correction(post))
         mean = p.sample_linear_posterior(post, jr.key(0), post.mean, use_mean=True)
         orig = gaia_mod._ti_ln_box
@@ -1005,7 +1003,7 @@ class TestTruncatedUnderflow:
         # The reference box mass is fine, but nodes that pin z near 0 shift the
         # parallax tens of sigma below the box.
         post = self._posterior(plx_mean=-3.0, corr=0.95, m_z=2.0)
-        p = ThieleInnesGaiaAstrometry()
+        p = ThieleInnesAstrometry()
         val, grad = self._correction_and_grad(post)
         assert np.isfinite(val)
         assert bool(jnp.all(jnp.isfinite(grad)))
@@ -1027,7 +1025,7 @@ def test_joint_path_refuses_unmarginalized_constants():
     model = hm.JointModel(
         components={
             "a": _model(),
-            "b": AlongScanAstrometryModel(parameterization=StandardGaiaAstrometry()),
+            "b": AlongScanAstrometryModel(parameterization=StandardAstrometry()),
         },
         shared_params=("period", "eccentricity", "phase_peri"),
         shared_linear_params=("parallax",),
@@ -1050,7 +1048,7 @@ def test_joint_path_refuses_unmarginalized_constants():
         *(f"{c}.{n}" for c in "ab" for n in ("ra0", "dec0", "pmra", "pmdec")),
         "b.semi_major_axis",
     )
-    with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+    with pytest.raises(ValueError, match="StandardAstrometry"):
         model.log_prob(
             values,
             SourceData(a=data, b=data),
@@ -1062,7 +1060,7 @@ def test_joint_path_refuses_unmarginalized_constants():
 class TestActualMarginalizedSetIsChecked:
     """Constants requested as marginalized but made explicit later, by a value or a
     ``Delta`` prior, are refused too: the check reads the marginalized set actually
-    built, on every path (spec §ThieleInnesGaiaAstrometry)."""
+    built, on every path (spec §ThieleInnesAstrometry)."""
 
     ALL = ("ra0", "dec0", "pmra", "pmdec", "parallax", *TI)
     VALUES: ClassVar = {n: jnp.asarray(0.1) for n in TI}
@@ -1105,7 +1103,7 @@ class TestActualMarginalizedSetIsChecked:
         ],
     )
     def test_refuses(self, how, path):
-        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+        with pytest.raises(ValueError, match="StandardAstrometry"):
             self._calls(how)[path]()
 
     @pytest.mark.parametrize("wrap", [False, True], ids=["Delta", "QD_Delta"])
@@ -1194,7 +1192,7 @@ class TestActualMarginalizedSetIsChecked:
             got = model.log_prob(given, data, linear_priors=priors)
             assert float(got) == pytest.approx(float(want))
         else:
-            with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+            with pytest.raises(ValueError, match="StandardAstrometry"):
                 model.log_prob(given, data, linear_priors=priors)
 
     @pytest.mark.parametrize("n_delta", [4, 1])
@@ -1215,7 +1213,7 @@ class TestActualMarginalizedSetIsChecked:
             ),
         )
         for call in calls:
-            with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+            with pytest.raises(ValueError, match="StandardAstrometry"):
                 call()
 
     @pytest.mark.parametrize("shared", [(), ("parallax",)], ids=["per_comp", "joint"])
@@ -1245,7 +1243,7 @@ class TestActualMarginalizedSetIsChecked:
             lambda: model.log_prob(NL, sd, **kw),
             lambda: model.sample_conditional_linear(NL, sd, key=jr.key(0), **kw),
         )
-        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+        with pytest.raises(ValueError, match="StandardAstrometry"):
             calls[path]()
 
 
@@ -1266,7 +1264,7 @@ class TestExplicitWithoutPriors:
         bare = model.log_prob(values, data)
         assert float(model.log_prob(values, data, marginalized_names=())) == float(bare)
         # with priors in play, marginalizing none of the constants still raises
-        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+        with pytest.raises(ValueError, match="StandardAstrometry"):
             model.log_prob(values, data, linear_priors=PRIORS, marginalized_names=())
 
     @pytest.mark.parametrize("ti", [False, True], ids=["standard", "thiele_innes"])
@@ -1274,11 +1272,11 @@ class TestExplicitWithoutPriors:
         """JointModel explicit evaluation equals the sum of its components' at the
         same values, shared linear names included (it used 0 for every one)."""
         gaia = _data(*CASES["weak"])
-        astro = _model() if ti else AlongScanAstrometryModel(StandardGaiaAstrometry())
+        astro = _model() if ti else AlongScanAstrometryModel(StandardAstrometry())
         comps = {
             "rv": RVModel(),
             "a": astro,
-            "b": AlongScanAstrometryModel(StandardGaiaAstrometry()),
+            "b": AlongScanAstrometryModel(StandardAstrometry()),
         }
         joint = hm.JointModel(
             components=comps,
@@ -1333,7 +1331,7 @@ class TestSamplersWithoutLinearPriors:
 
     @staticmethod
     def _joint(ti: bool) -> hm.JointModel:
-        std = AlongScanAstrometryModel(StandardGaiaAstrometry())
+        std = AlongScanAstrometryModel(StandardAstrometry())
         return hm.JointModel(
             components={"a": _model() if ti else std, "b": std},
             shared_params=("period", "eccentricity", "phase_peri"),
@@ -1365,7 +1363,7 @@ class TestSamplersWithoutLinearPriors:
 
     def test_extra_model_standard_runs(self):
         data = _data(*CASES["weak"])
-        model = AlongScanAstrometryModel(StandardGaiaAstrometry())
+        model = AlongScanAstrometryModel(StandardAstrometry())
         priors = {
             "period": QD(dist.Uniform(300.0, 500.0), "day"),
             "eccentricity": dist.Uniform(0.0, 0.5),
@@ -1433,7 +1431,7 @@ class TestSamplersWithoutLinearPriors:
             data = SourceData(a=data, b=data)
             priors = {f"{c}.{k}": v for c in "ab" for k, v in PRIORS.items()}
             marg = tuple(f"{c}.{n}" for c in "ab" for n in marg)
-        with pytest.raises(ValueError, match="StandardGaiaAstrometry"):
+        with pytest.raises(ValueError, match="StandardAstrometry"):
             model.numpyro_model(
                 {"period": dist.Uniform(10, 100)}, data, priors, marginalized_names=marg
             )
@@ -1447,15 +1445,15 @@ def test_v020_pickles_keep_their_prior():
         "log_uniform_in_a": None,
         "apply_jacobian_correction": False,
     }
-    p = object.__new__(ThieleInnesGaiaAstrometry)
+    p = object.__new__(ThieleInnesAstrometry)
     p.__setstate__(old)
-    assert p == ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
+    assert p == ThieleInnesAstrometry(orientation_prior="gaussian")
 
     # The old approximate correction no longer exists.
-    p = object.__new__(ThieleInnesGaiaAstrometry)
+    p = object.__new__(ThieleInnesAstrometry)
     with pytest.raises(ValueError, match=r"v0\.2\.0"):
         p.__setstate__(old | {"apply_jacobian_correction": True, "a_floor": 0.01})
 
     for prior in ("exact", "gaussian"):
-        p = ThieleInnesGaiaAstrometry(orientation_prior=prior)
+        p = ThieleInnesAstrometry(orientation_prior=prior)
         assert pickle.loads(pickle.dumps(p)) == p  # noqa: S301

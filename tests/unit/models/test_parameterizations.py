@@ -7,8 +7,8 @@ from harv.kepler.orbits import thiele_innes_unit
 from harv.models.extensions.base import ParamInfo
 from harv.models.parameterizations.base import LinearPosterior
 from harv.models.parameterizations.gaia import (
-    StandardGaiaAstrometry,
-    ThieleInnesGaiaAstrometry,
+    StandardAstrometry,
+    ThieleInnesAstrometry,
 )
 from harv.models.parameterizations.rv import StandardRV
 
@@ -91,9 +91,9 @@ class TestStandardRV:
         assert leaves == []
 
 
-class TestStandardGaiaAstrometry:
+class TestStandardAstrometry:
     def test_params_names(self):
-        p = StandardGaiaAstrometry()
+        p = StandardAstrometry()
         names = [pi.name for pi in p.params()]
         assert names == [
             "period",
@@ -111,7 +111,7 @@ class TestStandardGaiaAstrometry:
         ]
 
     def test_nonlinear_linear_split(self):
-        p = StandardGaiaAstrometry()
+        p = StandardAstrometry()
         nl = p.nonlinear_params()
         lin = p.linear_params()
         assert len(nl) == 6
@@ -120,7 +120,7 @@ class TestStandardGaiaAstrometry:
         assert all(pi.linear for pi in lin)
 
     def test_design_matrix_shape(self):
-        p = StandardGaiaAstrometry()
+        p = StandardAstrometry()
         n_obs = 15
         key = jax.random.key(0)
         sin_f = jax.random.normal(key, (n_obs,))
@@ -141,7 +141,7 @@ class TestStandardGaiaAstrometry:
         assert X.shape == (n_obs, 6)
 
     def test_design_matrix_jit(self):
-        p = StandardGaiaAstrometry()
+        p = StandardAstrometry()
         n = 5
         key = jax.random.key(1)
         sin_f = jax.random.normal(key, (n,))
@@ -165,14 +165,14 @@ class TestStandardGaiaAstrometry:
         assert X.shape == (n, 6)
 
     def test_static_registered(self):
-        p = StandardGaiaAstrometry()
+        p = StandardAstrometry()
         leaves, _ = jax.tree.flatten(p)
         assert leaves == []
 
 
-class TestThieleInnesGaiaAstrometry:
+class TestThieleInnesAstrometry:
     def test_params_names(self):
-        p = ThieleInnesGaiaAstrometry()
+        p = ThieleInnesAstrometry()
         names = [pi.name for pi in p.params()]
         assert names == [
             "period",
@@ -190,7 +190,7 @@ class TestThieleInnesGaiaAstrometry:
         ]
 
     def test_nonlinear_linear_split(self):
-        p = ThieleInnesGaiaAstrometry()
+        p = ThieleInnesAstrometry()
         nl = p.nonlinear_params()
         lin = p.linear_params()
         assert len(nl) == 3
@@ -199,7 +199,7 @@ class TestThieleInnesGaiaAstrometry:
         assert all(pi.linear for pi in lin)
 
     def test_design_matrix_shape(self):
-        p = ThieleInnesGaiaAstrometry()
+        p = ThieleInnesAstrometry()
         n_obs = 15
         key = jax.random.key(0)
         sin_f = jax.random.normal(key, (n_obs,))
@@ -215,7 +215,7 @@ class TestThieleInnesGaiaAstrometry:
         assert X.shape == (n_obs, 9)
 
     def test_design_matrix_jit(self):
-        p = ThieleInnesGaiaAstrometry()
+        p = ThieleInnesAstrometry()
         n = 5
         key = jax.random.key(1)
         sin_f = jax.random.normal(key, (n,))
@@ -234,7 +234,7 @@ class TestThieleInnesGaiaAstrometry:
         assert X.shape == (n, 9)
 
     def test_design_matrix_matches_standard(self):
-        """TI parameterization orbit columns should equal StandardGaiaAstrometry's.
+        """TI parameterization orbit columns should equal StandardAstrometry's.
 
         When ti_A, ti_B, ti_F, ti_G equal the Thiele-Innes constants derived from
         the Campbell angles, the orbit contribution X @ theta should match.
@@ -258,7 +258,7 @@ class TestThieleInnesGaiaAstrometry:
             cos_i,
         )
 
-        std = StandardGaiaAstrometry()
+        std = StandardAstrometry()
         nl_std = {
             "eccentricity": ecc,
             "arg_peri": arg_peri,
@@ -268,7 +268,7 @@ class TestThieleInnesGaiaAstrometry:
         X_std = std.design_matrix(sin_f, cos_f, dt, sin_psi, cos_psi, pf, nl_std)
         orbit_std = X_std[:, 5] * a0  # Standard: 6th col scaled by a0
 
-        ti = ThieleInnesGaiaAstrometry()
+        ti = ThieleInnesAstrometry()
         nl_ti = {"eccentricity": ecc}
         X_ti = ti.design_matrix(sin_f, cos_f, dt, sin_psi, cos_psi, pf, nl_ti)
         # Orbit contribution from TI: X_ti columns 5-8 @ [A, B, F, G]
@@ -282,26 +282,26 @@ class TestThieleInnesGaiaAstrometry:
         assert jnp.allclose(orbit_std, orbit_ti, atol=1e-5)
 
     def test_linear_log_prior_correction_default_none(self):
-        """StandardGaiaAstrometry returns None from the base hook."""
-        p = StandardGaiaAstrometry()
+        """StandardAstrometry returns None from the base hook."""
+        p = StandardAstrometry()
         result = p.linear_log_prior_correction(_post({}))
         assert result is None
 
     def test_exact_prior_on_by_default(self):
-        """The exact physical prior is the default (spec §ThieleInnesGaiaAstrometry)."""
-        p = ThieleInnesGaiaAstrometry()
+        """The exact physical prior is the default (spec §ThieleInnesAstrometry)."""
+        p = ThieleInnesAstrometry()
         assert p.orientation_prior == "exact"
         assert p.applies_linear_prior_correction is True
 
     def test_gaussian_orientation_prior_returns_none(self):
         """With the switch off, linear_log_prior_correction returns None."""
-        p = ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
+        p = ThieleInnesAstrometry(orientation_prior="gaussian")
         assert p.applies_linear_prior_correction is False
         assert p.linear_log_prior_correction(_post({})) is None
 
     def test_no_constants_marginalized_returns_none(self):
         """All four fixed (e.g. Delta priors): nothing to correct."""
         assert (
-            ThieleInnesGaiaAstrometry().linear_log_prior_correction(_post({"ra0": 0.0}))
+            ThieleInnesAstrometry().linear_log_prior_correction(_post({"ra0": 0.0}))
             is None
         )

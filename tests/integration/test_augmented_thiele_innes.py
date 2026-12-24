@@ -1,6 +1,6 @@
-"""AugmentedThieleInnesGaiaAstrometry against ThieleInnesGaiaAstrometry, end to end.
+"""AugmentedThieleInnesAstrometry against ThieleInnesAstrometry, end to end.
 
-docs/spec.md §AugmentedThieleInnesGaiaAstrometry: the same prior and evidence as
+docs/spec.md §AugmentedThieleInnesAstrometry: the same prior and evidence as
 the exact Thiele-Innes parameterization, with (U, V) sampled. A weak signal keeps
 both rejection runs well resolved, so they agree within Monte Carlo scatter.
 """
@@ -12,9 +12,9 @@ from unxt import Q
 
 from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.parameterizations import (
-    AugmentedThieleInnesGaiaAstrometry,
-    StandardGaiaAstrometry,
-    ThieleInnesGaiaAstrometry,
+    AugmentedThieleInnesAstrometry,
+    StandardAstrometry,
+    ThieleInnesAstrometry,
 )
 from harv.samplers.numpyro import NumpyroSampler
 from harv.samplers.rejection import RejectionSampler
@@ -46,7 +46,7 @@ def runs():
         al_error=Q(1.0, "mas"),
     )
     out = {}
-    for param in (ThieleInnesGaiaAstrometry(), AugmentedThieleInnesGaiaAstrometry()):
+    for param in (ThieleInnesAstrometry(), AugmentedThieleInnesAstrometry()):
         model = AlongScanAstrometryModel(parameterization=param)
         s = RejectionSampler(
             param.default_prior(**SCALES), model, batch_size=10_000
@@ -69,7 +69,7 @@ def test_rejection_matches_thiele_innes(runs):
     assert abs(dz) < 4 * mcse
     assert aug.n_samples > 100
 
-    std = StandardGaiaAstrometry()
+    std = StandardAstrometry()
     a = aug.convert_parameterization(source=aug_param, target=std)
     t = ti.thiele_innes_to_campbell()
     for name, unit in (("period", "day"), ("semi_major_axis", "mas"), ("cos_i", None)):
@@ -84,7 +84,7 @@ def test_rejection_matches_thiele_innes(runs):
 
 def test_marginalized_nuts_runs(runs):
     data, out = runs
-    param, model, init = out[AugmentedThieleInnesGaiaAstrometry]
+    param, model, init = out[AugmentedThieleInnesAstrometry]
     post = NumpyroSampler(param.default_prior(**SCALES), model).run(
         data,
         init_samples=init,
@@ -117,7 +117,7 @@ def test_optimize_has_a_finite_optimum():
         parallax=Q(10.0, "mas"),
         al_error=Q(0.2, "mas"),
     )
-    param = AugmentedThieleInnesGaiaAstrometry()
+    param = AugmentedThieleInnesAstrometry()
     model = AlongScanAstrometryModel(parameterization=param)
     prior = param.default_prior(**SCALES)
     warm = RejectionSampler(prior, model, batch_size=10_000).run(

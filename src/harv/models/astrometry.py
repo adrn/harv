@@ -1,7 +1,7 @@
-"""Concrete Gaia epoch-astrometry component model.
+"""Concrete along-scan epoch-astrometry component model.
 
 :class:`AlongScanAstrometryModel` is a *template* carrying a parameterization
-(default :class:`~harv.models.parameterizations.gaia.StandardGaiaAstrometry`)
+(default :class:`~harv.models.parameterizations.gaia.StandardAstrometry`)
 and extensions. Data and linear priors are passed at evaluation time.
 """
 
@@ -23,11 +23,11 @@ from harv.models.extensions.base import AbstractExtension, ParamInfo
 from harv.models.extensions.companion import _ALONG_SCAN_COMPANIONS, _check_companions
 from harv.models.extensions.frame_offset import FrameOffset
 from harv.models.extensions.perspective import PerspectiveAcceleration
-from harv.models.parameterizations.fourier import FourierGaiaAstrometry
+from harv.models.parameterizations.fourier import FourierAstrometry
 from harv.models.parameterizations.gaia import (
-    AugmentedThieleInnesGaiaAstrometry,
-    StandardGaiaAstrometry,
-    ThieleInnesGaiaAstrometry,
+    AugmentedThieleInnesAstrometry,
+    StandardAstrometry,
+    ThieleInnesAstrometry,
 )
 
 
@@ -60,11 +60,11 @@ class AlongScanAstrometryModel(AbstractComponentModel):
     """
 
     parameterization: (
-        StandardGaiaAstrometry
-        | ThieleInnesGaiaAstrometry
-        | AugmentedThieleInnesGaiaAstrometry
-        | FourierGaiaAstrometry
-    ) = StandardGaiaAstrometry()
+        StandardAstrometry
+        | ThieleInnesAstrometry
+        | AugmentedThieleInnesAstrometry
+        | FourierAstrometry
+    ) = StandardAstrometry()
     extensions: tuple[AbstractExtension, ...] = ()
     _: KW_ONLY
     pm_time_unit: str = "yr"
@@ -152,7 +152,7 @@ class AlongScanAstrometryModel(AbstractComponentModel):
         phase (absorbed into the linear amplitude pairs) and no Kepler solve.
         The null model (``n_terms = 0``) has no harmonic columns and no period.
         """
-        # Only FourierGaiaAstrometry reaches here (dispatched in _base_design_matrix).
+        # Only FourierAstrometry reaches here (dispatched in _base_design_matrix).
         if self.parameterization.n_terms == 0:  # ty: ignore[unresolved-attribute]
             m_rad = jnp.zeros(data.time.shape)
         else:
@@ -165,7 +165,7 @@ class AlongScanAstrometryModel(AbstractComponentModel):
     ) -> jax.Array:
         # Fourier parameterizations are Kepler-free: their basis is the mean
         # longitude, not the true anomaly (trace-time dispatch, no runtime cost).
-        if isinstance(self.parameterization, FourierGaiaAstrometry):
+        if isinstance(self.parameterization, FourierAstrometry):
             sin_f, cos_f = self._mean_longitude(nonlinear_values, data)
         else:
             sin_f, cos_f = self._solve_kepler(nonlinear_values, data)
@@ -216,14 +216,14 @@ class AlongScanAstrometryModel(AbstractComponentModel):
         Delegates to ``self.parameterization.sky_orbit(...)``.  Returns the
         orbital contribution only — proper motion, parallax, and zero-point are
         *not* included.  This is what the on-sky orbit ellipse panel of
-        :func:`~harv.plot.plot_gaia_sky_orbit` plots.
+        :func:`~harv.plot.plot_sky_orbit` plots.
 
         The returned arrays are in the same unit as the scalar semi-major-axis
         linear param (``"semi_major_axis"`` for
-        :class:`StandardGaiaAstrometry`, or the TI constants for
-        :class:`ThieleInnesGaiaAstrometry`).
+        :class:`StandardAstrometry`, or the TI constants for
+        :class:`ThieleInnesAstrometry`).
         """
-        # Not defined by FourierGaiaAstrometry: a Fourier fit has no Campbell
+        # Not defined by FourierAstrometry: a Fourier fit has no Campbell
         # elements, so there is no sky orbit ellipse to draw.
         return self.parameterization.sky_orbit(  # ty: ignore[unresolved-attribute]
             nonlinear_values, linear_values, times

@@ -26,6 +26,7 @@ __all__ = (
     # Parameterizations
     "AbstractParameterization",
     "SqrtEccRV",
+    "StandardAstrometry",
     "StandardGaiaAstrometry",
     "StandardRV",
     "ThieleInnesRV",
@@ -98,6 +99,7 @@ from harv.models import (
     GaiaAstrometryModel,
     JointModel,
     RVModel,
+    StandardAstrometry,
     StandardGaiaAstrometry,
     StandardRV,
     ThieleInnesRV,

@@ -133,7 +133,7 @@ class TestGaiaAstrometryRejectionSampler:
         return data, true
 
     def _make_sampler(self, data, **kwargs: Any):
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             period_min=Q(0.3, "yr"),
             period_max=Q(3.0, "yr"),
             sigma_a0=Q(1e3, "AU"),

@@ -386,7 +386,7 @@ class TestAstrometryLikelihoodSanity:
         log_lik_true = float(model.log_prob(nl_true, data, linear_priors=lp))
 
         # Sample 1000 random nonlinear parameter sets from the prior
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             period_min=Q(100.0, "day"),
             period_max=Q(1000.0, "day"),
             sigma_a0=Q(1e3, "AU"),

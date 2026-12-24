@@ -2,8 +2,10 @@
 
 __all__ = (
     "get_time_grid",
+    "plot_astrometry",
     "plot_gaia_astrometry",
     "plot_gaia_sky_orbit",
+    "plot_sky_orbit",
     "plot_rv",
 )
 
@@ -1008,7 +1010,7 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
     return ax
 
 
-def plot_gaia_sky_orbit(
+def plot_sky_orbit(
     samples: Samples,
     data: AlongScanAstrometryData | None = None,
     model: Any = None,
@@ -1023,7 +1025,7 @@ def plot_gaia_sky_orbit(
     """Plot a single astrometric orbit ellipse on the sky.
 
     Draws the photocenter orbit projected onto the sky-plane (``ΔRA`` vs ``ΔDec``)
-    for one posterior sample.  When *data* is provided, each Gaia epoch is
+    for one posterior sample.  When *data* is provided, each epoch is
     rendered as a short line segment in the scan direction at the model-
     predicted photocenter offset, with half-length equal to the along-scan
     measurement uncertainty (scaled by *errorbar_scale*).
@@ -1042,7 +1044,7 @@ def plot_gaia_sky_orbit(
         Posterior samples containing exactly one sample.  Select beforehand
         with ``samples[i]`` or :meth:`Samples.map_sample`.
     data
-        Gaia epoch astrometry data.  When ``None``, only the orbit ellipse is
+        Along-scan epoch astrometry data.  When ``None``, only the orbit ellipse is
         drawn (no per-epoch markers).
     n_grid
         Number of phase points used to draw the smooth orbit curve.  Default 500.
@@ -1069,13 +1071,13 @@ def plot_gaia_sky_orbit(
     ValueError
         If *samples* does not contain exactly one posterior sample.
     """
-    _, plt = get_mpl("plot_gaia_sky_orbit")
+    _, plt = get_mpl("plot_sky_orbit")
 
     model = _default_gaia_model(model)
 
     if len(samples) != 1:
         msg = (
-            f"plot_gaia_sky_orbit expects exactly one posterior sample, but "
+            f"plot_sky_orbit expects exactly one posterior sample, but "
             f"got {len(samples)}. Select a single sample first, e.g. "
             "`samples[i]` or `samples.map_sample()`."
         )
@@ -1123,7 +1125,7 @@ def plot_gaia_sky_orbit(
     )
     if amp is None:
         msg = (
-            "plot_gaia_sky_orbit: samples must contain 'semi_major_axis' "
+            "plot_sky_orbit: samples must contain 'semi_major_axis' "
             "(Standard), 'ti_A' (Thiele-Innes) or 'ti_z_plus_real' (augmented "
             "Thiele-Innes) linear params."
         )
@@ -1189,7 +1191,7 @@ def plot_gaia_sky_orbit(
     return None
 
 
-def plot_gaia_astrometry(
+def plot_astrometry(
     samples: Samples,
     data: AlongScanAstrometryData,
     model: Any = None,
@@ -1200,12 +1202,12 @@ def plot_gaia_astrometry(
     axes: tuple[Any, Any] | None = None,
     **kwargs: Any,
 ) -> Any:
-    """Plot the best-fit Gaia astrometry model for a single posterior sample.
+    """Plot the best-fit astrometry model for a single posterior sample.
 
     Produces a two-panel goodness-of-fit figure for one posterior sample:
 
     - **Panel 1 (left)**: on-sky photocentre orbital ellipse (delegated to
-      :func:`plot_gaia_sky_orbit`), with each Gaia epoch shown as a
+      :func:`plot_sky_orbit`), with each epoch shown as a
       scan-direction segment at the model-predicted photocentre offset.
     - **Panel 2 (right)**: along-scan position residual vs time — the observed
       ``al_position`` minus the *full* predicted model for the sample.  The
@@ -1225,7 +1227,7 @@ def plot_gaia_astrometry(
     Parameters
     ----------
     samples
-        Posterior samples from a Gaia astrometry or joint model.  Must contain
+        Posterior samples from an astrometry or joint model.  Must contain
         exactly one sample; otherwise a :class:`ValueError` is raised.
     data
         The data conditioned on by the model.  Required.
@@ -1237,7 +1239,7 @@ def plot_gaia_astrometry(
     data_plot_kwargs
         Style overrides for the panel-2 residual error bars.
     sky_orbit_kwargs
-        Forwarded to :func:`plot_gaia_sky_orbit` for panel 1.
+        Forwarded to :func:`plot_sky_orbit` for panel 1.
     figsize
         Figure size when *axes* is ``None``.  Default ``(10, 5)``.
     axes
@@ -1259,16 +1261,16 @@ def plot_gaia_astrometry(
 
     Examples
     --------
-    >>> fig = plot_gaia_astrometry(samples[0], data=gaia_data)  # doctest: +SKIP
-    >>> fig = plot_gaia_astrometry(  # doctest: +SKIP
+    >>> fig = plot_astrometry(samples[0], data=gaia_data)  # doctest: +SKIP
+    >>> fig = plot_astrometry(  # doctest: +SKIP
     ...     samples.map_sample(), data=gaia_data, model=sampler.model
     ... )
     """
-    _, plt = get_mpl("plot_gaia_astrometry")
+    _, plt = get_mpl("plot_astrometry")
 
     if len(samples) != 1:
         msg = (
-            f"plot_gaia_astrometry expects exactly one posterior sample, but "
+            f"plot_astrometry expects exactly one posterior sample, but "
             f"got {len(samples)}. Select a single sample first, e.g. "
             "`samples[i]` to pick one by index or `samples.map_sample()` for "
             "the maximum a posteriori sample."
@@ -1340,10 +1342,16 @@ def plot_gaia_astrometry(
     ax_resid.set_title("Along-scan residual vs time")
 
     # --- Panel 1: sky-projected orbit (delegated) ---
-    plot_gaia_sky_orbit(samples, data, model, ax=ax_sky, **sky_orbit_kwargs)
+    plot_sky_orbit(samples, data, model, ax=ax_sky, **sky_orbit_kwargs)
     ax_sky.set_title("Sky-projected orbit")
 
     if return_fig:
         fig.tight_layout()
         return fig
     return None
+
+
+# Back-compat (2026-12 rename): former names, to be deprecated in the future. Drop
+# together with the other GaiaAstrometry* aliases.
+plot_gaia_astrometry = plot_astrometry
+plot_gaia_sky_orbit = plot_sky_orbit

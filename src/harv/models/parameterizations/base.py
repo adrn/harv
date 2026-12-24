@@ -152,7 +152,7 @@ class AbstractParameterization(eqx.Module):
         Non-trivial when the parameterization's linear parameters are not the
         natural physical ones and the physical prior is not the Gaussian reference:
         the Thiele-Innes constants of
-        :class:`~harv.models.parameterizations.gaia.ThieleInnesGaiaAstrometry`, or the
+        :class:`~harv.models.parameterizations.gaia.ThieleInnesAstrometry`, or the
         amplitudes of :class:`~harv.models.parameterizations.rv.ThieleInnesRV`.
 
         Parameters
@@ -228,10 +228,10 @@ def _require_amplitudes_marginalized(
     """Raise unless ``parameterization``'s prior correction can apply.
 
     A parameterization whose exact prior is a correction to the Gaussian
-    marginalization (``ThieleInnesRV``, ``ThieleInnesGaiaAstrometry``) needs the
+    marginalization (``ThieleInnesRV``, ``ThieleInnesAstrometry``) needs the
     corrected linear parameters marginalized; sampled or given ones would silently
     get the reference prior instead (spec §ThieleInnesRV,
-    §ThieleInnesGaiaAstrometry). The one exception is all of them fixed by
+    §ThieleInnesAstrometry). The one exception is all of them fixed by
     ``Delta`` priors (``delta_fixed``), which needs no prior on them. Called on the
     marginalized set actually built (``_build_marg_blocks``, which every
     marginalized path goes through), with ``()`` where nothing is marginalized, and

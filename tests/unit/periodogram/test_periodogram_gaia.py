@@ -16,7 +16,7 @@ P_TRUE = Q(100.0, "day")
 
 def _gaia_prior(n_terms: int = 2):
     """Explicit Fourier prior for the Gaia periodogram."""
-    return hm.FourierGaiaAstrometry(n_terms=n_terms).default_prior(
+    return hm.FourierAstrometry(n_terms=n_terms).default_prior(
         period_min=Q(1.0, "day"),
         period_max=Q(5000.0, "day"),
         sigma_amp=Q(20.0, "mas"),
@@ -146,7 +146,7 @@ class TestJitVmap:
             grid = hp.frequency_grid(
                 time_span=Q(2000.0, "day"), period_min=Q(20.0, "day"), n_grid=64
             )
-            prior = hm.FourierGaiaAstrometry(n_terms=2).default_prior(
+            prior = hm.FourierAstrometry(n_terms=2).default_prior(
                 period_min=Q(20.0, "day"),
                 period_max=Q(2000.0, "day"),
                 sigma_a0=Q(0.1, "AU"),

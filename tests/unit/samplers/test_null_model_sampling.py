@@ -146,7 +146,7 @@ class TestGaiaNull:
             mu_delta=Q(-8.0, "mas/yr"),
             al_error=Q(0.5, "mas"),
         )
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             period_min=Q(10.0, "day"),
             period_max=Q(1000.0, "day"),
             sigma_a0=Q(5.0, "AU"),

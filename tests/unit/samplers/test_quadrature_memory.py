@@ -13,7 +13,7 @@ from unxt import Q
 
 import harv
 from harv.models._helpers import _vmap_corrected
-from harv.models.parameterizations import ThieleInnesGaiaAstrometry
+from harv.models.parameterizations import ThieleInnesAstrometry
 from harv.simulate.astrometry import simulate_gaia_epoch_astrometry
 
 
@@ -29,7 +29,7 @@ def setup():
         parallax=Q(10.0, "mas"),
         al_error=Q(1.0, "mas"),
     )
-    param = ThieleInnesGaiaAstrometry()
+    param = ThieleInnesAstrometry()
     prior = param.default_prior(
         period_min=Q(100.0, "day"),
         period_max=Q(1000.0, "day"),

@@ -211,7 +211,7 @@ class PeriodDependentSemiMajorAxisPrior(eqx.Module):
     -----
     This class implements the ``LinearPriorCallable`` protocol
     and is the default ``linear_priors`` for ``semi_major_axis`` returned by
-    :meth:`~harv.models.StandardGaiaAstrometry.default_prior`.
+    :meth:`~harv.models.StandardAstrometry.default_prior`.
 
     The ``params`` dict must contain ``"period"`` and, unless ``scale_parallax``
     is set, ``"parallax"``.  Reading the sampled parallax pins it to explicit
@@ -308,7 +308,7 @@ class PeriodDependentSemiMajorAxisPrior(eqx.Module):
 class MixtureScaledSemiMajorAxisPrior(eqx.Module):
     r"""Thiele-Innes amplitude prior of the exact orientation prior's scale mixture.
 
-    :class:`~harv.models.parameterizations.AugmentedThieleInnesGaiaAstrometry`
+    :class:`~harv.models.parameterizations.AugmentedThieleInnesAstrometry`
     samples two mixture variables, both uniform on (0, 1): :math:`U`
     (``ti_u_mixture``) and :math:`v` (``ti_v_mixture``), with
     :math:`V = \sin^2(\pi v / 2)`, so that :math:`V \sim {\rm Beta}(1/2, 1/2)`.
@@ -321,7 +321,7 @@ class MixtureScaledSemiMajorAxisPrior(eqx.Module):
     where :math:`\sigma_a` is ``base``'s width
     (:class:`PeriodDependentSemiMajorAxisPrior`). Averaged over :math:`(U, V)` this
     is the isotropic orbit with a half-normal :math:`a_0` of scale :math:`\sigma_a`
-    (``docs/spec.md`` §AugmentedThieleInnesGaiaAstrometry).
+    (``docs/spec.md`` §AugmentedThieleInnesAstrometry).
 
     Parameters
     ----------
@@ -415,7 +415,7 @@ class ParallaxDependentProperMotionPrior(eqx.Module):
     -----
     This class implements the ``LinearPriorCallable`` protocol
     and is the default ``linear_priors`` for ``pmra`` and ``pmdec`` returned by
-    :meth:`~harv.models.StandardGaiaAstrometry.default_prior`.
+    :meth:`~harv.models.StandardAstrometry.default_prior`.
 
     The ``params`` dict must contain ``"parallax"`` (``Quantity`` with angular
     units) unless ``scale_parallax`` is set.  Reading the sampled parallax pins it

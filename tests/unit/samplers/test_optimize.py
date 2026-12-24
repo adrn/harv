@@ -37,7 +37,7 @@ from harv.models._helpers import _evaluate_nonlinear_log_prior
 from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.extensions import Jitter
 from harv.models.joint import JointModel
-from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
+from harv.models.parameterizations.gaia import ThieleInnesAstrometry
 from harv.models.priors import HarvPrior
 from harv.models.rv import RVModel
 from harv.samplers.numpyro import NumpyroSampler
@@ -406,7 +406,7 @@ def test_missing_parallax_is_redrawn_until_finite():
         scan_angle=Q(jnp.linspace(0.0, 6.0, n_obs), "rad"),
         parallax_factor=jnp.sin(jnp.linspace(0.0, 12.0, n_obs)),
     )
-    prior = hm.StandardGaiaAstrometry().default_prior(
+    prior = hm.StandardAstrometry().default_prior(
         period_min=Q(100.0, "day"),
         period_max=Q(1000.0, "day"),
         sigma_a0=Q(1.0, "AU"),
@@ -585,7 +585,7 @@ def joint_sampler_and_data():
         "lon_asc_node": QD(ndist.Uniform(0.0, 2.0 * jnp.pi), "rad"),
     }
     prior = HarvPrior(nonlinear_priors=nonlinear, linear_priors=linear)
-    joint = JointModel.for_rv_and_gaia(
+    joint = JointModel.for_rv_and_astrometry(
         components={"astro": AlongScanAstrometryModel(), "rv": RVModel()}
     )
     return NumpyroSampler(prior, joint), SourceData(astro=astro_data, rv=rv_data)
@@ -738,7 +738,7 @@ def ti_sampler(ti_data_and_truth):
         },
     )
     model = AlongScanAstrometryModel(
-        parameterization=ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
+        parameterization=ThieleInnesAstrometry(orientation_prior="gaussian")
     )
     return NumpyroSampler(prior, model)
 
@@ -783,7 +783,7 @@ def ti_case(ti_sampler, ti_data_and_truth, ti_off_mode_samples):
 class TestNumpyroSamplerOptimizeThieleInnes:
     """Regression tests for the TI parameterization + sub-orbit coverage case.
 
-    The Gaia BH3 case study uses ThieleInnesGaiaAstrometry with sub-orbit data
+    The Gaia BH3 case study uses ThieleInnesAstrometry with sub-orbit data
     coverage. The conditional posterior over (ti_A, ti_B, ti_F, ti_G) is highly
     correlated; a random draw can be far from the conditional mean along the
     degenerate direction, and the nonlinear TI -> Campbell conversion amplifies
@@ -959,7 +959,7 @@ def bh3_ti_sampler(bh3_like_data_and_truth):
         },
     )
     model = AlongScanAstrometryModel(
-        parameterization=ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
+        parameterization=ThieleInnesAstrometry(orientation_prior="gaussian")
     )
     return NumpyroSampler(prior, model)
 
@@ -1041,7 +1041,7 @@ class TestNumpyroSamplerOptimizeThieleInnesSubOrbit:
         dt_yr = data.time.value / 365.25
         pf = data.parallax_factor
 
-        param = ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
+        param = ThieleInnesAstrometry(orientation_prior="gaussian")
         X = param.design_matrix(
             sin_f, cos_f, dt_yr, sin_psi, cos_psi, pf, {"eccentricity": ecc}
         )

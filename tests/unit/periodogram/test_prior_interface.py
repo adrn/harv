@@ -199,7 +199,7 @@ class TestContainerPriors:
             rv_err=Q(0.3, "km/s"),
         )
         source = SourceData(gaia=gaia, rv=rv)
-        priors = {"gaia": hm.FourierGaiaAstrometry(n_terms=2).default_prior(**GAIA_KW)}
+        priors = {"gaia": hm.FourierAstrometry(n_terms=2).default_prior(**GAIA_KW)}
         with pytest.raises(TypeError, match="no entry for dataset"):
             hp.periodogram(source, prior=priors, period_min=Q(20.0, "day"))
 
@@ -209,7 +209,7 @@ GAIA_BASE = {k: v for k, v in GAIA_KW.items() if k != "sigma_amp"}
 
 def _gaia_tilted_prior(n_terms: int = 1, **extra: object):
     """Gaia prior whose amplitudes need a parallax to resolve."""
-    return hm.FourierGaiaAstrometry(n_terms=n_terms).default_prior(
+    return hm.FourierAstrometry(n_terms=n_terms).default_prior(
         **GAIA_BASE, sigma_a0=Q(0.1, "AU"), period_ref=Q(1.0, "yr"), **extra
     )
 
@@ -267,9 +267,9 @@ class TestPriorParams:
         model, silently, and invisible to any peak-location assertion.
         """
         model = AlongScanAstrometryModel(
-            parameterization=hm.FourierGaiaAstrometry(n_terms=1)
+            parameterization=hm.FourierAstrometry(n_terms=1)
         )
-        flat = hm.FourierGaiaAstrometry(n_terms=1).default_prior(**GAIA_KW)
+        flat = hm.FourierAstrometry(n_terms=1).default_prior(**GAIA_KW)
         lp_flat = effective_linear_prior_from_prior(flat, model) or {}
         lp_bound = _bind_prior_params(
             effective_linear_prior_from_prior(_gaia_tilted_prior(), model) or {},

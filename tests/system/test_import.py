@@ -23,11 +23,16 @@
 
 """Test that the package can be imported and that ``__all__`` is honest."""
 
+import pickle
 import types
 
+import numpyro.distributions as dist
 import pytest
 
 import harv
+import harv.models as hm
+from harv.io import load_sampler
+from harv.models import parameterizations
 
 
 def test_import():
@@ -68,10 +73,8 @@ def test_plotting_and_io_are_not_top_level():
     supported spellings are ``harv.plot.plot_rv`` and
     ``from harv.io import save_sampler``.
     """
-    for name in ("plot_rv", "plot_gaia_astrometry", "save_sampler", "load_sampler"):
+    for name in ("plot_rv", "plot_astrometry", "save_sampler", "load_sampler"):
         assert not hasattr(harv, name), f"harv.{name} should not be top-level"
-
-    from harv.io import load_sampler, save_sampler  # noqa: F401, PLC0415
 
     assert callable(harv.plot.plot_rv)
 
@@ -83,6 +86,41 @@ def test_former_astrometry_names_are_aliases():
     assert harv.GaiaAstrometryModel is harv.AlongScanAstrometryModel
     assert harv.data.GaiaAstrometryData is harv.AlongScanAstrometryData
     assert harv.models.GaiaAstrometryModel is harv.AlongScanAstrometryModel
+
+    # Pickles look a class up by module and name, so the defining modules count too.
+    assert parameterizations.gaia.StandardGaiaAstrometry is hm.StandardAstrometry
+    assert parameterizations.gaia.ThieleInnesGaiaAstrometry is hm.ThieleInnesAstrometry
+    assert parameterizations.fourier.FourierGaiaAstrometry is hm.FourierAstrometry
+    for old, new in (
+        ("StandardGaiaAstrometry", hm.StandardAstrometry),
+        ("ThieleInnesGaiaAstrometry", hm.ThieleInnesAstrometry),
+        ("FourierGaiaAstrometry", hm.FourierAstrometry),
+    ):
+        assert getattr(parameterizations, old) is new
+    assert hm.StandardGaiaAstrometry is hm.StandardAstrometry
+    assert hm.FourierGaiaAstrometry is hm.FourierAstrometry
+    assert harv.StandardGaiaAstrometry is hm.StandardAstrometry
+
+    assert harv.JointModel.for_rv_and_gaia == harv.JointModel.for_rv_and_astrometry
+    assert harv.plot.plot_gaia_astrometry is harv.plot.plot_astrometry
+    assert harv.plot.plot_gaia_sky_orbit is harv.plot.plot_sky_orbit
+
+
+# Back-compat (2026-12 rename): drop this test with the GaiaAstrometry* aliases.
+def test_sampler_saved_under_a_former_class_name_loads(tmp_path):
+    """A sampler file from before the rename names the old parameterization class."""
+    sampler = harv.RejectionSampler(
+        prior=harv.HarvPrior({"period": dist.Uniform(1.0, 2.0)}, {}),
+        model=hm.AlongScanAstrometryModel(parameterization=hm.StandardAstrometry()),
+    )
+    # Protocol 2 stores class names as plain text, so the old one can be put back.
+    new = pickle.dumps(sampler, protocol=2)
+    old = new.replace(b"\nStandardAstrometry\n", b"\nStandardGaiaAstrometry\n")
+    assert old != new
+    path = tmp_path / "sampler.pkl"
+    path.write_bytes(old)
+    loaded = load_sampler(path)
+    assert type(loaded.model.parameterization) is hm.StandardAstrometry
 
 
 def test_keplerian_companion_is_exported_at_every_level():

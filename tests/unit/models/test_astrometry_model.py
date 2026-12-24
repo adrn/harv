@@ -15,7 +15,7 @@ from harv.kepler.orbits import thiele_innes_unit
 from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.extensions import FrameOffset
 from harv.models.parameterizations.base import LinearPosterior
-from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
+from harv.models.parameterizations.gaia import ThieleInnesAstrometry
 from harv.simulate.astrometry import simulate_gaia_epoch_astrometry
 
 
@@ -141,7 +141,7 @@ class TestAlongScanAstrometryModelSampleConditional:
 
 
 class TestAlongScanAstrometryModelThieleInnes:
-    """Tests for AlongScanAstrometryModel with ThieleInnesGaiaAstrometry."""
+    """Tests for AlongScanAstrometryModel with ThieleInnesAstrometry."""
 
     def _ti_prior(self):
         return {
@@ -164,12 +164,12 @@ class TestAlongScanAstrometryModelThieleInnes:
         }
 
     def test_construction(self):
-        p = ThieleInnesGaiaAstrometry()
+        p = ThieleInnesAstrometry()
         model = AlongScanAstrometryModel(parameterization=p)
-        assert isinstance(model.parameterization, ThieleInnesGaiaAstrometry)
+        assert isinstance(model.parameterization, ThieleInnesAstrometry)
 
     def test_param_names(self):
-        model = AlongScanAstrometryModel(parameterization=ThieleInnesGaiaAstrometry())
+        model = AlongScanAstrometryModel(parameterization=ThieleInnesAstrometry())
         assert set(model._all_nonlinear_names()) == {
             "period",
             "eccentricity",
@@ -189,13 +189,13 @@ class TestAlongScanAstrometryModelThieleInnes:
 
     def test_design_matrix_shape(self):
         data = _make_astro_data(n_obs=20)
-        model = AlongScanAstrometryModel(parameterization=ThieleInnesGaiaAstrometry())
+        model = AlongScanAstrometryModel(parameterization=ThieleInnesAstrometry())
         X = model._base_design_matrix(self._ti_nl_values(), data=data)
         assert X.shape == (20, 9)
 
     def test_linear_param_units(self):
         data = _make_astro_data()
-        model = AlongScanAstrometryModel(parameterization=ThieleInnesGaiaAstrometry())
+        model = AlongScanAstrometryModel(parameterization=ThieleInnesAstrometry())
         units = model._linear_param_units(data)
         assert units["pmra"] == "mas/yr"
         assert units["ti_A"] == "mas"
@@ -206,7 +206,7 @@ class TestAlongScanAstrometryModelThieleInnes:
     def test_log_prob_finite(self):
         data = _make_astro_data()
         model = AlongScanAstrometryModel(
-            parameterization=ThieleInnesGaiaAstrometry(),
+            parameterization=ThieleInnesAstrometry(),
         )
         ll = model.log_prob(
             self._ti_nl_values(), data=data, linear_priors=self._ti_prior()
@@ -216,7 +216,7 @@ class TestAlongScanAstrometryModelThieleInnes:
     def test_log_prob_jit(self):
         data = _make_astro_data()
         model = AlongScanAstrometryModel(
-            parameterization=ThieleInnesGaiaAstrometry(),
+            parameterization=ThieleInnesAstrometry(),
         )
         nl = self._ti_nl_values()
 
@@ -257,7 +257,7 @@ class TestAlongScanAstrometryModelThieleInnes:
 
         model_std = AlongScanAstrometryModel()
         model_ti = AlongScanAstrometryModel(
-            parameterization=ThieleInnesGaiaAstrometry(),
+            parameterization=ThieleInnesAstrometry(),
         )
 
         X_std = model_std._base_design_matrix(nl_std, data=data)
@@ -291,7 +291,7 @@ class TestFullNumpyroModelWithTheGaiaDefaults:
 
     @staticmethod
     def _default_prior() -> hm.HarvPrior:
-        return hm.StandardGaiaAstrometry().default_prior(
+        return hm.StandardAstrometry().default_prior(
             period_min=Q(100.0, "day"),
             period_max=Q(1000.0, "day"),
             sigma_a0=Q(1.0, "AU"),
@@ -430,12 +430,12 @@ class TestMarginalizedLikelihoodMatchesDenseOracle:
 
     def test_standard(self):
         marg = ("ra0", "dec0", "pmra", "pmdec", "semi_major_axis")
-        self._check(hm.StandardGaiaAstrometry(), _nl_values(), self._prior(marg), marg)
+        self._check(hm.StandardAstrometry(), _nl_values(), self._prior(marg), marg)
 
     def test_thiele_innes(self):
         # The Gaussians are the prior here; the exact prior's correction is tested
         # against brute force in test_thiele_innes_exact.py.
-        param = ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
+        param = ThieleInnesAstrometry(orientation_prior="gaussian")
         marg = ("ra0", "dec0", "pmra", "pmdec", "ti_A", "ti_B", "ti_F", "ti_G")
         nl = {"period": Q(300.0, "day"), "eccentricity": 0.6, "phase_peri": 0.2}
         self._check(param, nl, self._prior(marg), marg)
@@ -466,19 +466,19 @@ class TestScaleParallaxMarginalizesParallaxExactly:
         ("param", "nl", "atol"),
         [
             (
-                hm.StandardGaiaAstrometry(),
+                hm.StandardAstrometry(),
                 {**_nl_values(), "period": Q(1.0, "yr")},
                 1e-8,
             ),
             (
-                ThieleInnesGaiaAstrometry(orientation_prior="gaussian"),
+                ThieleInnesAstrometry(orientation_prior="gaussian"),
                 {"period": Q(1.0, "yr"), "eccentricity": 0.3, "phase_peri": 0.2},
                 1e-8,
             ),
             # The exact prior's truncated-reference path against its plain one,
             # each to its (U, V) quadrature's accuracy.
             (
-                ThieleInnesGaiaAstrometry(),
+                ThieleInnesAstrometry(),
                 {"period": Q(1.0, "yr"), "eccentricity": 0.3, "phase_peri": 0.2},
                 1e-5,
             ),

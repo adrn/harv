@@ -219,7 +219,7 @@ def _warn_block_correlation(
             f"constants and the model's) reach a posterior correlation of "
             f"{rho_max:.2f} (> {BLOCK_CORRELATION_WARNING}), so their factorized "
             "exact-prior correction is approximate here. For along-scan "
-            "astrometry, AugmentedThieleInnesGaiaAstrometry needs no correction and "
+            "astrometry, AugmentedThieleInnesAstrometry needs no correction and "
             "is exact; see spec §KeplerianCompanion.",
             UserWarning,
             stacklevel=3,
