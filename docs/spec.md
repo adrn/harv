@@ -5544,16 +5544,16 @@ properly, on GPU for the first.
    Under heavier contention the same pair took 6 s and 11 s, since per-batch
    dispatch suffers most from a busy machine. With `batch_size=10_000` the two
    took the same time.
-1. **Per-batch merge overhead.** Each batch issues about three small eager ops
-   per parameter (a gather of the batch's surviving rows, then a concatenate and
-   a gather to merge them with the kept rows), and `_top_k_indices` recompiles
-   for every new `(input length, k)` while the kept buffer is filling and
-   wherever a partial batch lands under random order. This matters for a small
-   `batch_size` over a large library (thousands of batches). Option: one
-   `eqx.filter_jit` merge over the whole dict with a fixed buffer of
-   `2 * top_k` rows. Routing in-memory `Samples` libraries through the same loop
-   would also remove the separate full-array top-k/evidence path and the
-   `evidence_stats` override on `_finalize_posterior`.
+1. **Per-batch merge overhead.** The top-k merge and the evidence sums are one
+   jitted call per batch (`_fold_top_k`), so their cost does not grow with the
+   number of parameters. The rejection path jits only the sums (`_fold_sums`);
+   gathering its candidates still takes one eager op per parameter.
+   `_fold_top_k` recompiles for every new `(kept length, batch length)` while the
+   kept buffer is filling (only when `batch_size < top_k`) and wherever a partial
+   batch lands. Option: a fixed buffer of `2 * top_k` rows. Routing in-memory
+   `Samples` libraries through the same loop would also remove the separate
+   full-array top-k/evidence path and the `evidence_stats` override on
+   `_finalize_posterior`.
 
 ### Periodogram for 2-d astrometry
 

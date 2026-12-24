@@ -437,6 +437,70 @@ def _gather(
     )
 
 
+def _fold_sums_impl(
+    ln_likelihoods: jax.Array, sums: tuple[jax.Array, ...], ignore_non_finite: bool
+) -> tuple[jax.Array, tuple[jax.Array, ...]]:
+    """Fold a chunk into ``(ln_s1, ln_s2, max ln L)``; also return its cleaned ln L.
+
+    Examples
+    --------
+    >>> import jax.numpy as jnp
+    >>> from harv.samplers.rejection import _fold_sums
+    >>> empty = (jnp.asarray(-jnp.inf),) * 3
+    >>> ll, sums = _fold_sums(jnp.array([0.0, jnp.nan]), empty, True)
+    >>> ll.tolist(), [float(v) for v in sums]
+    ([0.0, -inf], [0.0, 0.0, 0.0])
+    """
+    ll = ln_likelihoods
+    if ignore_non_finite:
+        ll = jnp.where(jnp.isfinite(ll), ll, -jnp.inf)
+    ln_s1, ln_s2, max_ll = sums
+    return ll, (
+        jnp.logaddexp(ln_s1, logsumexp(ll)),
+        jnp.logaddexp(ln_s2, logsumexp(2.0 * ll)),
+        # jnp.maximum, not max(): a NaN propagates, as jnp.max over the library would.
+        jnp.maximum(max_ll, jnp.max(ll)),
+    )
+
+
+_fold_sums = jax.jit(_fold_sums_impl, static_argnames=("ignore_non_finite",))
+
+
+def _fold_top_k_impl(
+    columns: tuple[jax.Array, ...],
+    ln_likelihoods: jax.Array,
+    kept: tuple[tuple[jax.Array, ...], jax.Array] | None,
+    sums: tuple[jax.Array, ...],
+    top_k: int,
+    ignore_non_finite: bool,
+) -> tuple[tuple[tuple[jax.Array, ...], jax.Array], tuple[jax.Array, ...]]:
+    """Fold a chunk into the kept top-k rows and the evidence sums, in one dispatch.
+
+    Op by op this is several dispatches per parameter per chunk, which on a GPU
+    took as long as the likelihood itself.
+    """
+    ll, sums = _fold_sums_impl(ln_likelihoods, sums, ignore_non_finite)
+
+    def cut(cols: tuple[jax.Array, ...], ll: jax.Array) -> Any:
+        if ll.shape[0] <= top_k:
+            return cols, ll  # nothing can be dropped yet
+        idx = _top_k_indices_impl(ll, top_k)
+        return tuple(v[idx] for v in cols), ll[idx]
+
+    # Cut the chunk to its own top-k first, so a whole chunk is never copied.
+    columns, ll = cut(columns, ll)
+    if kept is not None:  # kept rows first: they win ties
+        columns = tuple(
+            jnp.concatenate([old, new])
+            for old, new in zip(kept[0], columns, strict=True)
+        )
+        columns, ll = cut(columns, jnp.concatenate([kept[1], ll]))
+    return (columns, ll), sums
+
+
+_fold_top_k = jax.jit(_fold_top_k_impl, static_argnames=("top_k", "ignore_non_finite"))
+
+
 class _LibraryStream(NamedTuple):
     """Running reduction of a prior library that arrives in chunks.
 
@@ -451,9 +515,10 @@ class _LibraryStream(NamedTuple):
     always passes (``u < 1``). After the last chunk the kept rows are exactly
     the rows the test accepts against the overall max, in arrival order.
 
-    ``add`` returns a new stream; nothing is mutated. It runs eagerly, between
-    chunks. Each eager op compiles once per input shape, which decides where the
-    kept rows live. The top-k rows stay on device, at fixed shapes once
+    ``add`` returns a new stream; nothing is mutated. Its device work is one
+    jitted fold (:func:`_fold_top_k` or :func:`_fold_sums`) plus, for rejection,
+    the candidate gathers. Each compiles once per input shape, which decides
+    where the kept rows live. The top-k rows stay on device, at fixed shapes once
     ``top_k`` rows are in. The rejection candidates change count every chunk,
     so they live on the host as NumPy arrays, one set per chunk in
     ``candidates``. Adding a chunk appends to that tuple, so earlier chunks are
@@ -492,42 +557,40 @@ class _LibraryStream(NamedTuple):
         uniforms: jax.Array | None = None,
     ) -> "_LibraryStream":
         """Fold in one chunk, with its rejection uniforms (``None`` for top-k)."""
-        ll = ln_likelihoods
-        if self.ignore_non_finite:
-            ll = jnp.where(jnp.isfinite(ll), ll, -jnp.inf)
-        # jnp.maximum, not max(): a NaN propagates, as jnp.max over the library would.
-        max_ll = jnp.maximum(self.max_ln_likelihood, jnp.max(ll))
+        # Fixing the dtype of the initial Python floats saves a second compile.
+        dtype = ln_likelihoods.dtype
+        sums = tuple(
+            jnp.asarray(v, dtype)
+            for v in (self.ln_s1, self.ln_s2, self.max_ln_likelihood)
+        )
         if self.top_k is None:
+            ll, sums = _fold_sums(ln_likelihoods, sums, self.ignore_non_finite)
             merged = self._merge_candidates(
-                rows, ll, cast("jax.Array", uniforms), max_ll
+                rows, ll, cast("jax.Array", uniforms), sums[2]
             )
         else:
-            merged = self._merge_top_k(rows, ll)
+            # Tuples, not dicts: jit returns dicts with sorted keys, and the key
+            # order is the parameters' declaration order.
+            kept = None
+            if self.rows is not None:
+                kept = (tuple(self.rows[k] for k in rows), self.ln_likelihoods)
+            (columns, ll), sums = _fold_top_k(
+                tuple(rows.values()),
+                ln_likelihoods,
+                kept,
+                sums,
+                self.top_k,
+                self.ignore_non_finite,
+            )
+            merged = self._replace(
+                rows=dict(zip(rows, columns, strict=True)), ln_likelihoods=ll
+            )
         return merged._replace(
-            ln_s1=jnp.logaddexp(self.ln_s1, logsumexp(ll)),
-            ln_s2=jnp.logaddexp(self.ln_s2, logsumexp(2.0 * ll)),
-            max_ln_likelihood=max_ll,
-            n=self.n + int(ll.shape[0]),
+            ln_s1=sums[0],
+            ln_s2=sums[1],
+            max_ln_likelihood=sums[2],
+            n=self.n + int(ln_likelihoods.shape[0]),
         )
-
-    def _merge_top_k(
-        self, rows: dict[str, jax.Array], ll: jax.Array
-    ) -> "_LibraryStream":
-        # Cut the chunk to its own top-k first, so a whole chunk is never copied.
-        rows, ll = self._top_k(rows, ll)
-        if self.rows is not None:  # kept rows first: they win ties
-            rows = {k: jnp.concatenate([self.rows[k], v]) for k, v in rows.items()}
-            rows, ll = self._top_k(rows, jnp.concatenate([self.ln_likelihoods, ll]))
-        return self._replace(rows=rows, ln_likelihoods=ll)
-
-    def _top_k(
-        self, rows: dict[str, jax.Array], ll: jax.Array
-    ) -> tuple[dict[str, jax.Array], jax.Array]:
-        k = cast("int", self.top_k)
-        if ll.shape[0] <= k:
-            return rows, ll  # nothing can be dropped yet
-        idx = _top_k_indices(ll, k)
-        return {name: v[idx] for name, v in rows.items()}, ll[idx]
 
     def _merge_candidates(
         self,
