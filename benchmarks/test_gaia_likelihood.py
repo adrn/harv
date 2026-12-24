@@ -49,7 +49,7 @@ def _gaia4_data() -> Any:
 def _sampler(parameterization: str, data: Any) -> Any:
     import harv
     import harv.models as hm
-    from harv.models.parameterizations import ThieleInnesAstrometry
+    from harv.models import ThieleInnesAstrometry
 
     prior_kwargs = {
         "period_min": Q(10.0, "day"),

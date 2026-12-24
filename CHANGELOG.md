@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fixed_params` argument of `periodogram`: values for the extensions' nonlinear parameters, held fixed in the trial and base models. With a `KeplerianCompanion` this searches for one more companion next to a known one; it also allows a fixed `Jitter`.
 - `companions` argument of `simulate_rv_sb1_data`, `simulate_rv_multi_survey_data` and `simulate_gaia_epoch_astrometry`, to add more orbits to simulated data.
 - New astrometry tutorial that fits β Pic b and c together with Hipparcos and *Gaia* DR4 data.
+- `harv.models` now has every public model, parameterization, extension and prior name, e.g. `harv.models.ThieleInnesAstrometry` and `harv.models.PeriodDependentKPrior`, so the deeper imports are no longer needed. `harv` itself now has every parameterization and `SystemData`, and `harv.kepler` has the conversion functions of `harv.kepler.orbits`, such as `campbell_from_thiele_innes`.
 - `LinearPosterior` and a wider prior-correction hook on `AbstractParameterization`: `linear_log_prior_correction` now receives the full Gaussian conditional posterior (a `LinearPosterior`) instead of its mean, and the new `sample_linear_posterior` draws the linear parameters under the corrected prior.
 
 ### Changed

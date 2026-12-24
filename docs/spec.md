@@ -288,6 +288,23 @@ src/harv/
 statement about the model, and the samplers consume it. It is re-exported at the
 top level as `harv.HarvPrior`.
 
+### Public namespaces
+
+- **`harv`** has what a typical fit needs: the data containers, the models, every
+  parameterization and extension, `HarvPrior`, `tied`, `QD` and the samplers. Plotting
+  and file I/O are not at the top level: use `harv.plot` and `import harv.io`.
+- **`harv.models`** has every public name of its submodules, so nothing about a model
+  needs a deeper import: the models, parameterizations, extensions, priors and prior
+  callables, ties, `null_model`, and the base classes for writing new ones
+  (`AbstractParameterization`, `AbstractExtension`, `ParamInfo`, `LinearPosterior`). The
+  one exception is `harv.models.component`'s `BLOCK_CORRELATION_WARNING` threshold.
+- **`harv.kepler`** likewise re-exports all of `harv.kepler.orbits`.
+- `harv.data`, `harv.samplers`, `harv.stats`, `harv.periodogram`, `harv.simulate`,
+  `harv.distributions` and `harv.io` are imported by name for the rest.
+
+Names are listed in each `__all__`; `tests/system/test_import.py` enforces the rules
+above.
+
 ______________________________________________________________________
 
 ## Data layer (`harv.data`)
@@ -1676,7 +1693,7 @@ of the covariance via `modify_covariance`. Works on both 1-d (diagonal) and
 2-d (full) covariance representations.
 
 ```python
-from harv.models.extensions import Jitter
+from harv.models import Jitter
 
 ext = Jitter(obs_unit="km/s")
 ```
@@ -1699,7 +1716,7 @@ Stores a pre-computed indicator matrix and appends it as extra linear-parameter
 columns. Each column corresponds to a non-reference instrument.
 
 ```python
-from harv.models.extensions import MultiSurveyOffset
+from harv.models import MultiSurveyOffset
 
 ext = MultiSurveyOffset(indicator_matrix, ("espresso", "keck"), "km/s")
 ```
@@ -1719,7 +1736,7 @@ derived from the data, so a slice of the data predicts the same as the full data
 
 ```python
 from astropy.time import Time
-from harv.models.extensions import FrameOffset
+from harv.models import FrameOffset
 
 ext = FrameOffset(
     epoch=Q(Time("J1991.25").jd, "day")
@@ -1752,7 +1769,7 @@ linear in the linear parameters, and `ra0`, `dec0`, `pmra`, `pmdec` and `paralla
 the values at `time_ref`.
 
 ```python
-from harv.models.extensions import PerspectiveAcceleration
+from harv.models import PerspectiveAcceleration
 
 ext = PerspectiveAcceleration()  # mu_r in 1/yr
 ```
@@ -1785,7 +1802,7 @@ single-companion behaviour (priors, ties, `Samples` analysis, plots) is unchange
 it; each extra companion is one `KeplerianCompanion`.
 
 ```python
-from harv.models.extensions import KeplerianCompanion
+from harv.models import KeplerianCompanion
 
 ext = KeplerianCompanion(ThieleInnesAstrometry(), name="b")
 ```
@@ -1933,7 +1950,7 @@ variance (1-d or 2-d covariance), and raises `ValueError` if the index length do
 not match the data.
 
 ```python
-from harv.models.extensions import MultiSurveyJitter
+from harv.models import MultiSurveyJitter
 
 # From a container; the index follows source_data.stacked_by_type(RVData) order.
 ext = MultiSurveyJitter.from_source_data(source_data, RVData, "km/s")
@@ -1960,7 +1977,7 @@ the observation covariance, enabling correlated-noise modeling while preserving
 compatibility with the linear marginalization framework.
 
 ```python
-from harv.models.extensions import GP, ParamInfo
+from harv.models import GP, ParamInfo
 
 gp = GP(
     kernel_builder=lambda hp: (
@@ -2983,7 +3000,7 @@ Jitter requires **two** things:
    declared by some extension.
 
 ```python
-from harv.models.extensions import Jitter
+from harv.models import Jitter
 from harv.models import HarvPrior
 from harv.samplers import RejectionSampler
 from harv.distributions import QD
@@ -5809,7 +5826,7 @@ from unxt import Q
 from harv.data import RVData
 from harv.distributions import QD
 from harv.models import RVModel, AlongScanAstrometryModel, JointModel
-from harv.models.extensions import Jitter, MultiSurveyOffset
+from harv.models import Jitter, MultiSurveyOffset
 from harv.models import HarvPrior
 from harv.samplers import NumpyroSampler, RejectionSampler
 
@@ -5845,7 +5862,7 @@ ln_bf = (
 )
 
 # --- RV with custom extensions and parameterization ---
-from harv.models.parameterizations.rv import SqrtEccRV
+from harv.models import SqrtEccRV
 
 sampler = RejectionSampler(
     prior,

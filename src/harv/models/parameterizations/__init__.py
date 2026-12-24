@@ -3,7 +3,7 @@
 Import alias: ``from harv.models import parameterizations as p``.
 """
 
-from harv.models.parameterizations.base import AbstractParameterization
+from harv.models.parameterizations.base import AbstractParameterization, LinearPosterior
 from harv.models.parameterizations.fourier import (
     FourierAstrometry,
     FourierGaiaAstrometry,
@@ -25,6 +25,7 @@ __all__ = (
     "FourierAstrometry",
     "FourierGaiaAstrometry",
     "FourierRV",
+    "LinearPosterior",
     "StandardAstrometry",
     "StandardGaiaAstrometry",
     "StandardRV",

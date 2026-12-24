@@ -23,6 +23,7 @@
 
 """Test that the package can be imported and that ``__all__`` is honest."""
 
+import importlib
 import pickle
 import types
 
@@ -130,3 +131,53 @@ def test_keplerian_companion_is_exported_at_every_level():
     assert harv.KeplerianCompanion is KeplerianCompanion
     assert harv.models.KeplerianCompanion is KeplerianCompanion
     assert "KeplerianCompanion" in harv.models.extensions.__all__
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        hm.parameterizations,
+        hm.extensions,
+        hm.priors,
+        importlib.import_module("harv.models.astrometry"),
+        importlib.import_module("harv.models.joint"),
+        importlib.import_module("harv.models.null"),
+        importlib.import_module("harv.models.rv"),
+        importlib.import_module("harv.models.ties"),
+    ],
+    ids=lambda m: m.__name__,
+)
+def test_harv_models_exports_every_model_name(module):
+    """Everything public in a ``harv.models`` submodule is in ``harv.models`` too."""
+    missing = set(module.__all__) - set(hm.__all__)
+    assert not missing, f"{module.__name__} names not in harv.models: {sorted(missing)}"
+    for name in module.__all__:
+        assert getattr(hm, name) is getattr(module, name)
+
+
+def test_every_public_harv_models_name_is_declared():
+    """``harv.models.__all__`` matches what the module binds, in both directions."""
+    public = {
+        name
+        for name, value in vars(hm).items()
+        if not name.startswith("_") and not isinstance(value, types.ModuleType)
+    }
+    modules = {"extensions", "parameterizations", "priors"}
+    assert public | modules == set(hm.__all__)
+
+
+def test_harv_exports_every_parameterization():
+    """The parameterizations are all top-level; their machinery is not."""
+    missing = set(hm.parameterizations.__all__) - set(harv.__all__)
+    # LinearPosterior is only for writing parameterizations. The other two are former
+    # names that were never top-level.
+    assert missing == {
+        "FourierGaiaAstrometry",
+        "LinearPosterior",
+        "ThieleInnesGaiaAstrometry",
+    }
+
+
+def test_harv_kepler_exports_every_orbit_function():
+    """``harv.kepler`` re-exports all of ``harv.kepler.orbits``."""
+    assert set(harv.kepler.orbits.__all__) <= set(harv.kepler.__all__)

@@ -12,6 +12,7 @@ __all__ = (
     "GaiaAstrometryData",
     "RVData",
     "SourceData",
+    "SystemData",
     # Distributions
     "QD",
     "JointPrior",
@@ -25,10 +26,14 @@ __all__ = (
     "RVModel",
     # Parameterizations
     "AbstractParameterization",
+    "AugmentedThieleInnesAstrometry",
+    "FourierAstrometry",
+    "FourierRV",
     "SqrtEccRV",
     "StandardAstrometry",
     "StandardGaiaAstrometry",
     "StandardRV",
+    "ThieleInnesAstrometry",
     "ThieleInnesRV",
     # Extensions
     "AbstractExtension",
@@ -77,7 +82,13 @@ if not jax.config.read("jax_enable_x64") and "JAX_ENABLE_X64" not in os.environ:
         stacklevel=2,
     )
 
-from harv.data import AlongScanAstrometryData, GaiaAstrometryData, RVData, SourceData
+from harv.data import (
+    AlongScanAstrometryData,
+    GaiaAstrometryData,
+    RVData,
+    SourceData,
+    SystemData,
+)
 from harv.distributions import QD, JointPrior, QuantityDistribution, joint
 from harv.models.extensions import (
     AbstractExtension,
@@ -94,6 +105,9 @@ from harv.models.extensions import (
 from harv.models import (
     AbstractComponentModel,
     AbstractParameterization,
+    AugmentedThieleInnesAstrometry,
+    FourierAstrometry,
+    FourierRV,
     SqrtEccRV,
     AlongScanAstrometryModel,
     GaiaAstrometryModel,
@@ -102,6 +116,7 @@ from harv.models import (
     StandardAstrometry,
     StandardGaiaAstrometry,
     StandardRV,
+    ThieleInnesAstrometry,
     ThieleInnesRV,
     HarvPrior,
     tied,

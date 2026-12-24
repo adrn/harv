@@ -278,8 +278,8 @@ def build_prior_and_model(parameterization: str) -> tuple[Any, Any]:
     (and therefore JAX) is imported.
     """
     import harv.models as hm
+    from harv.models import ThieleInnesAstrometry
     from harv.models.astrometry import AlongScanAstrometryModel
-    from harv.models.parameterizations import ThieleInnesAstrometry
     from harv.models.rv import RVModel
 
     rv_period_bounds = {"period_min": Q(10.0, "day"), "period_max": Q(3000.0, "day")}
