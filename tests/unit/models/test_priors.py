@@ -21,7 +21,7 @@ from harv.models._helpers import (
     pinned_linear_names,
 )
 from harv.models.parameterizations.base import AbstractParameterization
-from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
+from harv.models.parameterizations.gaia import ThieleInnesAstrometry
 from harv.models.priors import (
     HarvPrior,
     ParallaxDependentProperMotionPrior,
@@ -56,14 +56,14 @@ class TestHarvPriorAstrometry:
 
     def test_default_gaia_astrometry_creation(self):
         """Test creating default Gaia astrometry prior."""
-        prior = hm.StandardGaiaAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS)
+        prior = hm.StandardAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS)
         assert "cos_i" in prior.nonlinear_priors
         assert "lon_asc_node" in prior.nonlinear_priors
         assert "arg_peri" in prior.nonlinear_priors
 
     def test_astrometry_prior_sampling(self):
         """Test sampling from astrometry prior."""
-        prior = hm.StandardGaiaAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS)
+        prior = hm.StandardAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS)
         key = jr.key(42)
 
         samples = prior.sample_nonlinear(key=key, n_samples=100)
@@ -89,7 +89,7 @@ class TestHarvPriorAstrometry:
 
     def test_custom_period_bounds(self):
         """Test custom period bounds."""
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             period_min=Q(1.0, "day"),
             period_max=Q(1000.0, "day"),
             sigma_a0=Q(1e3, "AU"),
@@ -106,7 +106,7 @@ class TestHarvPriorAstrometry:
 
     def test_linear_prior_structure(self):
         """Test linear prior is a dict with correct keys and types."""
-        prior = hm.StandardGaiaAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS)
+        prior = hm.StandardAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS)
 
         assert isinstance(prior.linear_priors, dict)
         assert set(prior.linear_priors.keys()) == {
@@ -186,14 +186,14 @@ class TestDefaultEccentricityPrior:
         [
             lambda: hm.StandardRV().default_prior(**_DEFAULT_RV_KWARGS),
             lambda: default_sb2_prior(**_DEFAULT_RV_KWARGS),
-            lambda: hm.StandardGaiaAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS),
-            lambda: ThieleInnesGaiaAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS),
+            lambda: hm.StandardAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS),
+            lambda: ThieleInnesAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS),
         ],
         ids=[
             "StandardRV",
             "sb2",
-            "StandardGaiaAstrometry",
-            "ThieleInnesGaiaAstrometry",
+            "StandardAstrometry",
+            "ThieleInnesAstrometry",
         ],
     )
     def test_eccentricity_is_half_normal(self, make):
@@ -227,16 +227,12 @@ class TestDefaultPeriodicPriors:
                 ("phase_peri",),
             ),
             (
-                lambda: hm.StandardGaiaAstrometry().default_prior(
-                    **_DEFAULT_ASTRO_KWARGS
-                ),
+                lambda: hm.StandardAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS),
                 ("arg_peri", "lon_asc_node"),
                 ("phase_peri",),
             ),
             (
-                lambda: ThieleInnesGaiaAstrometry().default_prior(
-                    **_DEFAULT_ASTRO_KWARGS
-                ),
+                lambda: ThieleInnesAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS),
                 (),
                 ("phase_peri",),
             ),
@@ -245,8 +241,8 @@ class TestDefaultPeriodicPriors:
             "StandardRV",
             "SqrtEccRV",
             "sb2",
-            "StandardGaiaAstrometry",
-            "ThieleInnesGaiaAstrometry",
+            "StandardAstrometry",
+            "ThieleInnesAstrometry",
         ],
     )
     def test_angles_and_phases_are_periodic(self, make, angles, phases):
@@ -305,7 +301,7 @@ class TestParameterOverrides:
     def test_astro_override_nonlinear(self):
         """Nonlinear prior can be overridden in astrometry constructor."""
         custom_cos_i = dist.Uniform(0.0, 1.0)
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             **_DEFAULT_ASTRO_KWARGS, cos_i=custom_cos_i
         )
         assert prior.nonlinear_priors["cos_i"] is custom_cos_i
@@ -317,7 +313,7 @@ class TestParameterOverrides:
         kwargs = {
             k: v for k, v in _DEFAULT_ASTRO_KWARGS.items() if k != "sigma_parallax"
         }
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             **kwargs, parallax=custom_parallax
         )
         assert prior.linear_priors["parallax"] is custom_parallax
@@ -325,7 +321,7 @@ class TestParameterOverrides:
     def test_astro_unknown_kwarg_becomes_extension_prior(self):
         """Unknown kwarg is accepted and stored in extension_priors."""
         fake_dist = dist.Normal(0, 1)
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             **_DEFAULT_ASTRO_KWARGS, fake=fake_dist
         )
         assert "fake" in prior.extension_priors
@@ -337,7 +333,7 @@ class TestParameterOverrides:
         kwargs = {
             k: v for k, v in _DEFAULT_ASTRO_KWARGS.items() if k != "sigma_parallax"
         }
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             **kwargs, parallax=custom_parallax
         )
         assert prior.linear_priors["parallax"] is custom_parallax
@@ -347,7 +343,7 @@ class TestParameterOverrides:
         custom_ra0 = QD(dist.Normal(0.0, 10.0), "mas")
         custom_dec0 = QD(dist.Normal(0.0, 10.0), "mas")
         kwargs = {k: v for k, v in _DEFAULT_ASTRO_KWARGS.items() if k != "sigma_pos"}
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             **kwargs, ra0=custom_ra0, dec0=custom_dec0
         )
         assert prior.linear_priors["ra0"] is custom_ra0
@@ -357,7 +353,7 @@ class TestParameterOverrides:
         """Passing semi_major_axis= directly lets sigma_a0 be omitted."""
         custom_sma = QD(dist.HalfNormal(5.0), "mas")
         kwargs = {k: v for k, v in _DEFAULT_ASTRO_KWARGS.items() if k != "sigma_a0"}
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             **kwargs, semi_major_axis=custom_sma
         )
         assert prior.linear_priors["semi_major_axis"] is custom_sma
@@ -367,7 +363,7 @@ class TestParameterOverrides:
         custom_pmra = QD(dist.Normal(0.0, 10.0), "mas/yr")
         custom_pmdec = QD(dist.Normal(0.0, 10.0), "mas/yr")
         kwargs = {k: v for k, v in _DEFAULT_ASTRO_KWARGS.items() if k != "sigma_vtan"}
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             **kwargs, pmra=custom_pmra, pmdec=custom_pmdec
         )
         assert prior.linear_priors["pmra"] is custom_pmra
@@ -378,7 +374,7 @@ class TestParameterOverrides:
 
         custom_parallax = QD(dist.Normal(5.0, 0.5), "mas")
         with pytest.raises(TypeError, match="Cannot specify both"):
-            hm.StandardGaiaAstrometry().default_prior(
+            hm.StandardAstrometry().default_prior(
                 **_DEFAULT_ASTRO_KWARGS, parallax=custom_parallax
             )
 
@@ -387,7 +383,7 @@ class TestParameterOverrides:
 
         custom_sma = QD(dist.HalfNormal(5.0), "mas")
         with pytest.raises(TypeError, match="Cannot specify both"):
-            hm.StandardGaiaAstrometry().default_prior(
+            hm.StandardAstrometry().default_prior(
                 **_DEFAULT_ASTRO_KWARGS, semi_major_axis=custom_sma
             )
 
@@ -398,7 +394,7 @@ class TestParameterOverrides:
             k: v for k, v in _DEFAULT_ASTRO_KWARGS.items() if k != "sigma_parallax"
         }
         with pytest.raises(TypeError, match="Must specify either"):
-            hm.StandardGaiaAstrometry().default_prior(**kwargs)
+            hm.StandardAstrometry().default_prior(**kwargs)
 
 
 class TestPriorValidation:
@@ -602,7 +598,7 @@ class TestParameterizationDefaultPriors:
             )
 
     def test_standard_gaia_keys(self):
-        prior = hm.StandardGaiaAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS)
+        prior = hm.StandardAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS)
         assert sorted(prior.nonlinear_priors.keys()) == [
             "arg_peri",
             "cos_i",
@@ -621,7 +617,7 @@ class TestParameterizationDefaultPriors:
         ]
 
     def test_thiele_innes_keys(self):
-        prior = ThieleInnesGaiaAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS)
+        prior = ThieleInnesAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS)
         assert sorted(prior.nonlinear_priors.keys()) == [
             "eccentricity",
             "period",
@@ -641,7 +637,7 @@ class TestParameterizationDefaultPriors:
 
     def test_thiele_innes_ti_priors_use_period_dependent_scale(self):
         """Each TI constant should default to PeriodDependentSemiMajorAxisPrior."""
-        prior = ThieleInnesGaiaAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS)
+        prior = ThieleInnesAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS)
         for name in ("ti_A", "ti_B", "ti_F", "ti_G"):
             assert isinstance(
                 prior.linear_priors[name], PeriodDependentSemiMajorAxisPrior
@@ -650,14 +646,12 @@ class TestParameterizationDefaultPriors:
     def test_thiele_innes_ti_override(self):
         custom = QD(dist.Normal(0.0, 1.0), "mas")
         ti = {f"ti_{c}": custom for c in "ABFG"}
-        prior = ThieleInnesGaiaAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS, **ti)
+        prior = ThieleInnesAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS, **ti)
         assert all(prior.linear_priors[n] is custom for n in ti)
         # The exact prior's reference is isotropic: all four or none.
         with pytest.raises(TypeError, match="together"):
-            ThieleInnesGaiaAstrometry().default_prior(
-                **_DEFAULT_ASTRO_KWARGS, ti_A=custom
-            )
-        prior = ThieleInnesGaiaAstrometry(orientation_prior="gaussian").default_prior(
+            ThieleInnesAstrometry().default_prior(**_DEFAULT_ASTRO_KWARGS, ti_A=custom)
+        prior = ThieleInnesAstrometry(orientation_prior="gaussian").default_prior(
             **_DEFAULT_ASTRO_KWARGS, ti_A=custom
         )
         assert prior.linear_priors["ti_A"] is custom
@@ -667,7 +661,7 @@ class TestParameterizationDefaultPriors:
     )
     def test_thiele_innes_reference_scale(self, orientation, factor):
         """The exact prior's reference is sqrt(2) sigma_a on each constant."""
-        prior = ThieleInnesGaiaAstrometry(orientation_prior=orientation).default_prior(
+        prior = ThieleInnesAstrometry(orientation_prior=orientation).default_prior(
             **_DEFAULT_ASTRO_KWARGS
         )
         sigma = prior.linear_priors["ti_A"].sigma_a0
@@ -903,8 +897,8 @@ class TestScaleParallaxValidation:
 
 
 _GAIA_PARAMETERIZATIONS = [
-    hm.StandardGaiaAstrometry(),
-    ThieleInnesGaiaAstrometry(orientation_prior="gaussian"),
+    hm.StandardAstrometry(),
+    ThieleInnesAstrometry(orientation_prior="gaussian"),
 ]
 
 

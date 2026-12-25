@@ -15,9 +15,9 @@ from harv.models._helpers import _is_callable_prior, _true_anomaly_at_data
 from harv.models.extensions.base import AbstractExtension, ParamInfo
 from harv.models.parameterizations.base import AbstractParameterization
 from harv.models.parameterizations.gaia import (
-    AugmentedThieleInnesGaiaAstrometry,
-    StandardGaiaAstrometry,
-    ThieleInnesGaiaAstrometry,
+    AugmentedThieleInnesAstrometry,
+    StandardAstrometry,
+    ThieleInnesAstrometry,
 )
 from harv.models.parameterizations.rv import StandardRV, ThieleInnesRV
 from harv.models.priors.callables import (
@@ -32,9 +32,9 @@ if TYPE_CHECKING:
 
 _RV_COMPANIONS = (ThieleInnesRV, StandardRV)
 _ALONG_SCAN_COMPANIONS = (
-    ThieleInnesGaiaAstrometry,
-    AugmentedThieleInnesGaiaAstrometry,
-    StandardGaiaAstrometry,
+    ThieleInnesAstrometry,
+    AugmentedThieleInnesAstrometry,
+    StandardAstrometry,
 )
 
 
@@ -80,24 +80,24 @@ class KeplerianCompanion(AbstractExtension):
     exact amplitude prior of the wrapped parameterization applies to the companion
     too, through the prior-correction hooks. Those corrections are factorized across
     orbits, an approximation when the orbits are correlated;
-    :class:`AugmentedThieleInnesGaiaAstrometry` needs none, so it is exact.
+    :class:`AugmentedThieleInnesAstrometry` needs none, so it is exact.
 
     Parameters
     ----------
     parameterization
-        The companion's own parameterization: :class:`ThieleInnesGaiaAstrometry`,
-        :class:`AugmentedThieleInnesGaiaAstrometry` or
-        :class:`StandardGaiaAstrometry` for along-scan data, :class:`ThieleInnesRV` or
+        The companion's own parameterization: :class:`ThieleInnesAstrometry`,
+        :class:`AugmentedThieleInnesAstrometry` or
+        :class:`StandardAstrometry` for along-scan data, :class:`ThieleInnesRV` or
         :class:`StandardRV` for RVs. The standard ones can be tied across RVs and
-        astrometry (:meth:`~harv.models.JointModel.for_rv_and_gaia`).
+        astrometry (:meth:`~harv.models.JointModel.for_rv_and_astrometry`).
     name
         Short identifier, letters and digits only (e.g. ``"b"``).
 
     Examples
     --------
     >>> from harv.models.extensions import KeplerianCompanion
-    >>> from harv.models.parameterizations import ThieleInnesGaiaAstrometry
-    >>> ext = KeplerianCompanion(ThieleInnesGaiaAstrometry(), name="b")
+    >>> from harv.models.parameterizations import ThieleInnesAstrometry
+    >>> ext = KeplerianCompanion(ThieleInnesAstrometry(), name="b")
     >>> [p.name for p in ext.extra_params() if not p.linear]
     ['period_b', 'eccentricity_b', 'phase_peri_b']
     >>> [p.name for p in ext.extra_params() if p.linear]
@@ -113,8 +113,8 @@ class KeplerianCompanion(AbstractExtension):
             self.parameterization, _ALONG_SCAN_COMPANIONS + _RV_COMPANIONS
         ):
             msg = (
-                "KeplerianCompanion supports ThieleInnesGaiaAstrometry, "
-                "AugmentedThieleInnesGaiaAstrometry, StandardGaiaAstrometry, "
+                "KeplerianCompanion supports ThieleInnesAstrometry, "
+                "AugmentedThieleInnesAstrometry, StandardAstrometry, "
                 "ThieleInnesRV and StandardRV; got "
                 f"{type(self.parameterization).__name__}."
             )

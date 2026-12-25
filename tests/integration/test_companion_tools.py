@@ -26,9 +26,9 @@ from harv.models.component import BLOCK_CORRELATION_WARNING
 from harv.models.extensions import Jitter, KeplerianCompanion, MonomialTrend
 from harv.models.parameterizations import (
     FourierRV,
-    StandardGaiaAstrometry,
+    StandardAstrometry,
     StandardRV,
-    ThieleInnesGaiaAstrometry,
+    ThieleInnesAstrometry,
     ThieleInnesRV,
 )
 from harv.periodogram import periodogram
@@ -116,8 +116,8 @@ PRIORS = {
 
 def _joint(rv_param=None, astro_param=None):
     rv = KeplerianCompanion(rv_param or StandardRV(), name="b")
-    astro = KeplerianCompanion(astro_param or StandardGaiaAstrometry(), name="b")
-    return JointModel.for_rv_and_gaia(
+    astro = KeplerianCompanion(astro_param or StandardAstrometry(), name="b")
+    return JointModel.for_rv_and_astrometry(
         components={
             "rv": RVModel(extensions=(rv,)),
             "astro": AlongScanAstrometryModel(extensions=(astro,)),
@@ -233,7 +233,7 @@ class TestTies:
         assert np.median(np.abs(a_b)) == pytest.approx(5.0, abs=0.3)
 
     def test_companion_in_one_kind_only_is_untied(self):
-        model = JointModel.for_rv_and_gaia(
+        model = JointModel.for_rv_and_astrometry(
             components={
                 "rv": RVModel(extensions=(KeplerianCompanion(StandardRV(), "b"),)),
                 "astro": AlongScanAstrometryModel(),
@@ -246,7 +246,7 @@ class TestTies:
         "kw",
         [
             {"rv_param": ThieleInnesRV()},
-            {"astro_param": ThieleInnesGaiaAstrometry()},
+            {"astro_param": ThieleInnesAstrometry()},
         ],
     )
     def test_needs_campbell_companions(self, kw):
@@ -256,8 +256,8 @@ class TestTies:
     def test_explicit_shared_params_skip_the_companion_tie(self, data):
         """Thiele-Innes companions with one name: shared orbit, free amplitudes."""
         orbit = ("period", "eccentricity", "phase_peri", "arg_peri")
-        rv, astro = ThieleInnesRV(), ThieleInnesGaiaAstrometry()
-        model = JointModel.for_rv_and_gaia(
+        rv, astro = ThieleInnesRV(), ThieleInnesAstrometry()
+        model = JointModel.for_rv_and_astrometry(
             components={
                 "rv": RVModel(extensions=(KeplerianCompanion(rv, "b"),)),
                 "astro": AlongScanAstrometryModel(
@@ -273,7 +273,7 @@ class TestTies:
 
     def test_user_shared_params_keep_the_tie(self):
         model = _joint()
-        again = JointModel.for_rv_and_gaia(
+        again = JointModel.for_rv_and_astrometry(
             components=model.components, shared_params=model.shared_params
         )
         assert set(again.default_linear_priors) == set(model.default_linear_priors)
@@ -349,7 +349,7 @@ class TestSignTwins:
 class TestJointCorrelation:
     @staticmethod
     def _model(shared_linear) -> tuple:
-        ti = ThieleInnesGaiaAstrometry()
+        ti = ThieleInnesAstrometry()
 
         def comp():
             return AlongScanAstrometryModel(
@@ -414,7 +414,7 @@ class TestJointCorrelation:
         assert bool(caught) == (float(expected) > BLOCK_CORRELATION_WARNING)
 
     def test_unshared_takes_the_largest_component(self, data):
-        ti = ThieleInnesGaiaAstrometry()
+        ti = ThieleInnesAstrometry()
         astro = AlongScanAstrometryModel(
             parameterization=ti, extensions=(KeplerianCompanion(ti, name="b"),)
         )

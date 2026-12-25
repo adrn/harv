@@ -4,7 +4,6 @@ __all__ = ("PerspectiveAcceleration",)
 
 from typing import Any, final
 
-import equinox as eqx
 import jax
 import jax.numpy as jnp
 from unxt.quantity import ustrip
@@ -20,12 +19,8 @@ class PerspectiveAcceleration(AbstractExtension):
     ``L`` the linear model and ``dt = time - time_ref``, so this extension divides
     every design-matrix row by ``1 + mu_r dt``. That is exact, and still linear in
     the linear parameters. It must be the model's last extension, so that it scales
-    every column. The radial velocity follows as ``mu_r * 1 au / parallax``.
-
-    Parameters
-    ----------
-    time_unit
-        Unit of ``dt``; ``mu_r`` is in ``1 / time_unit``.
+    every column. ``mu_r`` is in ``1/yr``; the radial velocity is
+    ``mu_r * 1 au / parallax``.
 
     Examples
     --------
@@ -34,11 +29,9 @@ class PerspectiveAcceleration(AbstractExtension):
     [('mu_r', '1/yr', False)]
     """
 
-    time_unit: str = eqx.field(static=True, default="yr")
-
     def extra_params(self) -> tuple[ParamInfo, ...]:
         """The one nonlinear parameter, ``mu_r``."""
-        return (ParamInfo("mu_r", f"1/{self.time_unit}"),)
+        return (ParamInfo("mu_r", "1/yr"),)
 
     def modify_design_matrix(
         self,
@@ -53,5 +46,5 @@ class PerspectiveAcceleration(AbstractExtension):
                 "fit mu_r with PerspectiveAcceleration or correct the data, not both."
             )
             raise ValueError(msg)
-        dt = jnp.asarray(ustrip(self.time_unit, data.time - data.time_ref))
+        dt = jnp.asarray(ustrip("yr", data.time - data.time_ref))
         return X / (1.0 + nonlinear_values["mu_r"] * dt)[:, None]

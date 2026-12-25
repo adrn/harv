@@ -38,18 +38,18 @@ from harv.models.extensions import (
     PerspectiveAcceleration,
 )
 from harv.models.parameterizations import (
-    AugmentedThieleInnesGaiaAstrometry,
-    FourierGaiaAstrometry,
+    AugmentedThieleInnesAstrometry,
+    FourierAstrometry,
     FourierRV,
     SqrtEccRV,
-    StandardGaiaAstrometry,
+    StandardAstrometry,
     StandardRV,
     ThieleInnesRV,
 )
 from harv.models.parameterizations.base import LinearPosterior
 from harv.models.parameterizations.gaia import (
     _TI_NAMES,
-    ThieleInnesGaiaAstrometry,
+    ThieleInnesAstrometry,
     _ti_all_coeffs,
     _ti_inner_nodes,
     _ti_inner_panels,
@@ -67,8 +67,8 @@ from harv.samplers.rejection import _warn_block_correlation
 from harv.simulate import simulate_gaia_epoch_astrometry, simulate_rv_sb1_data
 from harv.stats.marginalized import ResolvedLinearPrior
 
-TI = ThieleInnesGaiaAstrometry()
-ATI = AugmentedThieleInnesGaiaAstrometry()
+TI = ThieleInnesAstrometry()
+ATI = AugmentedThieleInnesAstrometry()
 TI_B = tuple(n + "_b" for n in _TI_NAMES)
 PLX = 51.4  # mas, beta Pic
 
@@ -227,10 +227,10 @@ class TestConstruction:
 
     @pytest.mark.parametrize(
         "param",
-        [SqrtEccRV(), FourierRV(n_terms=1), FourierGaiaAstrometry(n_terms=1)],
+        [SqrtEccRV(), FourierRV(n_terms=1), FourierAstrometry(n_terms=1)],
     )
     def test_rejects_other_parameterizations(self, param):
-        msg = "supports ThieleInnesGaiaAstrometry, Augmented.* and StandardRV;"
+        msg = "supports ThieleInnesAstrometry, Augmented.* and StandardRV;"
         with pytest.raises(TypeError, match=msg):
             KeplerianCompanion(param, name="b")
 
@@ -241,7 +241,7 @@ class TestConstruction:
             (AlongScanAstrometryModel, TI),
             (AlongScanAstrometryModel, ATI),
             (RVModel, StandardRV()),
-            (AlongScanAstrometryModel, StandardGaiaAstrometry()),
+            (AlongScanAstrometryModel, StandardAstrometry()),
         ],
     )
     def test_rejects_two_companions_with_one_name(self, model, param):
@@ -257,7 +257,7 @@ class TestConstruction:
                 parameterization=ThieleInnesRV(),
                 extensions=(KeplerianCompanion(TI, name="b"),),
             )
-        with pytest.raises(TypeError, match="needs ThieleInnesGaiaAstrometry"):
+        with pytest.raises(TypeError, match="needs ThieleInnesAstrometry"):
             AlongScanAstrometryModel(
                 parameterization=TI,
                 extensions=(KeplerianCompanion(ThieleInnesRV(), name="b"),),
@@ -562,7 +562,7 @@ class TestFactorizedCorrection:
 
 
 # --------------------------------------------------------------------------------
-# AugmentedThieleInnesGaiaAstrometry companions
+# AugmentedThieleInnesAstrometry companions
 
 
 class TestAugmentedCompanion:
@@ -570,7 +570,7 @@ class TestAugmentedCompanion:
         ext = KeplerianCompanion(ATI, name="b")
         assert [p.name for p in ext.extra_params()] == [
             "period_b", "eccentricity_b", "phase_peri_b",
-            "ti_u_mixture_b", "ti_v_mixture_b",
+            "ti_u_mixture_b", "ti_w_mixture_b",
             "ti_z_plus_real_b", "ti_z_plus_imag_b",
             "ti_z_minus_real_b", "ti_z_minus_imag_b",
         ]  # fmt: skip
@@ -579,8 +579,8 @@ class TestAugmentedCompanion:
     @pytest.mark.parametrize("own", [TI, ATI])
     def test_columns_are_the_two_single_models(self, own):
         data, values = _sim_astro(600.0, 0.5, 2500.0, 3.0)
-        values |= dict.fromkeys(("ti_u_mixture", "ti_v_mixture"), 0.5)
-        values |= {n + "_b": 0.5 for n in ("ti_u_mixture", "ti_v_mixture")}
+        values |= dict.fromkeys(("ti_u_mixture", "ti_w_mixture"), 0.5)
+        values |= {n + "_b": 0.5 for n in ("ti_u_mixture", "ti_w_mixture")}
         b = {k.removesuffix("_b"): v for k, v in values.items() if k.endswith("_b")}
         model = AlongScanAstrometryModel(
             parameterization=own, extensions=(KeplerianCompanion(ATI, name="b"),)
@@ -604,7 +604,7 @@ class TestAugmentedCompanion:
         ext_p, lin_p = KeplerianCompanion(ATI, name="b").default_prior(**scales)
         assert sorted(ext_p) == [
             "eccentricity_b", "period_b", "phase_peri_b",
-            "ti_u_mixture_b", "ti_v_mixture_b",
+            "ti_u_mixture_b", "ti_w_mixture_b",
         ]  # fmt: skip
         assert len(lin_p) == 4
         bare = ATI.default_prior(
@@ -613,7 +613,7 @@ class TestAugmentedCompanion:
         ).linear_priors  # fmt: skip
         orbit = {
             "period": Q(8.0, "yr"), "eccentricity": 0.2,
-            "ti_u_mixture": 0.5, "ti_v_mixture": 0.9,
+            "ti_u_mixture": 0.5, "ti_w_mixture": 0.9,
         }  # fmt: skip
         plx = {"parallax": Q(10.0, "mas")}
         for name, prior in lin_p.items():
@@ -641,13 +641,13 @@ class TestAugmentedCompanion:
         ext = KeplerianCompanion(ATI, name="b")
         model = AlongScanAstrometryModel(parameterization=TI, extensions=(ext,))
         lin = {n: p for n, p in priors.items() if n not in TI_B}
-        # U ~ Uniform(0, 1); V = sin^2(theta) ~ Beta(1/2, 1/2) for uniform theta.
+        # U and v ~ Uniform(0, 1); the priors below are set at V = sin^2(pi v / 2).
         x, w = np.polynomial.legendre.leggauss(32)
         x, w = 0.5 * (x + 1), 0.5 * w
         u, v = (g.ravel() for g in np.meshgrid(x, np.sin(0.5 * np.pi * x) ** 2))
 
         def lp(uv):
-            nl = {**values, "ti_u_mixture_b": uv[0], "ti_v_mixture_b": uv[1]}
+            nl = {**values, "ti_u_mixture_b": uv[0], "ti_w_mixture_b": uv[1]}
             sp = uv[0] * jnp.sqrt(uv[1])
             sm = uv[0] * jnp.sqrt(1 - uv[1])
             z = {
@@ -753,7 +753,7 @@ def test_companion_amplitudes_must_be_marginalized():
     data, values = _sim_astro(600.0, 0.5, 2500.0, 3.0)
     priors = _astro_priors()
     model = AlongScanAstrometryModel(
-        parameterization=ThieleInnesGaiaAstrometry(orientation_prior="gaussian"),
+        parameterization=ThieleInnesAstrometry(orientation_prior="gaussian"),
         extensions=(KeplerianCompanion(TI, name="b"),),
     )
     names = tuple(n for n in model._all_linear_names() if n != "ti_A_b")
@@ -925,7 +925,7 @@ def test_companion_exact_prior_needs_linear_priors():
     """Marginalized names without priors would drop the companion's exact prior."""
     data, values = _sim_astro(600.0, 0.5, 2500.0, 3.0)
     model = AlongScanAstrometryModel(
-        parameterization=ThieleInnesGaiaAstrometry(orientation_prior="gaussian"),
+        parameterization=ThieleInnesAstrometry(orientation_prior="gaussian"),
         extensions=(KeplerianCompanion(TI, name="b"),),
     )
     with pytest.raises(ValueError, match="needs its linear"):

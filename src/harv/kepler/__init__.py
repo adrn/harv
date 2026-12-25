@@ -8,6 +8,10 @@ from .orbits import (
     astrometric_orbit_at_times,
     compute_true_anomaly_components,
     rv_at_times,
+    campbell_from_thiele_innes,
+    ecc_omega_from_sqrte_cosw_sinw,
+    sqrte_cosw_sinw_from_ecc_omega,
+    thiele_innes_from_campbell,
 )
 from .body import KeplerianBody
 from .masses import (
@@ -35,4 +39,8 @@ __all__ = (
     "semi_major_axis_physical",
     "thiele_innes_unit",
     "true_anomaly_from_mean",
+    "campbell_from_thiele_innes",
+    "ecc_omega_from_sqrte_cosw_sinw",
+    "sqrte_cosw_sinw_from_ecc_omega",
+    "thiele_innes_from_campbell",
 )

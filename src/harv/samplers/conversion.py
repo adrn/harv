@@ -4,10 +4,10 @@ This first implementation supports single-component RV and Gaia astrometry
 parameterizations only:
 
 - RV: ``StandardRV <-> SqrtEccRV``, and ``ThieleInnesRV <-> StandardRV``
-- Gaia astrometry: ``StandardGaiaAstrometry <-> ThieleInnesGaiaAstrometry``, and
-  ``AugmentedThieleInnesGaiaAstrometry -> ThieleInnesGaiaAstrometry`` (and on to
-  ``StandardGaiaAstrometry``); not back, since nothing sets ``ti_u_mixture`` and
-  ``ti_v_mixture``
+- Gaia astrometry: ``StandardAstrometry <-> ThieleInnesAstrometry``, and
+  ``AugmentedThieleInnesAstrometry -> ThieleInnesAstrometry`` (and on to
+  ``StandardAstrometry``); not back, since nothing sets ``ti_u_mixture`` and
+  ``ti_w_mixture``
 
 Parameters not declared by the source parameterization (for example, extension
 parameters such as jitter or polynomial-trend coefficients) are preserved
@@ -30,18 +30,18 @@ from harv.kepler.orbits import (
 from harv.models.parameterizations.base import AbstractParameterization
 from harv.models.parameterizations.gaia import (
     _Z_NAMES,
-    AugmentedThieleInnesGaiaAstrometry,
-    StandardGaiaAstrometry,
-    ThieleInnesGaiaAstrometry,
+    AugmentedThieleInnesAstrometry,
+    StandardAstrometry,
+    ThieleInnesAstrometry,
     _ti_from_z,
 )
 from harv.models.parameterizations.rv import SqrtEccRV, StandardRV, ThieleInnesRV
 
 _RV = (StandardRV, SqrtEccRV)
 _GAIA = (
-    StandardGaiaAstrometry,
-    ThieleInnesGaiaAstrometry,
-    AugmentedThieleInnesGaiaAstrometry,
+    StandardAstrometry,
+    ThieleInnesAstrometry,
+    AugmentedThieleInnesAstrometry,
 )
 
 
@@ -103,20 +103,20 @@ def convert_parameterization(
     extra_nl = {k: v for k, v in nonlinear.items() if k not in nonlinear_names}
     extra_lin = {k: v for k, v in linear.items() if k not in linear_names}
 
-    augmented = AugmentedThieleInnesGaiaAstrometry
+    augmented = AugmentedThieleInnesAstrometry
     if isinstance(source, augmented) and not isinstance(target, augmented):
         # z -> (A, B, F, G) is linear; the mixture variables have no counterpart.
-        mixture = ("ti_u_mixture", "ti_v_mixture")
+        mixture = ("ti_u_mixture", "ti_w_mixture")
         nonlinear = {k: v for k, v in nonlinear.items() if k not in mixture}
         linear = {
             **{k: v for k, v in linear.items() if k not in _Z_NAMES},
             **_ti_from_z(linear),
         }
-        source = ThieleInnesGaiaAstrometry()
+        source = ThieleInnesAstrometry()
     elif isinstance(target, augmented) and not isinstance(source, augmented):
         msg = (
-            "Cannot convert to AugmentedThieleInnesGaiaAstrometry: nothing sets "
-            "its ti_u_mixture and ti_v_mixture."
+            "Cannot convert to AugmentedThieleInnesAstrometry: nothing sets "
+            "its ti_u_mixture and ti_w_mixture."
         )
         raise NotImplementedError(msg)
 
@@ -230,7 +230,7 @@ def _convert_gaia(
     shared_linear = {k: linear[k] for k in ("ra0", "dec0", "pmra", "pmdec", "parallax")}
 
     # source -> canonical Campbell elements
-    if isinstance(source, StandardGaiaAstrometry):
+    if isinstance(source, StandardAstrometry):
         semi_major_axis = linear["semi_major_axis"]
         arg_peri = nonlinear["arg_peri"]
         lon_asc_node = nonlinear["lon_asc_node"]
@@ -245,7 +245,7 @@ def _convert_gaia(
         cos_i = campbell["cos_i"]
 
     # canonical -> target, built in the target's declared parameter order
-    if isinstance(target, StandardGaiaAstrometry):
+    if isinstance(target, StandardAstrometry):
         new_nonlinear = {
             "period": nonlinear["period"],
             "eccentricity": nonlinear["eccentricity"],

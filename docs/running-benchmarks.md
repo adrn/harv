@@ -188,8 +188,8 @@ A *star* design: each curve varies one axis with the rest pinned to the baseline
 |---|---|---|
 | `n_obs` | 8 … 256 observations | all 6 parameterizations |
 | `n_prior_samples` | 1e4 … 1e7 | all 6 parameterizations |
-| `batch_size` | 1e4, 1e5, 1e6 | `StandardRV`, `StandardGaiaAstrometry` at M = 1e6, 1e7 |
-| `backend` | in-memory vs HDF5 | `StandardRV`, `StandardGaiaAstrometry` at M = 1e6, 1e7 |
+| `batch_size` | 1e4, 1e5, 1e6 | `StandardRV`, `StandardAstrometry` at M = 1e6, 1e7 |
+| `backend` | in-memory vs HDF5 | `StandardRV`, `StandardAstrometry` at M = 1e6, 1e7 |
 
 66 measurements after deduplication (curves share baseline points; they are timed
 once and reported by all curves that contain them). `--bench-full` expands to the

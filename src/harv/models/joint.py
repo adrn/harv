@@ -49,10 +49,10 @@ from harv.models.component import (
 from harv.models.extensions.base import ParamInfo
 from harv.models.extensions.companion import KeplerianCompanion
 from harv.models.parameterizations import (
-    AugmentedThieleInnesGaiaAstrometry,
-    StandardGaiaAstrometry,
+    AugmentedThieleInnesAstrometry,
+    StandardAstrometry,
     StandardRV,
-    ThieleInnesGaiaAstrometry,
+    ThieleInnesAstrometry,
     ThieleInnesRV,
 )
 from harv.models.parameterizations.base import LinearPosterior
@@ -87,12 +87,10 @@ def _common_companions(
     common = [s for s in rv if s in astrom]
     for s in common:
         for ext in rv[s] + astrom[s]:
-            if not isinstance(
-                ext.parameterization, StandardRV | StandardGaiaAstrometry
-            ):
+            if not isinstance(ext.parameterization, StandardRV | StandardAstrometry):
                 msg = (
-                    f"for_rv_and_gaia ties companion {ext.name!r} across RVs and "
-                    "astrometry, so it must wrap StandardRV and StandardGaiaAstrometry;"
+                    f"for_rv_and_astrometry ties companion {ext.name!r} across RVs and "
+                    "astrometry, so it must wrap StandardRV and StandardAstrometry;"
                     f" got {type(ext.parameterization).__name__}. To fit its "
                     "amplitudes untied, pass shared_params."
                 )
@@ -136,7 +134,7 @@ class JointModel(eqx.Module):
     """Composition of component models that share orbital parameters.
 
     We recommend using the :class:`~harv.models.joint.JointModel` factory methods like
-    :func:`~harv.models.joint.JointModel.for_rv_and_gaia` or
+    :func:`~harv.models.joint.JointModel.for_rv_and_astrometry` or
     :func:`~harv.models.joint.JointModel.for_sb2`.
 
     Parameters
@@ -151,7 +149,7 @@ class JointModel(eqx.Module):
         Linear parameter names shared (with one prior) across all components.
     default_linear_priors
         Model-supplied linear priors, merged under the user's ``linear_priors``
-        (the user's entries win).  :meth:`for_rv_and_gaia` uses it to tie the RV
+        (the user's entries win).  :meth:`for_rv_and_astrometry` uses it to tie the RV
         semi-amplitude to the astrometric orbit by default.
 
     """
@@ -162,17 +160,17 @@ class JointModel(eqx.Module):
     default_linear_priors: dict[str, Any] = eqx.field(default_factory=dict)
 
     @classmethod
-    def for_rv_and_gaia(
+    def for_rv_and_astrometry(
         cls,
         components: dict[str, AbstractComponentModel],
         *,
         shared_params: tuple[str, ...] | None = None,
         shared_linear_params: tuple[str, ...] | None = None,
     ) -> "JointModel":
-        """Build a JointModel for combined RV + Gaia astrometry.
+        """Build a JointModel for combined RV + along-scan astrometry.
 
         Both components must use the standard parameterizations (``StandardRV``,
-        ``StandardGaiaAstrometry``) so that they share one orbit.  With one RV and
+        ``StandardAstrometry``) so that they share one orbit.  With one RV and
         one astrometry component, the RV semi-amplitude is tied to the
         astrometric orbit by default, assuming an unseen companion:
         ``"<rv>.rv_semiamp": tied("<astrom>.semi_major_axis",
@@ -184,7 +182,7 @@ class JointModel(eqx.Module):
         Parameters
         ----------
         components
-            RV and Gaia astrometry component models
+            RV and astrometry component models
             (e.g. ``{"rv": ..., "astro": ...}``).
         shared_params
             Override the default shared orbital parameters. Defaults to
@@ -202,7 +200,7 @@ class JointModel(eqx.Module):
         ------
         TypeError
             If a component is not an ``RVModel`` with ``StandardRV`` or a
-            ``AlongScanAstrometryModel`` with ``StandardGaiaAstrometry``, or, without
+            ``AlongScanAstrometryModel`` with ``StandardAstrometry``, or, without
             ``shared_params``, if a companion in both does not use those.
         """
         rv_names, astrom_names = [], []
@@ -212,20 +210,20 @@ class JointModel(eqx.Module):
             ):
                 rv_names.append(name)
             elif isinstance(comp, AlongScanAstrometryModel) and isinstance(
-                comp.parameterization, StandardGaiaAstrometry
+                comp.parameterization, StandardAstrometry
             ):
                 astrom_names.append(name)
             else:
                 msg = (
-                    "for_rv_and_gaia needs RVModel(StandardRV) and "
-                    "AlongScanAstrometryModel(StandardGaiaAstrometry) components "
+                    "for_rv_and_astrometry needs RVModel(StandardRV) and "
+                    "AlongScanAstrometryModel(StandardAstrometry) components "
                     "so that "
                     f"they share one orbit; {name!r} is "
                     f"{type(comp).__name__}({type(comp.parameterization).__name__})."
                 )
                 if isinstance(
                     comp.parameterization,
-                    (ThieleInnesGaiaAstrometry, AugmentedThieleInnesGaiaAstrometry),
+                    (ThieleInnesAstrometry, AugmentedThieleInnesAstrometry),
                 ):
                     msg += (
                         " To start from a Thiele-Innes fit, convert its samples "
@@ -270,6 +268,10 @@ class JointModel(eqx.Module):
             shared_linear_params=shared_linear_params,
             default_linear_priors=default_linear_priors,
         )
+
+    # Back-compat (2026-12 rename): former name, to be deprecated in the future. Drop
+    # together with the GaiaAstrometry* aliases.
+    for_rv_and_gaia = for_rv_and_astrometry
 
     @classmethod
     def for_sb2(  # noqa: C901
@@ -485,7 +487,7 @@ class JointModel(eqx.Module):
         """``(component, hook)`` for every distinct corrected block on the joint path.
 
         A hook is a parameterization or extension that applies a linear prior
-        correction (e.g. ``ThieleInnesGaiaAstrometry``'s exact prior, or a
+        correction (e.g. ``ThieleInnesAstrometry``'s exact prior, or a
         ``KeplerianCompanion``'s). A block whose names are all shared linear
         parameters is one block, however many components declare it. The blocks
         must all be declared by one component (``NotImplementedError`` otherwise),
@@ -509,7 +511,7 @@ class JointModel(eqx.Module):
         owners = sorted(set().union(*blocks.values()))
         msg = (
             f"Components {owners} each apply a linear prior correction (e.g. "
-            "ThieleInnesGaiaAstrometry's exact prior or a KeplerianCompanion's). "
+            "ThieleInnesAstrometry's exact prior or a KeplerianCompanion's). "
             "On the joint marginalization path (shared or tied linear parameters) "
             "at most one component may apply one there. Share the corrected "
             "constants between the components (shared_linear_params), or pass "
@@ -560,7 +562,7 @@ class JointModel(eqx.Module):
 
         Mirrors the per-component path, which adds
         ``parameterization.linear_log_prior_correction`` given the conditional
-        posterior (e.g. ``ThieleInnesGaiaAstrometry``'s exact prior); here it gets
+        posterior (e.g. ``ThieleInnesAstrometry``'s exact prior); here it gets
         the joint posterior (:meth:`_correcting_posterior`). The conditional is only
         solved for when a component applies a correction.
         """
@@ -609,7 +611,7 @@ class JointModel(eqx.Module):
             if self.components[target[0]]._correction_hooks():
                 msg = (
                     f"Cannot tie {key!r}: {target[0]} applies a "
-                    "linear prior correction (e.g. ThieleInnesGaiaAstrometry's exact "
+                    "linear prior correction (e.g. ThieleInnesAstrometry's exact "
                     "prior), which needs independent reference priors on its linear "
                     "parameters. Use the standard parameterizations, also for its "
                     "KeplerianCompanion extensions, or untie it with a prior of its "
@@ -659,7 +661,7 @@ class JointModel(eqx.Module):
     ) -> None:
         """Explicit evaluation (no linear_priors): set each default tie's target.
 
-        A tie in :attr:`default_linear_priors` (e.g. :meth:`for_rv_and_gaia`'s
+        A tie in :attr:`default_linear_priors` (e.g. :meth:`for_rv_and_astrometry`'s
         ``K = c a``) is part of the model, so explicit evaluation derives the
         target from its source's given value, as the marginalized path folds it
         into the source's column (spec §Tied linear parameters).
@@ -1149,9 +1151,9 @@ class JointModel(eqx.Module):
                     f"Component {comp_name!r} has a Gaussian-mixture linear prior. "
                     "Mixture linear priors are not supported on the joint "
                     "marginalization path, which shared linear parameters and tied "
-                    "parameters (including for_rv_and_gaia's default RV tie) require; "
-                    "use non-mixture priors there, or untie by giving the tied "
-                    "parameter a prior of its own."
+                    "parameters (including for_rv_and_astrometry's default RV tie) "
+                    "require; use non-mixture priors there, or untie by giving the "
+                    "tied parameter a prior of its own."
                 )
                 raise NotImplementedError(msg)
             for local_j, nm in enumerate(nms):
@@ -1663,6 +1665,7 @@ class JointModel(eqx.Module):
                         target_u,
                         nonlinear_values,
                         extra_values=explicit_linear_q,
+                        site_name=f"{comp_name}.{name}",
                         parameterization=joint.components[comp_name].parameterization,
                     )
                     nonlinear_values[f"{comp_name}.{name}"] = raw

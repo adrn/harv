@@ -18,8 +18,8 @@ from harv.kepler.orbits import (
     thiele_innes_unit,
 )
 from harv.models.parameterizations.gaia import (
-    StandardGaiaAstrometry,
-    ThieleInnesGaiaAstrometry,
+    StandardAstrometry,
+    ThieleInnesAstrometry,
 )
 from harv.models.parameterizations.rv import SqrtEccRV, StandardRV, ThieleInnesRV
 from harv.samplers import convert_parameterization
@@ -244,8 +244,8 @@ class TestConvertGaia:
         out_nl, out_lin = convert_parameterization(
             nl,
             lin,
-            source=StandardGaiaAstrometry(),
-            target=ThieleInnesGaiaAstrometry(),
+            source=StandardAstrometry(),
+            target=ThieleInnesAstrometry(),
         )
         assert list(out_nl) == ["period", "eccentricity", "phase_peri"]
         assert list(out_lin) == [
@@ -276,14 +276,14 @@ class TestConvertGaia:
         ti_nl, ti_lin = convert_parameterization(
             nl,
             lin,
-            source=StandardGaiaAstrometry(),
-            target=ThieleInnesGaiaAstrometry(),
+            source=StandardAstrometry(),
+            target=ThieleInnesAstrometry(),
         )
         out_nl, out_lin = convert_parameterization(
             ti_nl,
             ti_lin,
-            source=ThieleInnesGaiaAstrometry(),
-            target=StandardGaiaAstrometry(),
+            source=ThieleInnesAstrometry(),
+            target=StandardAstrometry(),
         )
         assert "semi_major_axis" in out_lin
         for key in ("arg_peri", "lon_asc_node", "cos_i"):
@@ -303,14 +303,14 @@ class TestConvertGaia:
         ti_nl, ti_lin = convert_parameterization(
             nl,
             lin,
-            source=StandardGaiaAstrometry(),
-            target=ThieleInnesGaiaAstrometry(),
+            source=StandardAstrometry(),
+            target=ThieleInnesAstrometry(),
         )
         back_nl, back_lin = convert_parameterization(
             ti_nl,
             ti_lin,
-            source=ThieleInnesGaiaAstrometry(),
-            target=StandardGaiaAstrometry(),
+            source=ThieleInnesAstrometry(),
+            target=StandardAstrometry(),
         )
         assert jnp.allclose(
             back_lin["semi_major_axis"].value, lin["semi_major_axis"].value, atol=1e-5
@@ -328,14 +328,14 @@ class TestConvertGaia:
         ti_nl, ti_lin = convert_parameterization(
             nl,
             lin,
-            source=StandardGaiaAstrometry(),
-            target=ThieleInnesGaiaAstrometry(),
+            source=StandardAstrometry(),
+            target=ThieleInnesAstrometry(),
         )
         _out_nl, out_lin = convert_parameterization(
             ti_nl,
             ti_lin,
-            source=ThieleInnesGaiaAstrometry(),
-            target=ThieleInnesGaiaAstrometry(),
+            source=ThieleInnesAstrometry(),
+            target=ThieleInnesAstrometry(),
         )
         for key in ("ti_A", "ti_B", "ti_F", "ti_G"):
             assert jnp.array_equal(out_lin[key].value, ti_lin[key].value)
@@ -346,8 +346,8 @@ class TestConvertGaia:
         _out_nl, out_lin = convert_parameterization(
             nl,
             lin,
-            source=StandardGaiaAstrometry(),
-            target=ThieleInnesGaiaAstrometry(),
+            source=StandardAstrometry(),
+            target=ThieleInnesAstrometry(),
         )
         assert jnp.allclose(out_lin["excess_noise"].value, lin["excess_noise"].value)
 
@@ -357,8 +357,8 @@ class TestConvertGaia:
             lambda n, ln: convert_parameterization(
                 n,
                 ln,
-                source=StandardGaiaAstrometry(),
-                target=ThieleInnesGaiaAstrometry(),
+                source=StandardAstrometry(),
+                target=ThieleInnesAstrometry(),
             )
         )
         _, out_lin = fn(nl, lin)
@@ -401,7 +401,7 @@ class TestConvertGaia:
         )
 
         # Standard design matrix: (n, 6); rightmost column is semi_major_axis
-        std_X = StandardGaiaAstrometry().design_matrix(
+        std_X = StandardAstrometry().design_matrix(
             sin_f,
             cos_f,
             dt,
@@ -431,7 +431,7 @@ class TestConvertGaia:
         ti_B = a * B_u
         ti_F = a * F_u
         ti_G = a * G_u
-        ti_X = ThieleInnesGaiaAstrometry(orientation_prior="gaussian").design_matrix(
+        ti_X = ThieleInnesAstrometry(orientation_prior="gaussian").design_matrix(
             sin_f,
             cos_f,
             dt,
@@ -463,7 +463,7 @@ class TestConvertErrors:
         nl, lin = _rv_nonlinear(), _rv_linear()
         with pytest.raises(NotImplementedError, match="Unsupported"):
             convert_parameterization(
-                nl, lin, source=StandardRV(), target=StandardGaiaAstrometry()
+                nl, lin, source=StandardRV(), target=StandardAstrometry()
             )
 
 
@@ -562,8 +562,8 @@ class TestSamplesWrapper:
             metadata={},
         )
         converted = samples.convert_parameterization(
-            source=ThieleInnesGaiaAstrometry(),
-            target=StandardGaiaAstrometry(),
+            source=ThieleInnesAstrometry(),
+            target=StandardAstrometry(),
         )
         convenience = samples.thiele_innes_to_campbell()
         for key in ("semi_major_axis", "arg_peri", "lon_asc_node", "cos_i"):

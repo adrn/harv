@@ -42,7 +42,7 @@ def _row(text: str, name: str) -> str:
 
 
 def _gaia_prior() -> HarvPrior:
-    return hm.StandardGaiaAstrometry().default_prior(
+    return hm.StandardAstrometry().default_prior(
         period_min=Q(100.0, "day"),
         period_max=Q(3000.0, "day"),
         sigma_a0=Q(5.0, "AU"),
@@ -166,7 +166,7 @@ class TestPinnedVersusUnmarginalizable:
     """
 
     def test_pinned_but_unmarginalizable_reads_sampled(self):
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             period_min=Q(100.0, "day"),
             period_max=Q(3000.0, "day"),
             sigma_a0=Q(5.0, "AU"),
@@ -219,7 +219,7 @@ class TestPinnedNameInMarginalizedNames:
             sampler.summary()
 
     def test_scale_parallax_allows_it(self):
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             period_min=Q(100.0, "day"),
             period_max=Q(3000.0, "day"),
             sigma_a0=Q(5.0, "AU"),
@@ -240,7 +240,7 @@ class TestPinnedNameInMarginalizedNames:
     )
     def test_fixed_or_unmarginalizable_pinned_name_still_allowed(self, parallax_prior):
         """A Delta stays fixed and a Gamma stays sampled, so the reader has a value."""
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             period_min=Q(100.0, "day"),
             period_max=Q(3000.0, "day"),
             sigma_a0=Q(5.0, "AU"),

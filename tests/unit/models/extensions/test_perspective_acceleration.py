@@ -9,7 +9,7 @@ from unxt import Q, ustrip
 
 import harv
 from harv.models.extensions import Jitter, PerspectiveAcceleration
-from harv.models.parameterizations import FourierGaiaAstrometry
+from harv.models.parameterizations import FourierAstrometry
 
 LINEAR = ("ra0", "dec0", "pmra", "pmdec", "parallax")
 PRIORS = {name: dist.Normal(0.0, 1e4) for name in LINEAR}
@@ -35,7 +35,7 @@ def _data(n=40):
 
 def _model(*extensions: harv.models.extensions.AbstractExtension):
     return harv.AlongScanAstrometryModel(
-        parameterization=FourierGaiaAstrometry(n_terms=0), extensions=extensions
+        parameterization=FourierAstrometry(n_terms=0), extensions=extensions
     )
 
 

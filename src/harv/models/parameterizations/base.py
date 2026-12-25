@@ -14,9 +14,10 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import equinox as eqx
 import jax
 
-from harv.models.extensions.base import AbstractExtension, ParamInfo
+from harv.models.extensions.base import ParamInfo
 
 if TYPE_CHECKING:
+    from harv.models.extensions.companion import KeplerianCompanion
     from harv.models.priors import HarvPrior
     from harv.stats.marginalized import ResolvedLinearPrior
 
@@ -151,7 +152,7 @@ class AbstractParameterization(eqx.Module):
         Non-trivial when the parameterization's linear parameters are not the
         natural physical ones and the physical prior is not the Gaussian reference:
         the Thiele-Innes constants of
-        :class:`~harv.models.parameterizations.gaia.ThieleInnesGaiaAstrometry`, or the
+        :class:`~harv.models.parameterizations.gaia.ThieleInnesAstrometry`, or the
         amplitudes of :class:`~harv.models.parameterizations.rv.ThieleInnesRV`.
 
         Parameters
@@ -220,23 +221,23 @@ class AbstractParameterization(eqx.Module):
 
 
 def _require_amplitudes_marginalized(
-    parameterization: AbstractParameterization | AbstractExtension,
+    parameterization: "AbstractParameterization | KeplerianCompanion",
     marginalized_names: tuple[str, ...],
     delta_fixed: tuple[str, ...] = (),
 ) -> None:
     """Raise unless ``parameterization``'s prior correction can apply.
 
     A parameterization whose exact prior is a correction to the Gaussian
-    marginalization (``ThieleInnesRV``, ``ThieleInnesGaiaAstrometry``) needs the
+    marginalization (``ThieleInnesRV``, ``ThieleInnesAstrometry``) needs the
     corrected linear parameters marginalized; sampled or given ones would silently
     get the reference prior instead (spec §ThieleInnesRV,
-    §ThieleInnesGaiaAstrometry). The one exception is all of them fixed by
+    §ThieleInnesAstrometry). The one exception is all of them fixed by
     ``Delta`` priors (``delta_fixed``), which needs no prior on them. Called on the
     marginalized set actually built (``_build_marg_blocks``, which every
     marginalized path goes through), with ``()`` where nothing is marginalized, and
     on the requested names in auto mode, where that names the common cause sooner;
     a no-op for every other parameterization. Components call it for each
-    extension too (a ``KeplerianCompanion``'s amplitudes).
+    ``KeplerianCompanion`` too.
     """
     names, msg = parameterization._required_marginalized()
     if not set(names) <= set(marginalized_names) and not set(names) <= set(delta_fixed):
@@ -244,7 +245,7 @@ def _require_amplitudes_marginalized(
 
 
 def _require_linear_priors(
-    parameterization: AbstractParameterization | AbstractExtension,
+    parameterization: "AbstractParameterization | KeplerianCompanion",
     linear_priors: dict | None,
 ) -> None:
     """Raise if ``parameterization``'s exact prior would go without ``linear_priors``.

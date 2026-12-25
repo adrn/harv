@@ -49,7 +49,7 @@ def _gaia4_data() -> Any:
 def _sampler(parameterization: str, data: Any) -> Any:
     import harv
     import harv.models as hm
-    from harv.models.parameterizations import ThieleInnesGaiaAstrometry
+    from harv.models import ThieleInnesAstrometry
 
     prior_kwargs = {
         "period_min": Q(10.0, "day"),
@@ -62,10 +62,10 @@ def _sampler(parameterization: str, data: Any) -> Any:
     }
     jitter = (harv.Jitter(obs_unit="mas"),)
     if parameterization == "standard":
-        param = hm.StandardGaiaAstrometry()
+        param = hm.StandardAstrometry()
         orbit_names = ("semi_major_axis",)
     else:
-        param = ThieleInnesGaiaAstrometry()
+        param = ThieleInnesAstrometry()
         orbit_names = ("ti_A", "ti_B", "ti_F", "ti_G")
     return harv.RejectionSampler(
         param.default_prior(**prior_kwargs),

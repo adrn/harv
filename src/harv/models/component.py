@@ -26,7 +26,6 @@ from harv.models._helpers import (
     LinearPriorCallable,
     NonlinearPriorDist,
     PriorDist,
-    _explicit_scalar_dist,
     _is_callable_prior,
     _joint_site_name,
     _needs_explicit_sampling,
@@ -35,11 +34,11 @@ from harv.models._helpers import (
     _resolve_linear_priors,
     _sample_explicit_linear_prior,
     _split_group,
-    _unwrap_dist,
     _without_validation,
     pinned_linear_names,
 )
 from harv.models.extensions.base import AbstractExtension, ParamInfo
+from harv.models.extensions.companion import KeplerianCompanion
 from harv.models.parameterizations.base import (
     AbstractParameterization,
     LinearPosterior,
@@ -142,7 +141,7 @@ BLOCK_CORRELATION_WARNING = 0.5
 class _Corrector(NamedTuple):
     """A prior-correction hook owner and the posterior as it sees it."""
 
-    hook: Any  # AbstractParameterization | AbstractExtension
+    hook: Any  # AbstractParameterization | KeplerianCompanion
     posterior: LinearPosterior
 
 
@@ -383,24 +382,27 @@ class AbstractComponentModel(eqx.Module):
         names = self._base_nonlinear_names()
         return {p.name: p.unit for p in self._param_infos() if p.name in names}
 
+    def _hook_owners(self) -> tuple[Any, ...]:
+        """What has the prior-correction hooks: the parameterization and companions."""
+        companions = (e for e in self.extensions if isinstance(e, KeplerianCompanion))
+        return (self.parameterization, *companions)
+
     def _correction_hooks(self) -> tuple[Any, ...]:
-        """The parameterization and extensions that apply a linear prior correction."""
+        """The hook owners that apply a linear prior correction."""
         return tuple(
-            h
-            for h in (self.parameterization, *self.extensions)
-            if h.applies_linear_prior_correction
+            h for h in self._hook_owners() if h.applies_linear_prior_correction
         )
 
     def _require_amplitudes_marginalized(
         self, marginalized_names: tuple[str, ...], delta_fixed: tuple[str, ...] = ()
     ) -> None:
-        """Raise unless every prior correction (model and extensions) can apply."""
-        for hook in (self.parameterization, *self.extensions):
+        """Raise unless every prior correction (model and companions) can apply."""
+        for hook in self._hook_owners():
             _require_amplitudes_marginalized(hook, marginalized_names, delta_fixed)
 
     def _require_linear_priors(self, linear_priors: dict | None) -> None:
-        """Raise if any exact prior (model or extension) would go without priors."""
-        for hook in (self.parameterization, *self.extensions):
+        """Raise if any exact prior (model or companion) would go without priors."""
+        for hook in self._hook_owners():
             _require_linear_priors(hook, linear_priors)
 
     def _extract_explicit_linear_values(
@@ -883,7 +885,7 @@ class AbstractComponentModel(eqx.Module):
 
         # Optional prior corrections from the parameterization and extensions, for
         # linear parameters whose physical prior is not the Gaussian reference used
-        # to marginalize: ThieleInnesGaiaAstrometry's or ThieleInnesRV's exact
+        # to marginalize: ThieleInnesAstrometry's or ThieleInnesRV's exact
         # prior, also for a KeplerianCompanion. Several blocks are factorized.
         hooks = self._correction_hooks()
         if hooks:
@@ -1213,14 +1215,22 @@ def _sample_nonlinear_params(
     Returns a dict of sampled values. QuantityDistribution values are
     sampled from the underlying distribution; the unit is stored in the
     prior for later conversion. A joint prior is one site (``"sqrte_cosw,sqrte_sinw"``)
-    with a deterministic site per name, so posteriors are keyed by name.
+    with a deterministic site per name, so posteriors are keyed by name. A ``Delta``,
+    joint or not, fixes its parameters, so they are only deterministic sites: as a
+    sample site it would be a coordinate with zero density everywhere but one point.
     """
     values: dict[str, Any] = {}
     for names, d in _nonlinear_groups(nonlinear_priors).items():
-        if len(names) == 1:
-            values[names[0]] = numpyro.sample(names[0], d)
-            continue
-        draw = numpyro.sample(_joint_site_name(names), d)
+        base = d
+        while isinstance(base, dist.Independent):  # Delta(...).to_event(1)
+            base = base.base_dist
+        if isinstance(base, dist.Delta):
+            draw = jnp.asarray(base.v)
+        else:
+            draw = numpyro.sample(_joint_site_name(names), d)
+            if len(names) == 1:
+                values[names[0]] = draw
+                continue
         for name, v in _split_group(names, draw).items():
             values[name] = numpyro.deterministic(name, v)
     return values
@@ -1247,6 +1257,43 @@ def _apply_unit_conversions(
         if unit is not None and name in base_params:
             result[name] = Q(result[name], unit)
     return result
+
+
+def _sample_explicit_linear_priors(
+    priors: dict[str, Any],
+    param_units: dict[str, str],
+    nonlinear_values: dict[str, Any],
+    component: AbstractComponentModel,
+    fixed: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Draw every explicit linear parameter of *component*, each as its own site.
+
+    Returns the unit-stripped values, after those in *fixed* (values already set,
+    which callable priors may read). A ``Delta`` prior is a deterministic site.
+    """
+    values: dict[str, Any] = dict(fixed or {})
+
+    # Callable priors are written against unit-aware values (see the
+    # ``LinearPriorCallable`` contract).
+    def wrap(name: str) -> Any:
+        unit = param_units.get(name, "")
+        return Q(values[name], unit) if unit else values[name]
+
+    values_q = {name: wrap(name) for name in values}
+    # Plain priors before callables, so a callable sees the values it declares
+    # in ``requires``. A plain distribution reads nothing, so one pass is
+    # enough; ``sorted`` is stable, so False (plain) comes first.
+    for name in sorted(priors, key=lambda n: _is_callable_prior(priors[n])):
+        values[name] = _sample_explicit_linear_prior(
+            name,
+            priors[name],
+            param_units.get(name, ""),
+            nonlinear_values,
+            extra_values=values_q,
+            parameterization=component.parameterization,
+        )
+        values_q[name] = wrap(name)
+    return values
 
 
 def _build_marginalized_component_model(
@@ -1281,46 +1328,14 @@ def _build_marginalized_component_model(
         for name, prior_dist in lp_dict.items()
         if name not in set(requested_marginalized_names)
     }
-    explicit_direct_prior = {
-        name: prior_dist
-        for name, prior_dist in explicit_linear_prior.items()
-        if not callable(prior_dist)
-        or isinstance(prior_dist, (dist.Distribution, QuantityDistribution))
-    }
-    explicit_callable_prior = {
-        name: prior_dist
-        for name, prior_dist in explicit_linear_prior.items()
-        if callable(prior_dist)
-        and not isinstance(prior_dist, (dist.Distribution, QuantityDistribution))
-    }
     param_units = component._linear_param_units(data)
 
     def model_fn() -> None:
         values = _sample_nonlinear_params(nonlinear_priors)
         nonlinear_values = _apply_unit_conversions(values, nonlinear_priors, component)
-        explicit_linear_values: dict[str, Any] = {}
-        explicit_linear_q: dict[str, Any] = {}
-
-        for name, prior_dist in explicit_direct_prior.items():
-            raw = numpyro.sample(name, _unwrap_dist(prior_dist))
-            target_unit = param_units.get(name, "")
-            if isinstance(prior_dist, QuantityDistribution) and target_unit:
-                raw = ustrip(target_unit, Q(raw, cast("str", prior_dist.unit)))
-            explicit_linear_values[name] = raw
-            explicit_linear_q[name] = Q(raw, target_unit) if target_unit else raw
-
-        for name, prior_dist in explicit_callable_prior.items():
-            target_unit = param_units.get(name, "")
-            resolved_prior = _resolve_linear_priors(
-                {name: prior_dist},
-                nonlinear_values,
-                {name: target_unit},
-                extra_values=explicit_linear_q,
-                parameterization=component.parameterization,
-            )
-            raw = numpyro.sample(name, _explicit_scalar_dist(resolved_prior))
-            explicit_linear_values[name] = raw
-            explicit_linear_q[name] = Q(raw, target_unit) if target_unit else raw
+        explicit_linear_values = _sample_explicit_linear_priors(
+            explicit_linear_prior, param_units, nonlinear_values, component
+        )
 
         numpyro.factor(
             "ln_lik",
@@ -1356,35 +1371,14 @@ def _build_full_component_model(
         raise ValueError(msg)
 
     param_units = component._linear_param_units(data)
-    # Plain priors before callables, so a callable sees the values it declares
-    # in ``requires``. A plain distribution reads nothing, so one pass is
-    # enough; ``sorted`` is stable, so False (plain) comes first.
-    ordered_linear = sorted(
-        linear_priors, key=lambda n: _is_callable_prior(linear_priors[n])
-    )
 
     def model_fn() -> None:
         values = _sample_nonlinear_params(nonlinear_priors)
         nonlinear_values = _apply_unit_conversions(values, nonlinear_priors, component)
 
-        # Two views of the same draws: unit-stripped for the likelihood, and
-        # ``Q``-wrapped for any callable prior that reads them (the callables
-        # are written against unit-aware values -- see the
-        # ``LinearPriorCallable`` contract).
-        linear_values: dict[str, Any] = {}
-        linear_q: dict[str, Any] = {}
-        for name in ordered_linear:
-            unit = param_units.get(name, "")
-            raw = _sample_explicit_linear_prior(
-                name,
-                linear_priors[name],
-                unit,
-                nonlinear_values,
-                extra_values=linear_q,
-                parameterization=component.parameterization,
-            )
-            linear_values[name] = raw
-            linear_q[name] = Q(raw, unit) if unit else raw
+        linear_values = _sample_explicit_linear_priors(
+            linear_priors, param_units, nonlinear_values, component
+        )
 
         # Evaluate explicit log-likelihood
         numpyro.factor(

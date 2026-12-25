@@ -84,10 +84,6 @@ class TestConstruction:
         assert all(not p.linear for p in params)
         assert all(p.unit == "km/s" for p in params)
 
-    def test_custom_prefix(self):
-        ext = MultiSurveyJitter(INDEX, NAMES, prefix="s_")
-        assert ext.param_names() == ("s_keck", "s_apf")
-
     def test_accepts_lists(self):
         ext = MultiSurveyJitter([0, 1, 1], ["keck", "apf"])
         assert isinstance(ext.instrument_index, jax.Array)
@@ -294,10 +290,6 @@ class TestFromSourceData:
         # keck rows carry keck's errors (0.5), apf rows apf's (0.3).
         expected_err = jnp.where(ext.instrument_index == 0, 0.5, 0.3)
         assert jnp.allclose(stacked.rv_err.value, expected_err)
-
-    def test_prefix_passed_through(self, source_data):
-        ext = MultiSurveyJitter.from_source_data(source_data, RVData, prefix="s_")
-        assert ext.param_names() == ("s_keck", "s_apf")
 
 
 class TestPriors:

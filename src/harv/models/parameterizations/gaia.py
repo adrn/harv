@@ -1,4 +1,4 @@
-"""Parameterizations for Gaia epoch-astrometry models.
+"""Parameterizations for along-scan astrometry models (Gaia, Hipparcos).
 
 A *parameterization* is an ``eqx.Module`` subclass that declares the
 names, units, and roles (linear / nonlinear) of parameters and knows how to
@@ -6,13 +6,15 @@ build the corresponding design matrix.
 """
 
 __all__ = (
-    "AugmentedThieleInnesGaiaAstrometry",
+    "AugmentedThieleInnesAstrometry",
+    "StandardAstrometry",
     "StandardGaiaAstrometry",
+    "ThieleInnesAstrometry",
     "ThieleInnesGaiaAstrometry",
 )
 
 import itertools
-from typing import Any, NamedTuple, final
+from typing import Any, NamedTuple, cast, final
 
 import equinox as eqx
 import jax
@@ -73,12 +75,12 @@ _TI_TO_Z = 0.5 * np.array(
         [0.0, 1.0, 1.0, 0.0],
     ]
 )
-# AugmentedThieleInnesGaiaAstrometry's amplitudes z = (Re z+, Im z+, Re z-, Im z-):
+# AugmentedThieleInnesAstrometry's amplitudes z = (Re z+, Im z+, Re z-, Im z-):
 # (A, B, F, G) = _Z_TO_TI z, the inverse of _TI_TO_Z (whose rows are orthogonal).
 _Z_NAMES = ("ti_z_plus_real", "ti_z_plus_imag", "ti_z_minus_real", "ti_z_minus_imag")
 _Z_TO_TI = 2.0 * _TI_TO_Z.T
-# Quadrature for ThieleInnesGaiaAstrometry's exact prior (docs/spec.md
-# §ThieleInnesGaiaAstrometry): Gauss-Legendre panels of _TI_N nodes whose edges follow
+# Quadrature for ThieleInnesAstrometry's exact prior (docs/spec.md
+# §ThieleInnesAstrometry): Gauss-Legendre panels of _TI_N nodes whose edges follow
 # the integrand. Outer (U, _ti_outer): _TI_K probes of the log-integrand, max over
 # the x in _TI_PROBE_X and the large-amplitude peak, set _TI_G_U ln-U panels over
 # where it is within _TI_Y_SIG nats of its top, edges where it crosses _TI_LEVELS_U
@@ -91,13 +93,10 @@ _Z_TO_TI = 2.0 * _TI_TO_Z.T
 # under grad): <= 1e-4 nats from brute force for |m| <= 15, cond(S) <= 1e8 and
 # z+/z- correlations up to 1 - 1e-8, ~1e-6 on realistic posteriors
 # (tests/unit/models/test_thiele_innes_exact.py). Add a static accuracy field if
-# at-scale runs need the speed; AugmentedThieleInnesGaiaAstrometry is the fast path.
+# at-scale runs need the speed; AugmentedThieleInnesAstrometry is the fast path.
 _TI_N = 5
-_TI_GL = {
-    n: (0.5 * (1.0 + x), 0.5 * w)
-    for n in (_TI_N,)
-    for x, w in [np.polynomial.legendre.leggauss(n)]
-}
+_x, _w = np.polynomial.legendre.leggauss(_TI_N)
+_TI_GL = (0.5 * (1.0 + _x), 0.5 * _w)  # nodes, weights on [0, 1]
 _TI_K, _TI_PROBE_X = 48, (0.03, np.pi / 8, np.pi / 4, 3 * np.pi / 8, np.pi / 2 - 0.03)
 _TI_G_U, _TI_LEVELS_U, _TI_Y_SIG, _TI_Y_CUT = 4, (3.0,), 15.0, 45.0
 _TI_G_S, _TI_LEVELS_S, _TI_PEAK = 3, (2.0, 6.0, 15.0), (1.5, 3.5, 7.0)
@@ -119,11 +118,11 @@ _TI_MINORS = {
     ]
 }
 _TI_NOT_MARGINALIZED = (
-    "ThieleInnesGaiaAstrometry's exact prior needs ti_A, ti_B, ti_F and ti_G all "
+    "ThieleInnesAstrometry's exact prior needs ti_A, ti_B, ti_F and ti_G all "
     "marginalized analytically under Gaussian priors: it is a correction to that "
     "marginalization, and sampled constants would get the Gaussian prior instead. "
-    "Marginalize all four (the default with ThieleInnesGaiaAstrometry.default_prior), "
-    'use StandardGaiaAstrometry, or pass orientation_prior="gaussian" to keep '
+    "Marginalize all four (the default with ThieleInnesAstrometry.default_prior), "
+    'use StandardAstrometry, or pass orientation_prior="gaussian" to keep '
     "the Gaussian prior on purpose."
 )
 
@@ -138,7 +137,7 @@ def _astrometric_linear_priors(
 ) -> dict[str, LinearPriorDist]:
     """Default ``ra0``, ``dec0``, ``pmra``, ``pmdec``, ``parallax`` priors.
 
-    Shared by every Gaia ``default_prior``; pops any override of these names from
+    Shared by every astrometry ``default_prior``; pops any override of these names from
     ``kwargs``.
     """
     return {
@@ -168,10 +167,10 @@ def _astrometric_linear_priors(
 
 
 @final
-class StandardGaiaAstrometry(AbstractParameterization):
-    """Standard Gaia astrometry parameterization.
+class StandardAstrometry(AbstractParameterization):
+    """Standard along-scan astrometry parameterization.
 
-    The default harv parameterization for Gaia epoch astrometry modeling uses the
+    The default harv parameterization for along-scan epoch astrometry uses the
     following parameters:
 
         - Nonlinear:
@@ -199,8 +198,8 @@ class StandardGaiaAstrometry(AbstractParameterization):
 
     Examples
     --------
-    >>> from harv.models.parameterizations.gaia import StandardGaiaAstrometry
-    >>> p = StandardGaiaAstrometry()
+    >>> from harv.models.parameterizations.gaia import StandardAstrometry
+    >>> p = StandardAstrometry()
     >>> [pp.name for pp in p.nonlinear_params()]
     ['period', 'eccentricity', 'phase_peri', 'arg_peri', 'lon_asc_node', 'cos_i']
     """
@@ -416,10 +415,10 @@ class StandardGaiaAstrometry(AbstractParameterization):
         ...     sigma_a0=Q(1.0, "AU"), sigma_parallax=Q(10.0, "mas"),
         ...     sigma_pos=Q(100.0, "mas"), sigma_vtan=Q(50.0, "km/s"),
         ... )
-        >>> prior = hm.StandardGaiaAstrometry().default_prior(**scales)
+        >>> prior = hm.StandardAstrometry().default_prior(**scales)
         >>> sorted(pinned_linear_names(prior.linear_priors))
         ['parallax']
-        >>> prior = hm.StandardGaiaAstrometry().default_prior(
+        >>> prior = hm.StandardAstrometry().default_prior(
         ...     **scales, scale_parallax=Q(2.16, "mas")
         ... )
         >>> sorted(pinned_linear_names(prior.linear_priors))
@@ -464,8 +463,8 @@ class StandardGaiaAstrometry(AbstractParameterization):
 
 
 @final
-class ThieleInnesGaiaAstrometry(AbstractParameterization):
-    r"""Thiele-Innes parameterization for Gaia epoch astrometry.
+class ThieleInnesAstrometry(AbstractParameterization):
+    r"""Thiele-Innes parameterization for along-scan astrometry.
 
     Replaces the four Campbell orientation parameters ``(arg_peri, lon_asc_node, cos_i,
     semi_major_axis)`` with the four Thiele-Innes constants ``(ti_A, ti_B, ti_F,
@@ -487,15 +486,15 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
       ``ti_A``, ``ti_B``, ``ti_F``, ``ti_G`` (9 params)
 
     With ``orientation_prior="exact"`` (the default) the prior is exactly
-    :class:`StandardGaiaAstrometry`'s: uniform :math:`\omega`, :math:`\Omega` and
+    :class:`StandardAstrometry`'s: uniform :math:`\omega`, :math:`\Omega` and
     :math:`\cos i`, and a half-normal :math:`a_0` of scale
     :math:`\sigma_a(P, \varpi)`. The constants are marginalized under the Gaussian
     reference :math:`N(0, 2\sigma_a^2)` each, and :meth:`linear_log_prior_correction`
     and :meth:`sample_linear_posterior` turn that into the physical prior exactly, by
     integrating its Gaussian scale mixture over two variables :math:`(U, V)`
-    numerically (``docs/spec.md`` §ThieleInnesGaiaAstrometry). With
+    numerically (``docs/spec.md`` §ThieleInnesAstrometry). With
     ``orientation_prior="gaussian"`` the Gaussians on the constants *are* the
-    prior. :class:`AugmentedThieleInnesGaiaAstrometry` has the same exact prior
+    prior. :class:`AugmentedThieleInnesAstrometry` has the same exact prior
     with :math:`(U, V)` sampled instead.
 
     Parameters
@@ -506,8 +505,8 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
 
     Examples
     --------
-    >>> from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
-    >>> p = ThieleInnesGaiaAstrometry()
+    >>> from harv.models.parameterizations.gaia import ThieleInnesAstrometry
+    >>> p = ThieleInnesAstrometry()
     >>> [pp.name for pp in p.nonlinear_params()]
     ['period', 'eccentricity', 'phase_peri']
     >>> [pp.name for pp in p.linear_params()]
@@ -517,7 +516,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
 
     Gaussian priors on the constants instead of the physical prior:
 
-    >>> ThieleInnesGaiaAstrometry(
+    >>> ThieleInnesAstrometry(
     ...     orientation_prior="gaussian"
     ... ).applies_linear_prior_correction
     False
@@ -532,6 +531,24 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
                 f"{self.orientation_prior!r}."
             )
             raise ValueError(msg)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Unpickle, mapping a v0.2.0 state to the prior it stood for.
+
+        v0.2.0 had no ``orientation_prior``, so its pickles would otherwise pick up
+        the class default ``"exact"`` and silently change prior.
+        """
+        if "orientation_prior" not in state:
+            if state.get("apply_jacobian_correction"):
+                msg = (
+                    "This ThieleInnesAstrometry was pickled by harv v0.2.0 with "
+                    "apply_jacobian_correction=True, an approximate correction that "
+                    "no longer exists. Build the prior and sampler again with "
+                    "ThieleInnesAstrometry(), which applies the exact prior."
+                )
+                raise ValueError(msg)
+            state = {"orientation_prior": "gaussian"}
+        self.__dict__.update(state)
 
     def params(self) -> tuple[ParamInfo, ...]:
         """All parameters declared by this parameterization (nonlinear first)."""
@@ -670,29 +687,29 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
         Linear priors:
 
         - ``ra0``, ``dec0``, ``pmra``, ``pmdec``, ``parallax``: same defaults as
-          :meth:`StandardGaiaAstrometry.default_prior`.
+          :meth:`StandardAstrometry.default_prior`.
         - ``ti_A``, ``ti_B``, ``ti_F``, ``ti_G``: each uses
           :class:`~harv.models.priors.callables.PeriodDependentSemiMajorAxisPrior`,
           the same scaling as ``semi_major_axis`` in
-          :class:`StandardGaiaAstrometry`.
+          :class:`StandardAstrometry`.
 
         With the exact prior on (``orientation_prior="exact"``) these are its
         Gaussian *reference*, of scale :math:`\sqrt{2}\,\sigma_a` each, so that the
         physical prior has :math:`a_0` half-normal of scale :math:`\sigma_a`, as
-        ``semi_major_axis`` in :class:`StandardGaiaAstrometry`. Override all four
+        ``semi_major_axis`` in :class:`StandardAstrometry`. Override all four
         together, zero-mean with one scale (``TypeError`` for some only). With it off
         each has scale :math:`\sigma_a` and is the prior.
 
-        ``scale_parallax`` works as in :meth:`StandardGaiaAstrometry.default_prior`:
+        ``scale_parallax`` works as in :meth:`StandardAstrometry.default_prior`:
         it sets the proper-motion and Thiele-Innes widths from a fixed parallax, so
         ``parallax`` is marginalized (under its truncated ``HalfNormal`` prior, which
-        the exact prior handles; spec §ThieleInnesGaiaAstrometry).
+        the exact prior handles; spec §ThieleInnesAstrometry).
 
         Examples
         --------
         >>> from unxt import Q
-        >>> from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
-        >>> prior = ThieleInnesGaiaAstrometry().default_prior(
+        >>> from harv.models.parameterizations.gaia import ThieleInnesAstrometry
+        >>> prior = ThieleInnesAstrometry().default_prior(
         ...     period_min=Q(10.0, "day"),
         ...     period_max=Q(1000.0, "day"),
         ...     sigma_a0=Q(1.0, "AU"),
@@ -774,7 +791,7 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
         with ``(m, S)`` the conditional posterior of ``z = (z_+, z_-) / sigma_a``,
         ``D = diag(d_+, d_+, d_-, d_-)``, ``d_+ = U^2 V``, ``d_- = U^2 (1 - V)``,
         and the expectation over ``U ~ Uniform(0, 1)``, ``V ~ Beta(1/2, 1/2)``, by
-        fixed quadrature (``docs/spec.md`` §ThieleInnesGaiaAstrometry). ``None`` when
+        fixed quadrature (``docs/spec.md`` §ThieleInnesAstrometry). ``None`` when
         the exact prior is off or no constant is marginalized (all fixed by ``Delta``
         priors, the only such case the models let through); raises when only some
         are.
@@ -785,12 +802,12 @@ class ThieleInnesGaiaAstrometry(AbstractParameterization):
 
         >>> import jax.numpy as jnp
         >>> from harv.models.parameterizations.base import LinearPosterior
-        >>> from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
+        >>> from harv.models.parameterizations.gaia import ThieleInnesAstrometry
         >>> names = ("ti_A", "ti_B", "ti_F", "ti_G")
         >>> post = LinearPosterior(
         ...     names, jnp.zeros(4), 2 * jnp.eye(4), jnp.full(4, 2**0.5), jnp.zeros(4)
         ... )
-        >>> c = ThieleInnesGaiaAstrometry().linear_log_prior_correction(post)
+        >>> c = ThieleInnesAstrometry().linear_log_prior_correction(post)
         >>> bool(abs(c) < 1e-4)
         True
         """
@@ -834,10 +851,10 @@ def _ti_from_z(linear: dict[str, Any]) -> dict[str, Any]:
 
 
 @final
-class AugmentedThieleInnesGaiaAstrometry(AbstractParameterization):
-    r"""Thiele-Innes Gaia astrometry with the exact prior's mixture variables sampled.
+class AugmentedThieleInnesAstrometry(AbstractParameterization):
+    r"""Thiele-Innes astrometry with the exact prior's mixture variables sampled.
 
-    :class:`ThieleInnesGaiaAstrometry`'s exact physical prior (uniform
+    :class:`ThieleInnesAstrometry`'s exact physical prior (uniform
     :math:`\omega`, :math:`\Omega`, :math:`\cos i`, half-normal :math:`a_0` of scale
     :math:`\sigma_a`) is a Gaussian scale mixture over two variables :math:`(U, V)`.
     This parameterization samples them as nonlinear parameters instead of
@@ -846,20 +863,20 @@ class AugmentedThieleInnesGaiaAstrometry(AbstractParameterization):
     the circular components :math:`z_\pm` of the Thiele-Innes constants,
     :math:`z_+ = a_0 (1 + \cos i) e^{i(\Omega+\omega)}/2`,
     :math:`z_- = a_0 (1 - \cos i) e^{i(\Omega-\omega)}/2`
-    (``docs/spec.md`` §AugmentedThieleInnesGaiaAstrometry).
+    (``docs/spec.md`` §AugmentedThieleInnesAstrometry).
 
     - Nonlinear: ``period``, ``eccentricity``, ``phase_peri``, ``ti_u_mixture``,
-      ``ti_v_mixture`` (5 params)
+      ``ti_w_mixture`` (5 params)
     - Linear: ``ra0``, ``dec0``, ``pmra``, ``pmdec``, ``parallax``,
       ``ti_z_plus_real``, ``ti_z_plus_imag``, ``ti_z_minus_real``,
       ``ti_z_minus_imag`` (9 params)
 
     Examples
     --------
-    >>> from harv.models.parameterizations import AugmentedThieleInnesGaiaAstrometry
-    >>> p = AugmentedThieleInnesGaiaAstrometry()
+    >>> from harv.models.parameterizations import AugmentedThieleInnesAstrometry
+    >>> p = AugmentedThieleInnesAstrometry()
     >>> [pp.name for pp in p.nonlinear_params()]
-    ['period', 'eccentricity', 'phase_peri', 'ti_u_mixture', 'ti_v_mixture']
+    ['period', 'eccentricity', 'phase_peri', 'ti_u_mixture', 'ti_w_mixture']
     >>> p.applies_linear_prior_correction
     False
     """
@@ -871,7 +888,7 @@ class AugmentedThieleInnesGaiaAstrometry(AbstractParameterization):
             ParamInfo("eccentricity", ""),
             ParamInfo("phase_peri", ""),
             ParamInfo("ti_u_mixture", ""),
-            ParamInfo("ti_v_mixture", ""),
+            ParamInfo("ti_w_mixture", ""),
             ParamInfo("ra0", "angle", linear=True),
             ParamInfo("dec0", "angle", linear=True),
             ParamInfo("pmra", "angular_speed", linear=True),
@@ -892,11 +909,11 @@ class AugmentedThieleInnesGaiaAstrometry(AbstractParameterization):
     ) -> jax.Array:
         """Build the (n_obs, 9) along-scan design matrix.
 
-        :meth:`ThieleInnesGaiaAstrometry.design_matrix`'s columns, the last four
+        :meth:`ThieleInnesAstrometry.design_matrix`'s columns, the last four
         mapped to the ``ti_z_*`` amplitudes (``A = Re z+ + Re z-``,
         ``G = Re z+ - Re z-``, ``B = Im z+ + Im z-``, ``F = Im z- - Im z+``).
         """
-        X = ThieleInnesGaiaAstrometry().design_matrix(
+        X = ThieleInnesAstrometry().design_matrix(
             sin_f, cos_f, dt, sin_psi, cos_psi, parallax_factor, nonlinear_values
         )
         return jnp.concatenate([X[:, :5], X[:, 5:] @ jnp.asarray(_Z_TO_TI)], axis=-1)
@@ -908,7 +925,7 @@ class AugmentedThieleInnesGaiaAstrometry(AbstractParameterization):
         times: Any,
     ) -> tuple[jax.Array, jax.Array]:
         """Sky-plane orbital offsets ``(dRA, dDec)``, through the Thiele-Innes map."""
-        return ThieleInnesGaiaAstrometry().sky_orbit(
+        return ThieleInnesAstrometry().sky_orbit(
             nonlinear_values, _ti_from_z(linear_values), times
         )
 
@@ -928,23 +945,23 @@ class AugmentedThieleInnesGaiaAstrometry(AbstractParameterization):
         r"""Build a :class:`~harv.models.priors.HarvPrior` with the exact prior.
 
         Nonlinear priors: ``period``, ``eccentricity``, ``phase_peri`` as
-        :meth:`ThieleInnesGaiaAstrometry.default_prior`; ``ti_u_mixture``
-        ``Uniform(0, 1)`` and ``ti_v_mixture`` ``Beta(1/2, 1/2)``.
+        :meth:`ThieleInnesAstrometry.default_prior`; ``ti_u_mixture`` and
+        ``ti_w_mixture`` ``Uniform(0, 1)``.
 
         Linear priors: ``ra0``, ``dec0``, ``pmra``, ``pmdec``, ``parallax`` as
-        :meth:`StandardGaiaAstrometry.default_prior` (including ``scale_parallax``);
+        :meth:`StandardAstrometry.default_prior` (including ``scale_parallax``);
         ``ti_z_plus_*`` and ``ti_z_minus_*`` get
         :class:`~harv.models.priors.callables.MixtureScaledSemiMajorAxisPrior`, of
         scale :math:`\sigma_a U \sqrt{V}` and :math:`\sigma_a U \sqrt{1 - V}`, with
         :math:`\sigma_a` the ``semi_major_axis`` width of
-        :class:`StandardGaiaAstrometry`. Overriding an amplitude prior replaces the
+        :class:`StandardAstrometry`. Overriding an amplitude prior replaces the
         physical prior with whatever is given; nothing checks it.
 
         Examples
         --------
         >>> from unxt import Q
-        >>> from harv.models.parameterizations import AugmentedThieleInnesGaiaAstrometry
-        >>> prior = AugmentedThieleInnesGaiaAstrometry().default_prior(
+        >>> from harv.models.parameterizations import AugmentedThieleInnesAstrometry
+        >>> prior = AugmentedThieleInnesAstrometry().default_prior(
         ...     period_min=Q(10.0, "day"),
         ...     period_max=Q(1000.0, "day"),
         ...     sigma_a0=Q(1.0, "AU"),
@@ -964,7 +981,7 @@ class AugmentedThieleInnesGaiaAstrometry(AbstractParameterization):
             "eccentricity": HALF_NORMAL_ECC,
             "phase_peri": PeriodicUniform(0.0, 1.0),
             "ti_u_mixture": dist.Uniform(0.0, 1.0),
-            "ti_v_mixture": dist.Beta(0.5, 0.5),
+            "ti_w_mixture": dist.Uniform(0.0, 1.0),
         }
         linear_priors: dict[str, LinearPriorDist] = {
             **_astrometric_linear_priors(
@@ -998,7 +1015,7 @@ class AugmentedThieleInnesGaiaAstrometry(AbstractParameterization):
 
 
 # ---------------------------------------------------------------------------
-# Exact Thiele-Innes prior (docs/spec.md §ThieleInnesGaiaAstrometry)
+# Exact Thiele-Innes prior (docs/spec.md §ThieleInnesAstrometry)
 # ---------------------------------------------------------------------------
 
 
@@ -1026,7 +1043,7 @@ def _ti_problem(posterior: LinearPosterior) -> _TIProblem:
         or posterior.prior_loc is None
     ):
         msg = (
-            "ThieleInnesGaiaAstrometry's exact prior needs a single Gaussian "
+            "ThieleInnesAstrometry's exact prior needs a single Gaussian "
             "reference prior (at most truncated) on every marginalized linear "
             "parameter; a mixture prior has no single Gaussian conditional."
         )
@@ -1037,7 +1054,7 @@ def _ti_problem(posterior: LinearPosterior) -> _TIProblem:
         if len(trunc.constrained) > 1 or set(trunc.constrained) & set(idx.tolist()):
             names = [posterior.names[i] for i in trunc.constrained]
             msg = (
-                "ThieleInnesGaiaAstrometry's exact prior supports one truncated "
+                "ThieleInnesAstrometry's exact prior supports one truncated "
                 f"marginalized parameter other than the ti_* constants, got {names}."
             )
             raise NotImplementedError(msg)
@@ -1047,7 +1064,7 @@ def _ti_problem(posterior: LinearPosterior) -> _TIProblem:
     sigma_a = eqx.error_if(
         scale[0] / np.sqrt(2.0),
         jnp.any(loc != 0) | jnp.any(jnp.abs(scale - scale[0]) > 1e-12 * scale[0]),
-        "ThieleInnesGaiaAstrometry's exact prior needs zero-mean Gaussian priors of "
+        "ThieleInnesAstrometry's exact prior needs zero-mean Gaussian priors of "
         "one scale on ti_A, ti_B, ti_F and ti_G (the reference for its isotropic "
         "orientation prior).",
     )
@@ -1106,17 +1123,9 @@ def _ti_poly(K: jax.Array, dp: jax.Array, dm: jax.Array) -> jax.Array:
     return jnp.asarray(sum(K[j, k] * bp[j] * bm[k] for j in range(3) for k in range(3)))
 
 
-def _ti_box(prob: _TIProblem) -> tuple[ResolvedLinearPrior, int]:
-    """The truncation and the constrained index; only called when there is one."""
-    if prob.truncation is None or prob.c is None:  # pragma: no cover - guarded
-        msg = "no truncated reference parameter"
-        raise RuntimeError(msg)
-    return prob.truncation, prob.c
-
-
 def _ti_ln_box(prob: _TIProblem, mu: jax.Array, var: jax.Array) -> jax.Array:
     """Log mass inside the truncation box of ``N(mu, var)`` on the constrained one."""
-    t, c = _ti_box(prob)
+    t, c = cast("ResolvedLinearPrior", prob.truncation), cast("int", prob.c)
     # A node whose variance rounds to 0 is a point mass: 0 inside the box, -inf
     # outside. Its sd is replaced by 1 so the division adds no NaN gradient.
     pos = var > 0
@@ -1189,7 +1198,7 @@ def _ti_panels(
     Uniform in ``s`` where ``lin``, else in ``ln s`` (``0 < a``). Flat ``(k * n,)``
     outputs for ``k`` panels.
     """
-    t, w = _TI_GL[_TI_N]
+    t, w = _TI_GL
     lin = lin | (a <= 0)  # a panel from 0 is linear, whatever rounding said
     a, b, lin = a[:, None], b[:, None], lin[:, None]
     la, lb = jnp.log(jnp.where(lin, b, a)), jnp.log(b)  # log finite where a = 0
@@ -1281,13 +1290,13 @@ def _ti_outer(
 
     With a truncated reference whose mean lies outside its box, the box acts as
     data at its edge, pulling ``z`` along its cross-covariance (spec
-    §ThieleInnesGaiaAstrometry, Truncated references), so the rule is placed for
+    §ThieleInnesAstrometry, Truncated references), so the rule is placed for
     ``z``'s mean and covariance given the constrained parameter at the box's
     nearest edge.
     """
     m, S = prob.m, prob.S
     if prob.c is not None:
-        t, c = _ti_box(prob)
+        t, c = cast("ResolvedLinearPrior", prob.truncation), prob.c
         a, var = prob.cross[c], prob.cov[c, c]
         edge = jnp.clip(prob.mean[c], t.low[c], t.high[c])
         m = m + a * (edge - prob.mean[c]) / var
@@ -1498,6 +1507,13 @@ def _ti_sample(
         return draw
     col = prob.cov[:, c] - prob.cross @ solve(e_i, prob.cross[c])
     mu_c = prob.mean[c] - prob.cross[c] @ solve(e_i, prob.m)
-    t, _ = _ti_box(prob)
+    t = cast("ResolvedLinearPrior", prob.truncation)
     x_c = _trunc_normal_draw(key_c, mu_c, jnp.sqrt(col[c]), t.low[c], t.high[c])
     return draw + col / col[c] * (x_c - draw[c])
+
+
+# Back-compat (2026-12 rename): former names, to be deprecated in the future. Kept
+# in this module because samplers saved by v0.2.0 name the class by module and name.
+# Drop together with the other GaiaAstrometry* aliases.
+StandardGaiaAstrometry = StandardAstrometry
+ThieleInnesGaiaAstrometry = ThieleInnesAstrometry

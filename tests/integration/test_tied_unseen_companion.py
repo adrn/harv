@@ -2,7 +2,7 @@
 
 Spec §Tied linear parameters. Data are simulated from one orbit with the RV
 semi-amplitude set by the classical-convention relation ``K = c * a``.
-``JointModel.for_rv_and_gaia`` ties ``K`` to the astrometric orbit by default, so
+``JointModel.for_rv_and_astrometry`` ties ``K`` to the astrometric orbit by default, so
 the fit must recover ``a``, ``K`` and the ascending node (which a free ``K``
 leaves ambiguous by pi).
 """
@@ -104,7 +104,7 @@ def data() -> SourceData:
 # ln_posterior is non-finite, and map_sample() skips it.
 @pytest.mark.filterwarnings("ignore:Out-of-support values:UserWarning")
 def test_tied_fit_recovers_injected_orbit(data):
-    astro_prior = hm.StandardGaiaAstrometry().default_prior(
+    astro_prior = hm.StandardAstrometry().default_prior(
         period_min=Q(380.0, "day"),
         period_max=Q(420.0, "day"),
         sigma_a0=Q(1.0, "AU"),
@@ -122,7 +122,7 @@ def test_tied_fit_recovers_injected_orbit(data):
         },
     )
     # No "rv.rv_semiamp" prior: the default unseen-companion tie applies.
-    joint = JointModel.for_rv_and_gaia(
+    joint = JointModel.for_rv_and_astrometry(
         components={"rv": RVModel(), "astro": AlongScanAstrometryModel()}
     )
     assert "tied to astro.semi_major_axis" in RejectionSampler(prior, joint).summary()

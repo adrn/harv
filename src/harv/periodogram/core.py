@@ -2,7 +2,7 @@
 
 At each trial period, the data are modeled with a Kepler-free Fourier-series
 parameterization (:class:`~harv.models.parameterizations.fourier.FourierRV` /
-:class:`~harv.models.parameterizations.fourier.FourierGaiaAstrometry`) whose
+:class:`~harv.models.parameterizations.fourier.FourierAstrometry`) whose
 amplitudes are all *linear* and analytically marginalized — so the periodogram
 scans over period only. The statistic is
 
@@ -49,10 +49,15 @@ from unxt.quantity import AllowValue, ustrip
 from harv.custom_types import NFloatArray, NFrequency, NTime, ScalarQTime
 from harv.data.containers import AbstractDatasetContainer
 from harv.data.datasets import AbstractData, AlongScanAstrometryData, RVData
-from harv.models._helpers import _is_callable_prior
+from harv.models._helpers import (
+    _LIKELIHOOD_CHUNK,
+    _is_callable_prior,
+    _vmap_corrected,
+)
 from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.extensions.base import AbstractExtension
-from harv.models.parameterizations.fourier import FourierGaiaAstrometry, FourierRV
+from harv.models.extensions.frame_offset import FrameOffset
+from harv.models.parameterizations.fourier import FourierAstrometry, FourierRV
 from harv.models.priors import HarvPrior
 from harv.models.rv import RVModel
 from harv.periodogram.grid import frequency_grid
@@ -67,7 +72,7 @@ if TYPE_CHECKING:
 # Dataset type -> (Fourier parameterization class, model class)
 _FOURIER_DISPATCH: dict[type, tuple[type, type]] = {
     RVData: (FourierRV, RVModel),
-    AlongScanAstrometryData: (FourierGaiaAstrometry, AlongScanAstrometryModel),
+    AlongScanAstrometryData: (FourierAstrometry, AlongScanAstrometryModel),
 }
 
 
@@ -241,7 +246,7 @@ def _bind_prior_params(
 
     Values are injected into the dict a callable prior is *resolved against*,
     never into ``nonlinear_values``. That distinction is load-bearing: ``parallax`` is
-    a linear parameter of :class:`~harv.models.FourierGaiaAstrometry`, and
+    a linear parameter of :class:`~harv.models.FourierAstrometry`, and
     ``log_prob``'s auto mode pulls any linear name out of ``nonlinear_values`` and
     reclassifies it as an explicit, *non-marginalized* column. Supplying a
     parallax that way would silently fix the parallax column in both the trial
@@ -444,15 +449,17 @@ def _dataset_delta_lnl(
         fourier_cls, n_terms, n_obs, n_ext_linear, profile=prior is False
     )
 
-    model = cast(
-        "AbstractComponentModel",
-        model_cls(
-            parameterization=fourier_cls(n_terms=eff_terms), extensions=extensions
-        ),
-    )
-    base_model = cast(
-        "AbstractComponentModel",
-        model_cls(parameterization=fourier_cls(n_terms=0), extensions=extensions),
+    # A FrameOffset's time unit must be the model's.
+    frames = [e for e in extensions if isinstance(e, FrameOffset)]
+    units = {"pm_time_unit": frames[0].time_unit} if frames else {}
+    model, base_model = (
+        cast(
+            "AbstractComponentModel",
+            model_cls(
+                parameterization=fourier_cls(n_terms=n), extensions=extensions, **units
+            ),
+        )
+        for n in (eff_terms, 0)
     )
 
     period_grid = 1.0 / f_grid
@@ -494,11 +501,15 @@ def _dataset_delta_lnl(
         # PeriodDependentKPrior on v_sys). Then its baseline genuinely varies
         # across the grid and subtracting a single value would tilt every Delta.
         if any(_is_callable_prior(p) for p in base_lp.values()):
-            lnl0 = jax.jit(jax.vmap(base_at))(p_vals)
+            lnl0 = jax.jit(
+                lambda p: _vmap_corrected(base_model, base_at, p, _LIKELIHOOD_CHUNK)
+            )(p_vals)
         else:
             lnl0 = base_at(p_vals[0])
 
-    lnl = jax.jit(jax.vmap(lnl_at))(p_vals)
+    lnl = jax.jit(lambda p: _vmap_corrected(model, lnl_at, p, _LIKELIHOOD_CHUNK))(
+        p_vals
+    )
     return lnl - lnl0, lnl0, eff_terms
 
 
@@ -565,7 +576,7 @@ def periodogram(
         Otherwise a :class:`~harv.models.priors.HarvPrior` for the Fourier
         trial model — build it with
         ``FourierRV(n_terms=...).default_prior(...)`` /
-        ``FourierGaiaAstrometry(n_terms=...).default_prior(...)`` — or, for
+        ``FourierAstrometry(n_terms=...).default_prior(...)`` — or, for
         containers, a mapping from dataset name to per-dataset priors (a
         single prior may be shared when all datasets have the same type).
         There is deliberately no data-driven default: Δ is a log Bayes factor
@@ -657,7 +668,7 @@ def periodogram(
     ...     sigma_pos=Q(500.0, "mas"), sigma_pm=Q(500.0, "mas/yr"),
     ...     sigma_parallax=Q(500.0, "mas"),
     ... )
-    >>> gaia_flat = hm.FourierGaiaAstrometry(n_terms=2).default_prior(
+    >>> gaia_flat = hm.FourierAstrometry(n_terms=2).default_prior(
     ...     **gaia_grid, sigma_amp=Q(20.0, "mas")
     ... )
     >>> res = hp.periodogram(gaia, prior=gaia_flat, period_min=Q(20.0, "day"))
@@ -667,7 +678,7 @@ def periodogram(
     Gaia astrometry, period-dependent prior. ``sigma_a0`` is a physical *length*, so the
     prior needs a parallax to convert it to an angle — supply one via ``prior_params``:
 
-    >>> gaia_tilted = hm.FourierGaiaAstrometry(n_terms=2).default_prior(
+    >>> gaia_tilted = hm.FourierAstrometry(n_terms=2).default_prior(
     ...     **gaia_grid, sigma_a0=Q(0.1, "AU"), period_ref=Q(1.0, "yr")
     ... )
     >>> res = hp.periodogram(

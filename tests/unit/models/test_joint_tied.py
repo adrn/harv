@@ -1,6 +1,6 @@
 """Unit tests for tied linear parameters in :class:`harv.models.JointModel`.
 
-Spec §Tied linear parameters. ``JointModel.for_rv_and_gaia`` ties
+Spec §Tied linear parameters. ``JointModel.for_rv_and_astrometry`` ties
 ``rv.rv_semiamp`` to ``astro.semi_major_axis`` by default (unseen companion):
 ``K = c * a`` with ``c = 2 pi sin(i) / (P sqrt(1 - e^2) parallax)``.
 """
@@ -31,7 +31,7 @@ from harv.models import (
     tied,
 )
 from harv.models._helpers import LinearRole, classify_linear_prior, pinned_linear_names
-from harv.models.parameterizations import ThieleInnesGaiaAstrometry
+from harv.models.parameterizations import ThieleInnesAstrometry
 from harv.models.parameterizations.base import LinearPosterior
 from harv.models.priors import (
     ParallaxDependentProperMotionPrior,
@@ -120,7 +120,7 @@ def _values(cos_i: float = 0.4) -> dict:
 
 
 def _model() -> JointModel:
-    return JointModel.for_rv_and_gaia(
+    return JointModel.for_rv_and_astrometry(
         components={"rv": RVModel(), "astro": AlongScanAstrometryModel()}
     )
 
@@ -141,7 +141,7 @@ def _factor(values: dict) -> float:
     return speed * np.sqrt(1 - cos_i**2) / (np.sqrt(1 - e**2) * PARALLAX)
 
 
-def test_for_rv_and_gaia_ties_rv_semiamp_by_default():
+def test_for_rv_and_astrometry_ties_rv_semiamp_by_default():
     default = _model().default_linear_priors["rv.rv_semiamp"]
     assert default.source == "astro.semi_major_axis"
     assert default.scale is rv_semiamp_per_semi_major_axis
@@ -382,7 +382,7 @@ def test_rejects_tie_in_single_component_model():
         {
             "rv": RVModel(),
             "astro": AlongScanAstrometryModel(
-                parameterization=ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
+                parameterization=ThieleInnesAstrometry(orientation_prior="gaussian")
             ),
         },
         {
@@ -391,11 +391,11 @@ def test_rejects_tie_in_single_component_model():
         },
     ],
 )
-def test_for_rv_and_gaia_requires_standard_parameterizations(components):
+def test_for_rv_and_astrometry_requires_standard_parameterizations(components):
     with pytest.raises(TypeError, match="StandardRV") as err:
-        JointModel.for_rv_and_gaia(components=components)
+        JointModel.for_rv_and_astrometry(components=components)
     # The conversion hint only for a Thiele-Innes fit.
-    is_ti = isinstance(components["astro"].parameterization, ThieleInnesGaiaAstrometry)
+    is_ti = isinstance(components["astro"].parameterization, ThieleInnesAstrometry)
     assert ("thiele_innes_to_campbell" in str(err.value)) == is_ti
 
 
@@ -456,8 +456,8 @@ def test_summary_counts_tied_parameters_separately():
 
 
 def _ti_joint_setup():
-    """A tie into RV from ti_A: the joint path with a ThieleInnesGaiaAstrometry."""
-    ti = ThieleInnesGaiaAstrometry()
+    """A tie into RV from ti_A: the joint path with a ThieleInnesAstrometry."""
+    ti = ThieleInnesAstrometry()
     model = JointModel(
         components={
             "rv": RVModel(),
@@ -526,8 +526,8 @@ def test_joint_path_rejects_two_correcting_components():
     """Correlated blocks: their exact-prior corrections do not add."""
     model = JointModel(
         components={
-            "a": AlongScanAstrometryModel(parameterization=ThieleInnesGaiaAstrometry()),
-            "b": AlongScanAstrometryModel(parameterization=ThieleInnesGaiaAstrometry()),
+            "a": AlongScanAstrometryModel(parameterization=ThieleInnesAstrometry()),
+            "b": AlongScanAstrometryModel(parameterization=ThieleInnesAstrometry()),
         },
         shared_params=("period", "eccentricity", "phase_peri"),
         shared_linear_params=("parallax",),
@@ -554,7 +554,7 @@ def test_joint_path_rejects_two_correcting_components():
 
 def test_rejects_tie_into_a_prior_corrected_component():
     """The exact Thiele-Innes prior needs four independent reference priors."""
-    ti = ThieleInnesGaiaAstrometry()
+    ti = ThieleInnesAstrometry()
     model = JointModel(
         components={
             "rv": RVModel(),
@@ -580,7 +580,7 @@ def test_tie_allowed_into_thiele_innes_without_correction():
         components={
             "rv": RVModel(),
             "astro": AlongScanAstrometryModel(
-                parameterization=ThieleInnesGaiaAstrometry(orientation_prior="gaussian")
+                parameterization=ThieleInnesAstrometry(orientation_prior="gaussian")
             ),
         },
         shared_params=("period", "eccentricity", "phase_peri"),
@@ -683,7 +683,7 @@ def test_tie_scale_reads_a_shared_linear_parameter():
 
 def test_component_fit_warm_starts_joint_extension_sites():
     """An astrometry-only fit's ``jitter`` initializes ``astro.jitter``."""
-    joint = JointModel.for_rv_and_gaia(
+    joint = JointModel.for_rv_and_astrometry(
         components={
             "rv": RVModel(extensions=(Jitter(obs_unit="km/s"),)),
             "astro": AlongScanAstrometryModel(extensions=(Jitter(obs_unit="mas"),)),
@@ -717,7 +717,7 @@ def test_component_fit_warm_starts_joint_extension_sites():
 
 
 def test_no_default_tie_without_a_shared_orbit():
-    model = JointModel.for_rv_and_gaia(
+    model = JointModel.for_rv_and_astrometry(
         components={"rv": RVModel(), "astro": AlongScanAstrometryModel()},
         shared_params=("period",),
     )

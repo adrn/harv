@@ -9,7 +9,7 @@ import pytest
 from unxt import Q, ustrip
 
 from harv.data import SourceData
-from harv.models import FourierGaiaAstrometry, FourierRV
+from harv.models import FourierAstrometry, FourierRV
 from harv.periodogram import frequency_grid
 from harv.periodogram.core import _effective_n_terms
 from harv.simulate import simulate_rv_sb1_data
@@ -48,12 +48,12 @@ class TestEffectiveNTermsProfile:
 
     def test_gaia_cap(self):
         # Gaia trial model has 5 + 4H columns.
-        assert _capped(FourierGaiaAstrometry, 5, 20, 0) == 1  # 10 cols
-        assert _capped(FourierGaiaAstrometry, 20, 60, 0) == 6
+        assert _capped(FourierAstrometry, 5, 20, 0) == 1  # 10 cols
+        assert _capped(FourierAstrometry, 20, 60, 0) == 6
 
     def test_floored_at_one(self):
         assert _capped(FourierRV, 2, 2, 0) == 1
-        assert _capped(FourierGaiaAstrometry, 2, 4, 0) == 1
+        assert _capped(FourierAstrometry, 2, 4, 0) == 1
 
     def test_extension_columns_count_against_the_budget(self):
         # 3 linear extension columns eat into the same budget.
@@ -72,7 +72,7 @@ class TestEffectiveNTermsMarginal:
         # Every case the profile path would have reduced.
         assert _warned(FourierRV, 5, 8, 0) == 5
         assert _warned(FourierRV, 5, 10, 0) == 5
-        assert _warned(FourierGaiaAstrometry, 5, 20, 0) == 5
+        assert _warned(FourierAstrometry, 5, 20, 0) == 5
 
     def test_kept_even_with_more_columns_than_observations(self):
         # 4 observations, 1 + 2*10 = 21 linear columns: still well-posed.

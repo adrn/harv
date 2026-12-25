@@ -67,6 +67,29 @@ def _true_anomaly_at_data(
     return ustrip(AllowValue, "", sin_f), ustrip(AllowValue, "", cos_f)
 
 
+# Rows per chunk in _vmap_corrected: about 0.25 GB each for one Thiele-Innes orbit.
+_LIKELIHOOD_CHUNK = 10_000
+_DRAW_CHUNK = 1_000
+
+
+def _vmap_corrected(
+    model: Any, fn: Callable[[Any], Any], xs: Any, batch_size: int
+) -> Any:
+    """``jax.vmap(fn)(xs)``, in chunks if *model* integrates a prior correction.
+
+    The exact Thiele-Innes prior holds hundreds (likelihood) to thousands (draws) of
+    quadrature nodes per row, so one ``vmap`` over a large batch needs gigabytes.
+    Other models keep the plain ``vmap``.
+    """
+    parts = getattr(model, "components", {"": model}).values()
+    if (
+        not any(part._correction_hooks() for part in parts)
+        or len(jax.tree.leaves(xs)[0]) <= batch_size
+    ):
+        return jax.vmap(fn)(xs)
+    return jax.lax.map(fn, xs, batch_size=batch_size)
+
+
 def _unwrap_dist(v: PriorDist) -> Any:
     """Extract the underlying numpyro distribution from a PriorDist."""
     if isinstance(v, QuantityDistribution):

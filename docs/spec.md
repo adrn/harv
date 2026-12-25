@@ -167,6 +167,7 @@ methods:
 ```python
 # conftest.py
 from jaxtyping import install_import_hook
+
 install_import_hook("harv.kepler", "beartype.beartype")
 ```
 
@@ -233,8 +234,8 @@ src/harv/
 │   ├── parameterizations/   # Parameter declarations and design matrices
 │   │   ├── base.py          # AbstractParameterization base class
 │   │   ├── rv.py            # StandardRV, SqrtEccRV, ThieleInnesRV
-│   │   ├── gaia.py          # StandardGaiaAstrometry, ThieleInnesGaiaAstrometry
-│   │   └── fourier.py       # FourierRV, FourierGaiaAstrometry (Kepler-free)
+│   │   ├── gaia.py          # StandardAstrometry, ThieleInnesAstrometry
+│   │   └── fourier.py       # FourierRV, FourierAstrometry (Kepler-free)
 │   ├── priors/              # HarvPrior and the prior-building machinery
 │   │   ├── prior.py         # HarvPrior
 │   │   ├── callables.py     # PeriodDependentKPrior,
@@ -286,6 +287,23 @@ src/harv/
 `HarvPrior` lives in `harv.models.priors`, not `harv.samplers` -- a prior is a
 statement about the model, and the samplers consume it. It is re-exported at the
 top level as `harv.HarvPrior`.
+
+### Public namespaces
+
+- **`harv`** has what a typical fit needs: the data containers, the models, every
+  parameterization and extension, `HarvPrior`, `tied`, `QD` and the samplers. Plotting
+  and file I/O are not at the top level: use `harv.plot` and `import harv.io`.
+- **`harv.models`** has every public name of its submodules, so nothing about a model
+  needs a deeper import: the models, parameterizations, extensions, priors and prior
+  callables, ties, `null_model`, and the base classes for writing new ones
+  (`AbstractParameterization`, `AbstractExtension`, `ParamInfo`, `LinearPosterior`). The
+  one exception is `harv.models.component`'s `BLOCK_CORRELATION_WARNING` threshold.
+- **`harv.kepler`** likewise re-exports all of `harv.kepler.orbits`.
+- `harv.data`, `harv.samplers`, `harv.stats`, `harv.periodogram`, `harv.simulate`,
+  `harv.distributions` and `harv.io` are imported by name for the rest.
+
+Names are listed in each `__all__`; `tests/system/test_import.py` enforces the rules
+above.
 
 ______________________________________________________________________
 
@@ -382,7 +400,9 @@ plane at the new one. The approximation drops terms of second order in the
 separation and in the source's distance from the reference points: about 10⁻³ mas
 at 30″ and 5×10⁻³ mas at 1′, at any declination. That's negligible for the
 arcsecond-scale offsets between one source's catalog positions. It raises
-`ValueError` if `reference` is `None`, since the transform needs the old point.
+`ValueError` if `reference` is `None`, since the transform needs the old point, and if
+`perspective_epoch` is set and the point moves: the perspective correction rescaled the
+positions, so the shift above would no longer apply.
 
 Datasets fit jointly must use one reference point (see §Shared reference epoch).
 
@@ -432,7 +452,7 @@ whose `perspective_epoch` is already set. A positive `v_r` (receding)
 gives a positive `μ_r`. The values enter only through `c`, so their errors matter at
 second order. It returns a copy, with the static field `perspective_epoch` set to the
 `time_ref` it used (JD, days; `None` on uncorrected data). Apply it after
-`with_reference`. The fitted `ra0`, `dec0`, `pmra`, `pmdec` and `parallax` are then the
+`with_reference`, which refuses corrected data. The fitted `ra0`, `dec0`, `pmra`, `pmdec` and `parallax` are then the
 values at that epoch.
 
 Changing `time_ref` afterwards multiplies a dataset by `1 + μ_r (T_new − T_old)`. That
@@ -494,9 +514,9 @@ All concrete `AbstractData` subclasses (`RVData`, `AlongScanAstrometryData`) sup
 integer and slice indexing to extract a subset of observations:
 
 ```python
-data[0]      # first observation — returns a length-1 RVData (1-d shape preserved)
-data[:10]    # first 10 observations
-data[mask]   # boolean mask
+data[0]  # first observation — returns a length-1 RVData (1-d shape preserved)
+data[:10]  # first 10 observations
+data[mask]  # boolean mask
 ```
 
 Fields whose shape matches the observation count are sliced; scalar fields (`time_ref`)
@@ -551,8 +571,8 @@ data = SystemData(
     primary=RVData(time_1, rv_1, rv_err_1),
     secondary=RVData(time_2, rv_2, rv_err_2),
 )
-data["primary"]   # → RVData
-len(data)         # → 2
+data["primary"]  # → RVData
+len(data)  # → 2
 ```
 
 Components are passed as keyword arguments; the number and names are
@@ -844,7 +864,7 @@ Derived convenience methods:
 - `linear_params()` -- filter to linear entries.
 
 Prior-correction hooks, for linear parameters whose physical prior is not the Gaussian
-reference used to marginalize them (`ThieleInnesGaiaAstrometry`, `ThieleInnesRV`):
+reference used to marginalize them (`ThieleInnesAstrometry`, `ThieleInnesRV`):
 
 - `applies_linear_prior_correction` (static property, default `False`) -- whether the
   hooks below are called at all.
@@ -942,7 +962,7 @@ only one leaves the other's `JointPrior` incomplete and `HarvPrior` raises
 ### `ThieleInnesRV`
 
 RV parameterization whose orbit amplitudes are linear, the RV analogue of
-`ThieleInnesGaiaAstrometry`. Expanding the RV shape,
+`ThieleInnesAstrometry`. Expanding the RV shape,
 
 ```
 v = K [cos(ω + f) + e cos ω] + v_sys
@@ -1044,15 +1064,15 @@ Gaussian prior on the amplitudes has that shape (two Gaussians give a Rayleigh l
   A test checks `ln Z` against brute-force integration over `(K, ω)` (a NumPy prototype agrees
   to Monte Carlo precision).
 
-Joint RV + astrometry fits still need `StandardRV`/`StandardGaiaAstrometry`: tying
+Joint RV + astrometry fits still need `StandardRV`/`StandardAstrometry`: tying
 these amplitudes to the astrometric Thiele-Innes constants involves the parallax, which
 is itself linear (§The RV / astrometry tie). A `JointModel` whose marginalization takes
 the joint path (shared or tied linear parameters) raises `NotImplementedError` for a
 `ThieleInnesRV` component; its per-component path works.
 
-### `StandardGaiaAstrometry`
+### `StandardAstrometry`
 
-Standard Gaia epoch-astrometry parameterization:
+Standard along-scan astrometry parameterization:
 
 - Nonlinear: `period`, `eccentricity`, `phase_peri`, `arg_peri`, `lon_asc_node`, `cos_i`.
 - Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax`, `semi_major_axis`.
@@ -1093,9 +1113,9 @@ linear prior is supplied directly (e.g. `parallax=QD(...)`), the corresponding
 scale argument (`sigma_parallax`, etc.) must be omitted — passing both raises
 `TypeError`.
 
-### `ThieleInnesGaiaAstrometry`
+### `ThieleInnesAstrometry`
 
-Alternative Gaia parameterization that moves the four Thiele-Innes constants
+Alternative astrometry parameterization that moves the four Thiele-Innes constants
 `(A, B, F, G)` from the nonlinear to the linear parameter set, reducing the
 nonlinear space from 6-D to 3-D.  This is the approach described in Hsieh et al.
 ("Astrometric Orbit Fitting with Marginalization over Linear Parameters").
@@ -1104,9 +1124,9 @@ nonlinear space from 6-D to 3-D.  This is the approach described in Hsieh et al.
 - Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax`, `ti_A`, `ti_B`, `ti_F`, `ti_G`.
 - Design matrix shape: `(n_obs, 9)`.
 
-**The prior is exactly `StandardGaiaAstrometry`'s.** With the correction on (the
+**The prior is exactly `StandardAstrometry`'s.** With the correction on (the
 default, `orientation_prior="exact"`) the physical prior is the one
-`StandardGaiaAstrometry.default_prior` puts on the Campbell elements: `ω` and `Ω`
+`StandardAstrometry.default_prior` puts on the Campbell elements: `ω` and `Ω`
 uniform, `cos i` uniform, and `a₀` half-normal with scale
 `σ_a = sigma_a0 (P / period_ref)^(2/3) ϖ` (the signed Gaussian on `semi_major_axis`),
 so the two parameterizations have the same evidence. No Gaussian prior on the four
@@ -1198,7 +1218,7 @@ analogue of `ThieleInnesRV`'s:
   on the marginalized path, so wherever it cannot apply harv raises rather than
   silently using the reference:
   - `ValueError` (naming the remedy: marginalize all four, use
-    `StandardGaiaAstrometry`, or pass `orientation_prior="gaussian"`) whenever the
+    `StandardAstrometry`, or pass `orientation_prior="gaussian"`) whenever the
     four constants are not all marginalized while linear priors are in play
     (marginalized or sampled): a `marginalized_names` that omits any, a
     non-Gaussian prior on any (auto mode then samples it),
@@ -1228,7 +1248,7 @@ analogue of `ThieleInnesRV`'s:
   DR4-like data, it was 4–30× (4.4× on a 16-core x86 workstation, ~30× on an
   Apple M4 Max): the cheap path ran several times faster on the M4 Max, the quadrature about
   as fast on both.
-- **Trade-offs against `StandardGaiaAstrometry`.** The two have the same prior and the
+- **Trade-offs against `StandardAstrometry`.** The two have the same prior and the
   same evidence; they differ in what is sampled, and what matters is the time to a
   target effective sample size, not the cost of one likelihood call. A time-to-ESS
   benchmark (ESS 256, the three parameterizations under rejection sampling and under
@@ -1238,29 +1258,29 @@ analogue of `ThieleInnesRV`'s:
   `docs/at-scale.md` ("Choosing an astrometric parameterization") turns them into user
   guidance: rejection sampling with a Thiele-Innes parameterization for
   non-detections, weak signals and orbits longer than the baseline, NUTS with
-  `AugmentedThieleInnesGaiaAstrometry` for detected orbits.
-  - *Rejection sampling.* `StandardGaiaAstrometry` samples `(ω, Ω, cos i)` on top of
+  `AugmentedThieleInnesAstrometry` for detected orbits.
+  - *Rejection sampling.* `StandardAstrometry` samples `(ω, Ω, cos i)` on top of
     `(P, e, phase)`. Once the data constrain each angle to a fraction `f` of its
     range, the acceptance rate drops by roughly `f³` relative to
-    `ThieleInnesGaiaAstrometry`, which marginalizes them; for a detected orbit that
+    `ThieleInnesAstrometry`, which marginalizes them; for a detected orbit that
     is orders of magnitude, far more than the per-call cost. The cost matters most
     where acceptance is already high (weak data, non-detections), and there few draws
-    are needed. Measured: for detected orbits `StandardGaiaAstrometry` was 40–500×
+    are needed. Measured: for detected orbits `StandardAstrometry` was 40–500×
     slower (no usable ESS at S/N ≥ 30), and for non-detections 2–5× slower than
-    `AugmentedThieleInnesGaiaAstrometry`. Both Thiele-Innes parameterizations reached
+    `AugmentedThieleInnesAstrometry`. Both Thiele-Innes parameterizations reached
     ESS 256 in under 2 s for non-detections, weak signals and partial orbits; at
     S/N ~100 and on Gaia-4 no parameterization reached a useful ESS.
   - *NUTS.* Dimension costs NUTS much less than it costs rejection sampling, so the
-    per-call cost weighs more. `StandardGaiaAstrometry` is cheaper per gradient step
-    than `ThieleInnesGaiaAstrometry`, but it needs 3–4× more steps per draw on
+    per-call cost weighs more. `StandardAstrometry` is cheaper per gradient step
+    than `ThieleInnesAstrometry`, but it needs 3–4× more steps per draw on
     simulated orbits and ~20× more on HD 4747: its angles carry the `(ω + π, Ω + π)`
     mirror and the near-face-on `ω`–`Ω` degeneracy, which NUTS does not cross well,
     and the Thiele-Innes parameterizations have neither, since the angles are
-    marginalized. Measured: `AugmentedThieleInnesGaiaAstrometry` reached ESS 256 in
+    marginalized. Measured: `AugmentedThieleInnesAstrometry` reached ESS 256 in
     5.5–10 s, the fastest or within 1 s of the fastest on every problem, with the
-    fewest R̂ misses. `ThieleInnesGaiaAstrometry` was 7–9× slower (the gradient
-    through the quadrature, mostly in warmup). `StandardGaiaAstrometry` was close on
-    Gaia-only fits and ~6× slower than `AugmentedThieleInnesGaiaAstrometry` on
+    fewest R̂ misses. `ThieleInnesAstrometry` was 7–9× slower (the gradient
+    through the quadrature, mostly in warmup). `StandardAstrometry` was close on
+    Gaia-only fits and ~6× slower than `AugmentedThieleInnesAstrometry` on
     HD 4747.
   - *`orientation_prior="gaussian"`* costs as much as the Gaussian marginalization
     alone but uses the Gaussian prior on the constants, which differs from the
@@ -1271,11 +1291,11 @@ analogue of `ThieleInnesRV`'s:
     the astrometry parameterizations tutorial). Measured: it lowered ln Z by 0.7–6.7
     nats against the exact prior (2.2 on HD 4747) and shifted the posteriors, most on
     partial orbits, weak signals and HD 4747, so `"exact"` stays the default.
-  - *`AugmentedThieleInnesGaiaAstrometry`* samples `(U, V)` instead of integrating
-    them (§`AugmentedThieleInnesGaiaAstrometry`): the same prior, a likelihood call
+  - *`AugmentedThieleInnesAstrometry`* samples `(U, V)` instead of integrating
+    them (§`AugmentedThieleInnesAstrometry`): the same prior, a likelihood call
     as cheap as the Gaussian marginalization, and a 5-D instead of 3-D nonlinear
     space. Measured under rejection sampling, it needed 2–5× more prior draws than
-    `ThieleInnesGaiaAstrometry` for orbits inside the baseline and 6–20× more for
+    `ThieleInnesAstrometry` for orbits inside the baseline and 6–20× more for
     partial orbits and the joint Hipparcos + DR4 fit (and roughly 60× on the Gaia-4
     pre-release astrometry fit without jitter, 10⁷ draws: a strong detection where
     rejection sampling is not the recommended path), so which of the two is
@@ -1297,11 +1317,11 @@ Constructor parameters:
 
 After sampling with this parameterization, convert the Thiele-Innes linear parameters
 to Campbell elements via
-`samples.convert_parameterization(source=ThieleInnesGaiaAstrometry(...), target=StandardGaiaAstrometry())`
+`samples.convert_parameterization(source=ThieleInnesAstrometry(...), target=StandardAstrometry())`
 or the convenience wrapper `samples.thiele_innes_to_campbell()`.
 
 **Limitation**: the RV forward model is not linear in `(A, B, F, G)`, so joint
-RV+astrometry fits must use `StandardGaiaAstrometry`.
+RV+astrometry fits must use `StandardAstrometry`.
 
 `default_prior(*, period_min, period_max, sigma_a0, sigma_parallax, sigma_pos,
 sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
@@ -1310,46 +1330,50 @@ sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
 - Nonlinear: `period` (log-uniform), `eccentricity` (half-normal, as `StandardRV`),
   `phase_peri` (`PeriodicUniform(0, 1)`).
 - Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax` -- same defaults as
-  `StandardGaiaAstrometry.default_prior`, including `scale_parallax`.
+  `StandardAstrometry.default_prior`, including `scale_parallax`.
 - Linear (TI constants): `ti_A`, `ti_B`, `ti_F`, `ti_G` -- each gets a
   `PeriodDependentSemiMajorAxisPrior(√2 sigma_a0, period_ref, scale_parallax)` with
   the correction on (the reference above), and `sigma_a0` itself with it off. Either
   way the width scales with period and parallax as `semi_major_axis` does in
-  `StandardGaiaAstrometry`, which also keeps the units consistent (TI constants are
+  `StandardAstrometry`, which also keeps the units consistent (TI constants are
   angular; `sigma_a0` is a length). When the width reads the sampled `parallax`
   (`scale_parallax=None`), `parallax` stays explicitly sampled and the correction is
   conditional on it; with `scale_parallax` it is marginalized and the truncated
   reference above applies.
 
-### `AugmentedThieleInnesGaiaAstrometry`
+### `AugmentedThieleInnesAstrometry`
 
-The exact prior of `ThieleInnesGaiaAstrometry` with its scale-mixture variables
-`(U, V)` *sampled* instead of integrated. The three Gaia parameterizations put the
+The exact prior of `ThieleInnesAstrometry` with its scale-mixture variables
+`(U, V)` *sampled* instead of integrated. The three astrometry parameterizations put the
 same physical prior on the orbit (`ω`, `Ω`, `cos i` uniform, `a₀` half-normal of scale
 `σ_a`) and have the same evidence; they differ in what is sampled:
 
 | Parameterization | Sampled | Orbit amplitudes (linear) |
 |---|---|---|
-| `StandardGaiaAstrometry` | `period`, `eccentricity`, `phase_peri`, `arg_peri`, `lon_asc_node`, `cos_i` | `semi_major_axis` |
-| `AugmentedThieleInnesGaiaAstrometry` | `period`, `eccentricity`, `phase_peri`, `ti_u_mixture`, `ti_v_mixture` | `ti_z_plus_real`, `ti_z_plus_imag`, `ti_z_minus_real`, `ti_z_minus_imag` |
-| `ThieleInnesGaiaAstrometry` | `period`, `eccentricity`, `phase_peri` | `ti_A`, `ti_B`, `ti_F`, `ti_G` |
+| `StandardAstrometry` | `period`, `eccentricity`, `phase_peri`, `arg_peri`, `lon_asc_node`, `cos_i` | `semi_major_axis` |
+| `AugmentedThieleInnesAstrometry` | `period`, `eccentricity`, `phase_peri`, `ti_u_mixture`, `ti_w_mixture` | `ti_z_plus_real`, `ti_z_plus_imag`, `ti_z_minus_real`, `ti_z_minus_imag` |
+| `ThieleInnesAstrometry` | `period`, `eccentricity`, `phase_peri` | `ti_A`, `ti_B`, `ti_F`, `ti_G` |
 
 Given `(U, V)` the prior on the orbit amplitudes is exactly Gaussian, so each
 likelihood call is a plain Gaussian marginalization (no correction, no quadrature).
 It is the recommended parameterization for NUTS; under rejection sampling it trades
-the cheaper likelihood for more prior draws than `ThieleInnesGaiaAstrometry`
-(§`ThieleInnesGaiaAstrometry`, Trade-offs, has the measured comparison). It is
-exported from `harv.models.parameterizations`, like `ThieleInnesGaiaAstrometry`.
+the cheaper likelihood for more prior draws than `ThieleInnesAstrometry`
+(§`ThieleInnesAstrometry`, Trade-offs, has the measured comparison). It is
+exported from `harv.models.parameterizations`, like `ThieleInnesAstrometry`.
 
 - Nonlinear: `period`, `eccentricity`, `phase_peri`, `ti_u_mixture` (`U`),
-  `ti_v_mixture` (`V`). `U` and `V` are nuisance parameters of the prior with no
-  physical meaning of their own.
+  `ti_w_mixture` (`w`, with `V = sin²(π w / 2)`). They are nuisance parameters of the
+  prior with no physical meaning of their own. The sampled variable is `w` and not `V`
+  because `w` is uniform, while `V`'s `Beta(1/2, 1/2)` density is infinite at 0 and 1.
+  `optimize` and `Samples.map_sample` maximize the density in the sampled coordinates,
+  so in `V` they would have no finite optimum: whenever the data allow one of `z₊`,
+  `z₋` to vanish, that end would win whatever the likelihood says.
 - Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax`, and the real and imaginary
   parts of `z₊ = (A + G + i(B − F))/2` and `z₋ = (A − G + i(B + F))/2`, the circular
   components of the Thiele-Innes constants in harv's convention
   (`thiele_innes_unit`): `z₊ = a₀ (1 + cos i) e^{i(Ω+ω)}/2`,
   `z₋ = a₀ (1 − cos i) e^{i(Ω−ω)}/2`.
-- Design matrix shape: `(n_obs, 9)`: `ThieleInnesGaiaAstrometry`'s columns mapped
+- Design matrix shape: `(n_obs, 9)`: `ThieleInnesAstrometry`'s columns mapped
   through `A = Re z₊ + Re z₋`, `G = Re z₊ − Re z₋`, `B = Im z₊ + Im z₋`,
   `F = Im z₋ − Im z₊`.
 
@@ -1357,30 +1381,30 @@ exported from `harv.models.parameterizations`, like `ThieleInnesGaiaAstrometry`.
 sigma_vtan, period_ref=Q(1, "yr"), scale_parallax=None, **kwargs)` returns a
 `HarvPrior` with:
 
-- Nonlinear: `period`, `eccentricity`, `phase_peri` as `ThieleInnesGaiaAstrometry`;
-  `ti_u_mixture ~ Uniform(0, 1)`, `ti_v_mixture ~ Beta(1/2, 1/2)`.
+- Nonlinear: `period`, `eccentricity`, `phase_peri` as `ThieleInnesAstrometry`;
+  `ti_u_mixture` and `ti_w_mixture ~ Uniform(0, 1)`.
 - Linear: `ra0`, `dec0`, `pmra`, `pmdec`, `parallax` as
-  `StandardGaiaAstrometry.default_prior`, including `scale_parallax`.
+  `StandardAstrometry.default_prior`, including `scale_parallax`.
 - Linear (amplitudes): `ti_z_plus_*` get `N(0, σ_a² U² V)` and `ti_z_minus_*` get
   `N(0, σ_a² U² (1 − V))`, with `σ_a = sigma_a0 (P / period_ref)^(2/3) ϖ` exactly as
   `PeriodDependentSemiMajorAxisPrior` gives `semi_major_axis` in
-  `StandardGaiaAstrometry`. A callable prior, `MixtureScaledSemiMajorAxisPrior`
+  `StandardAstrometry`. A callable prior, `MixtureScaledSemiMajorAxisPrior`
   (`harv.models.priors.callables`), wraps that class and multiplies its scale by
-  `U √V` or `U √(1 − V)`; its `requires` adds `ti_u_mixture` and `ti_v_mixture`.
+  `U √V = U sin(π w / 2)` or `U √(1 − V) = U cos(π w / 2)`; its `requires` adds `ti_u_mixture` and `ti_w_mixture`.
   Overriding the amplitude priors replaces the physical prior with whatever is
   given; nothing checks it.
 
 Marginalizing the four amplitudes or sampling them are both exact: the prior is
 Gaussian given the sampled `(U, V)`, so there is no prior correction
 (`applies_linear_prior_correction` is `False`) and none of
-`ThieleInnesGaiaAstrometry`'s refusals apply. NUTS samples `ti_v_mixture` through
-numpyro's support transform for the Beta, which removes its endpoint singularities.
+`ThieleInnesAstrometry`'s refusals apply. NUTS samples `ti_u_mixture` and
+`ti_w_mixture` through numpyro's support transform for the unit interval.
 
 Converting samples: `a₀ = |z₊| + |z₋|`, `cos i = (|z₊| − |z₋|) / a₀`,
 `Ω + ω = arg z₊`, `Ω − ω = arg z₋`, with the `(ω + π, Ω + π)` mirror chosen as for
-`ThieleInnesGaiaAstrometry`. `samples.convert_parameterization` converts to
-`ThieleInnesGaiaAstrometry` (the linear map above; `ti_u_mixture` and `ti_v_mixture` are
-dropped) and to `StandardGaiaAstrometry` (through it), as does
+`ThieleInnesAstrometry`. `samples.convert_parameterization` converts to
+`ThieleInnesAstrometry` (the linear map above; `ti_u_mixture` and `ti_w_mixture` are
+dropped) and to `StandardAstrometry` (through it), as does
 `samples.thiele_innes_to_campbell()`. Converting *into* this class raises
 `NotImplementedError`, since nothing supplies `(U, V)`.
 
@@ -1388,12 +1412,12 @@ Not supported:
 
 - the periodogram, whose marginal likelihood at a fixed period needs `(U, V)`
   integrated out. The periodogram takes a Fourier `HarvPrior` only, so this
-  class's prior, like `ThieleInnesGaiaAstrometry`'s, is refused by its existing
-  `TypeError` for extra nonlinear priors, which names `FourierGaiaAstrometry`;
-- joint RV + astrometry ties (`JointModel.for_rv_and_gaia`), which need
-  `StandardGaiaAstrometry`, as for `ThieleInnesGaiaAstrometry`.
+  class's prior, like `ThieleInnesAstrometry`'s, is refused by its existing
+  `TypeError` for extra nonlinear priors, which names `FourierAstrometry`;
+- joint RV + astrometry ties (`JointModel.for_rv_and_astrometry`), which need
+  `StandardAstrometry`, as for `ThieleInnesAstrometry`.
 
-### `FourierRV` and `FourierGaiaAstrometry` (Kepler-free)
+### `FourierRV` and `FourierAstrometry` (Kepler-free)
 
 Two **Kepler-free** parameterizations replace the Keplerian orbit with a
 truncated Fourier series in the mean longitude `M = 2π(t − time_ref)/P` whose
@@ -1414,14 +1438,14 @@ and so declares no `period`, and the models do not read one.
   `cos_amp_k`, `sin_amp_k` for `k = 1..H` (unit kind `speed`), plus `v_sys`.
   Design matrix `(n_obs, 2H + 1)`: `[cos(kM), sin(kM)] for k = 1..H` plus a
   constant column.
-- `FourierGaiaAstrometry(n_terms=H)` — nonlinear: `period` (for `H ≥ 1`).
+- `FourierAstrometry(n_terms=H)` — nonlinear: `period` (for `H ≥ 1`).
   Linear: the same five astrometric-solution parameters as
-  `StandardGaiaAstrometry` (`ra0`, `dec0`, `pmra`, `pmdec`, `parallax`), plus
+  `StandardAstrometry` (`ra0`, `dec0`, `pmra`, `pmdec`, `parallax`), plus
   per harmonic the Thiele-Innes-like amplitudes `ti_A_k`, `ti_B_k`, `ti_F_k`,
   `ti_G_k`. Design matrix
   `(n_obs, 5 + 4H)`; per harmonic the four columns are
   `[cos(kM)·cosψ, cos(kM)·sinψ, sin(kM)·cosψ, sin(kM)·sinψ]` — the
-  circular-orbit Thiele-Innes structure (i.e. `ThieleInnesGaiaAstrometry` at
+  circular-orbit Thiele-Innes structure (i.e. `ThieleInnesAstrometry` at
   `e = 0`).
 
 `default_prior(...)` requires **explicit** scales — `sigma_amp` (applied to
@@ -1473,6 +1497,28 @@ only when the abbreviation is itself a recognized domain term.** Examples:
 docstrings explaining the model), the physics symbols $K$ (semi-amplitude) and $v_0$
 (systemic velocity) are standard and should be used. The API-level parameter names
 (`rv_semiamp`, `v_sys`) appear in function signatures, dict keys, and struct fields.
+
+### Former names
+
+The astrometry classes describe any along-scan data, not only *Gaia*'s, so their names
+do not say "Gaia". The names released in v0.2.0 remain as plain aliases, without a
+warning. They will be deprecated in the future; new code should not use them.
+
+| Name                              | Former name                  |
+| --------------------------------- | ---------------------------- |
+| `AlongScanAstrometryData`         | `GaiaAstrometryData`         |
+| `AlongScanAstrometryModel`        | `GaiaAstrometryModel`        |
+| `StandardAstrometry`              | `StandardGaiaAstrometry`     |
+| `ThieleInnesAstrometry`           | `ThieleInnesGaiaAstrometry`  |
+| `FourierAstrometry`               | `FourierGaiaAstrometry`      |
+| `JointModel.for_rv_and_astrometry` | `JointModel.for_rv_and_gaia` |
+| `harv.plot.plot_astrometry`       | `plot_gaia_astrometry`       |
+| `harv.plot.plot_sky_orbit`        | `plot_gaia_sky_orbit`        |
+
+An alias stays in the module that defines its class, because a sampler saved with
+`save_sampler` names the class by module and name. For the same reason the astrometry
+parameterizations stay in `parameterizations/gaia.py`. "Gaia" remains in the names of
+things that are specific to it, e.g. `simulate_gaia_epoch_astrometry`.
 
 ### Naming conventions across the package
 
@@ -1590,7 +1636,7 @@ The first implementation supports **single-component** parameterizations only:
   `arg_peri = atan2(rv_ksinw, rv_kcosw)` wrapped to `[0, 2π)` (`period`,
   `eccentricity`, `phase_peri` and `v_sys` unchanged), and back with
   `rv_kcosw = K cos ω`, `rv_ksinw = K sin ω`
-- Gaia astrometry: `StandardGaiaAstrometry <-> ThieleInnesGaiaAstrometry`
+- Gaia astrometry: `StandardAstrometry <-> ThieleInnesAstrometry`
 
 Any extra parameters not declared by the source parameterization (for example,
 extension parameters like jitter or polynomial-trend coefficients) are preserved
@@ -1599,7 +1645,7 @@ must raise a clear error.
 
 ### `Samples.thiele_innes_to_campbell()`
 
-When sampling with `ThieleInnesGaiaAstrometry`, the posterior `Samples` object carries
+When sampling with `ThieleInnesAstrometry`, the posterior `Samples` object carries
 the Thiele-Innes constants `ti_A, ti_B, ti_F, ti_G` as linear parameters.
 `samples.thiele_innes_to_campbell()` is a convenience wrapper around
 `Samples.convert_parameterization(...)` that converts them to the physical Campbell
@@ -1625,10 +1671,7 @@ ______________________________________________________________________
 
 ### `AbstractExtension`
 
-An `eqx.Module` base class providing three inference-time hooks (and the
-prior-correction hooks of §`AbstractParameterization`,
-`applies_linear_prior_correction`, `linear_log_prior_correction` and
-`sample_linear_posterior`, no-ops by default; §`KeplerianCompanion` uses them):
+An `eqx.Module` base class providing three inference-time hooks:
 
 1. `extra_params() -> tuple[ParamInfo, ...]` -- declare new parameters
    (nonlinear and/or linear). **Required** (abstract).
@@ -1650,7 +1693,8 @@ of the covariance via `modify_covariance`. Works on both 1-d (diagonal) and
 2-d (full) covariance representations.
 
 ```python
-from harv.models.extensions import Jitter
+from harv.models import Jitter
+
 ext = Jitter(obs_unit="km/s")
 ```
 
@@ -1672,7 +1716,8 @@ Stores a pre-computed indicator matrix and appends it as extra linear-parameter
 columns. Each column corresponds to a non-reference instrument.
 
 ```python
-from harv.models.extensions import MultiSurveyOffset
+from harv.models import MultiSurveyOffset
+
 ext = MultiSurveyOffset(indicator_matrix, ("espresso", "keck"), "km/s")
 ```
 
@@ -1691,13 +1736,19 @@ derived from the data, so a slice of the data predicts the same as the full data
 
 ```python
 from astropy.time import Time
-from harv.models.extensions import FrameOffset
-ext = FrameOffset(epoch=Q(Time("J1991.25").jd, "day"))  # time_unit="yr", must match pm_time_unit
+from harv.models import FrameOffset
+
+ext = FrameOffset(
+    epoch=Q(Time("J1991.25").jd, "day")
+)  # time_unit="yr", must match pm_time_unit
 ```
 
 Its `ParamInfo` units are the dimension names `"angle"` and `"angular_speed"`, which
 `AlongScanAstrometryModel` maps to the data's unit and that unit per `pm_time_unit`, as
-for its own parameters (mas and mas/yr for data in mas). Other extensions' linear
+for its own parameters (mas and mas/yr for data in mas). The model raises `ValueError`
+if `time_unit` and `pm_time_unit` are different units, since the priors would then be
+read in the wrong one, and `periodogram` builds its models with the `FrameOffset`'s
+`time_unit`. Other extensions' linear
 parameters, including those with the default unit `""`, take the observation unit.
 
 Put it on the component whose frame differs (Hipparcos; Gaia defines the frame). It
@@ -1711,14 +1762,15 @@ Hipparcos-to-ICRS alignment is good to ±0.6 mas at J1991.25 and ±0.25 mas/yr p
 ### `PerspectiveAcceleration`
 
 Fits the radial proper motion `μ_r = ϖ v_r / A` (§Tangent-plane coordinates and
-perspective acceleration) as one nonlinear parameter, `mu_r` (unit `1/time_unit`,
-default `1/yr`). The exact model is the linear one divided by `1 + μ_r (t − time_ref)`,
+perspective acceleration) as one nonlinear parameter, `mu_r` (unit
+`1/yr`). The exact model is the linear one divided by `1 + μ_r (t − time_ref)`,
 so the extension divides every design-matrix row by that factor: the model stays
 linear in the linear parameters, and `ra0`, `dec0`, `pmra`, `pmdec` and `parallax` are
 the values at `time_ref`.
 
 ```python
-from harv.models.extensions import PerspectiveAcceleration
+from harv.models import PerspectiveAcceleration
+
 ext = PerspectiveAcceleration()  # mu_r in 1/yr
 ```
 
@@ -1750,15 +1802,16 @@ single-companion behaviour (priors, ties, `Samples` analysis, plots) is unchange
 it; each extra companion is one `KeplerianCompanion`.
 
 ```python
-from harv.models.extensions import KeplerianCompanion
-ext = KeplerianCompanion(ThieleInnesGaiaAstrometry(), name="b")
+from harv.models import KeplerianCompanion
+
+ext = KeplerianCompanion(ThieleInnesAstrometry(), name="b")
 ```
 
 Fields: `parameterization` (the companion's own, wrapped) and `name` (static, a short
 identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
 
-- **Supported parameterizations:** `ThieleInnesGaiaAstrometry`,
-  `AugmentedThieleInnesGaiaAstrometry` or `StandardGaiaAstrometry` for along-scan data,
+- **Supported parameterizations:** `ThieleInnesAstrometry`,
+  `AugmentedThieleInnesAstrometry` or `StandardAstrometry` for along-scan data,
   and `ThieleInnesRV` or `StandardRV` for RVs. Others raise `TypeError` in
   `__check_init__`. The Thiele-Innes ones sample fewer parameters per companion. The
   standard ones sample the orientation (`arg_peri_b`, and `lon_asc_node_b` and
@@ -1770,7 +1823,7 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   Thiele-Innes astrometry: nonlinear `period_b`, `eccentricity_b`, `phase_peri_b`;
   linear `ti_A_b`, `ti_B_b`, `ti_F_b`, `ti_G_b`. Around the augmented
   parameterization there are also the nonlinear `ti_u_mixture_b` and
-  `ti_v_mixture_b`, and the linear parameters are `ti_z_plus_real_b`, ... Nonlinear units are the wrapped
+  `ti_w_mixture_b`, and the linear parameters are `ti_z_plus_real_b`, ... Nonlinear units are the wrapped
   parameterization's (`period_b` a time); linear ones are its dimension names, which
   the model maps to the data's units as for its own parameters (§`FrameOffset`).
   Unlike other extension parameters, the companion's nonlinear parameters are
@@ -1791,7 +1844,7 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
 - **Prior correction:** the correction hook is widened for `ThieleInnesRV` (above):
   instead of the conditional-mean values alone it receives the marginalized names,
   the conditional mean and covariance, and the resolved reference prior scales, and
-  returns the log correction (or `None`). `ThieleInnesGaiaAstrometry`'s exact prior
+  returns the log correction (or `None`). `ThieleInnesAstrometry`'s exact prior
   uses the same hook. `AbstractExtension` gets the same hook
   (default `None`), and `AbstractComponentModel.log_prob` adds every extension's
   correction to the parameterization's on the marginalized path; posterior draws go
@@ -1821,7 +1874,7 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   20 yr orbit is mostly position, motion and acceleration there), and ≈ 0.3 and
   ≤ 0.03 nats on 10 yr; 1205 d and 1300 d give 0.94 and about 1 nat.
 
-  **`AugmentedThieleInnesGaiaAstrometry` avoids the approximation.** Given its sampled
+  **`AugmentedThieleInnesAstrometry` avoids the approximation.** Given its sampled
   `(U, V)` the amplitude prior is Gaussian, so such an orbit has no correction and is
   not a corrected block. A model with at most one corrected block is exact however
   correlated the orbits are: every orbit augmented, or all but one. This is the
@@ -1849,7 +1902,7 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   linear_priors=...)` or merge them into an existing prior. `PeriodDependentKPrior`
   and `PeriodDependentSemiMajorAxisPrior` get a static `suffix` field (default `""`)
   so that they read `period_b` and `eccentricity_b`; `MixtureScaledSemiMajorAxisPrior`
-  follows its `base`'s suffix, also for `ti_u_mixture_b` and `ti_v_mixture_b`; `parallax` stays bare, since it
+  follows its `base`'s suffix, also for `ti_u_mixture_b` and `ti_w_mixture_b`; `parallax` stays bare, since it
   belongs to the source. The suffix is the full string appended (`suffix="_b"`), and
   `requires` carries it. `default_prior` raises `TypeError` for any other callable
   whose `requires` names one of the companion's own parameters, or that does not
@@ -1870,13 +1923,13 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   on the joint path.
 - **Sampling:** each Thiele-Innes or `ThieleInnesRV` companion adds three sampled
   parameters, an augmented one five, a `StandardRV` one four and a
-  `StandardGaiaAstrometry` one six. The rejection sampler works unchanged but only when the extra companions
+  `StandardAstrometry` one six. The rejection sampler works unchanged but only when the extra companions
   have narrow priors (from imaging, say); the general path is NUTS, warm-started from
   a rejection run.
 - **Derived quantities:** `samples.companion("b")` gives the companion's samples under
   bare names, and `samples["time_peri_b"]` and the other derived keys work directly
   (§`Samples`).
-- **Elsewhere:** ties take a `suffix` and `JointModel.for_rv_and_gaia` ties every
+- **Elsewhere:** ties take a `suffix` and `JointModel.for_rv_and_astrometry` ties every
   companion (§Tied linear parameters); `periodogram(..., fixed_params=...)` searches for
   one more companion with the known ones in the model; the simulators take
   `companions=`; `null_model` drops every companion.
@@ -1889,7 +1942,7 @@ Per-instrument jitter, so that one noisy instrument does not inflate the errors 
 the others (as a single shared `Jitter` would). Stores an integer
 `instrument_index` (shape `(n_obs,)`, mapping each stacked observation to an
 instrument) and declares one nonlinear parameter per instrument, named
-`f"{prefix}{instrument}"` (default prefix `"jitter_"`, so `jitter_espresso`, ...;
+`f"jitter_{instrument}"` (`jitter_espresso`, ...;
 the prefix keeps them distinct from `MultiSurveyOffset`'s bare instrument names).
 Every instrument gets a jitter: there is no reference instrument.
 `modify_covariance` adds each observation's `jitter_<instrument>**2` to its diagonal
@@ -1897,7 +1950,7 @@ variance (1-d or 2-d covariance), and raises `ValueError` if the index length do
 not match the data.
 
 ```python
-from harv.models.extensions import MultiSurveyJitter
+from harv.models import MultiSurveyJitter
 
 # From a container; the index follows source_data.stacked_by_type(RVData) order.
 ext = MultiSurveyJitter.from_source_data(source_data, RVData, "km/s")
@@ -1924,9 +1977,12 @@ the observation covariance, enabling correlated-noise modeling while preserving
 compatibility with the linear marginalization framework.
 
 ```python
-from harv.models.extensions import GP, ParamInfo
+from harv.models import GP, ParamInfo
+
 gp = GP(
-    kernel_builder=lambda hp: hp["gp_amp"] ** 2 * tinygp.kernels.ExpSquared(hp["gp_scale"]),
+    kernel_builder=lambda hp: (
+        hp["gp_amp"] ** 2 * tinygp.kernels.ExpSquared(hp["gp_scale"])
+    ),
     hyperparams=(
         ParamInfo("gp_amp", "km/s"),
         ParamInfo("gp_scale", "day"),
@@ -2003,7 +2059,7 @@ family* (Normal, truncated Normal, or a mixture of those) vs outside it.
 reads from the dict it is called with; any linear parameter named there must stay
 explicitly sampled, because a marginalized parameter has no sampled value for the
 callable to read. This is what keeps `parallax` explicit under
-`StandardGaiaAstrometry.default_prior` — `PeriodDependentSemiMajorAxisPrior` and
+`StandardAstrometry.default_prior` — `PeriodDependentSemiMajorAxisPrior` and
 `ParallaxDependentProperMotionPrior` both read it — while signed SB2
 semi-amplitudes, which nothing reads, are marginalized. Passing `scale_parallax`
 to the Gaia `default_prior` removes the dependency (the callables then omit
@@ -2049,7 +2105,9 @@ A linear prior may be given as a callable, so that the prior on a linear paramet
 can depend on the values of the nonlinear parameters. The contract is:
 
 ```python
-LinearPriorCallable = Callable[[dict[str, Any]], QuantityDistribution | dist.Distribution]
+LinearPriorCallable = Callable[
+    [dict[str, Any]], QuantityDistribution | dist.Distribution
+]
 ```
 
 The callable receives a **plain dict** keyed by bare parameter name and must return a
@@ -2122,12 +2180,12 @@ must be JAX-traceable: no Python branching on parameter *values*. Branching on d
    linear values, from `linear_values` or, as in auto mode, the values dict (a
    `JointModel` routes each component's, shared names included, and derives each
    default tie's target from its source, e.g. `K = c a` for
-   `JointModel.for_rv_and_gaia`); a missing one is `0`. It applies no linear prior,
+   `JointModel.for_rv_and_astrometry`); a missing one is `0`. It applies no linear prior,
    exact or reference, for any parameterization: priors live in the numpyro model
    and the samplers. Nothing is marginalized, so `marginalized_names` are ignored
    (a `JointModel` uses each shared linear value in every component that has it),
    except for a parameterization that applies a linear prior correction
-   (`ThieleInnesRV`, `ThieleInnesGaiaAstrometry`): there a non-empty
+   (`ThieleInnesRV`, `ThieleInnesAstrometry`): there a non-empty
    `marginalized_names` raises `ValueError` naming the fix (pass `linear_priors`,
    or `marginalized_names=()` for the bare likelihood), as does building a
    marginalized numpyro model for it without `linear_priors`.
@@ -2146,8 +2204,8 @@ in that order:
   times)` -- sky-plane orbital offsets `(dRA, dDec)`, the *orbit only* (no
   proper motion, parallax, or zero-point). Delegates to
   `parameterization.sky_orbit(nonlinear_values, linear_values, times)`, so it
-  works for both `StandardGaiaAstrometry` and `ThieleInnesGaiaAstrometry`.
-  Not defined for `FourierGaiaAstrometry`, which has no Campbell elements.
+  works for both `StandardAstrometry` and `ThieleInnesAstrometry`.
+  Not defined for `FourierAstrometry`, which has no Campbell elements.
 
 ### `chi_squared`
 
@@ -2174,15 +2232,15 @@ no data or linear prior are stored as fields. Both are passed at call time.
 Formerly named `GaiaAstrometryModel`; that name remains as an alias, exported from
 `harv` and `harv.models`. `Samples.from_hdf5` (via `from_columns`) reads a stored
 `model_type` of `"GaiaAstrometryModel"` as `"AlongScanAstrometryModel"`, so samples
-saved before the rename still warm-start joint fits and stack with new samples. Both
-aliases and this mapping are temporary back-compat, to be dropped after a deprecation
-period. Every piece of it, tests included, carries the comment tag
+saved before the rename still warm-start joint fits and stack with new samples. The
+aliases (§Former names) and this mapping are temporary back-compat, to be dropped after a
+deprecation period. Every piece of it, tests included, carries the comment tag
 `Back-compat (2026-12 rename)`.
 
 | Field              | Type                       | Default                    |
 | ------------------ | -------------------------- | -------------------------- |
 | `data`             | `AlongScanAstrometryData`       | (required)                 |
-| `parameterization` | `AbstractParameterization` | `StandardGaiaAstrometry()` |
+| `parameterization` | `AbstractParameterization` | `StandardAstrometry()` |
 | `linear_priors`     | `dict \| None`             | `None`                     |
 | `extensions`       | `tuple`                    | `()`                       |
 
@@ -2208,10 +2266,10 @@ Composes multiple `AbstractComponentModel` instances with shared orbital paramet
   (or whatever names are in `component_names`) to the respective component models and declares all
   other linear-prior keys (e.g. `v_sys`) as shared. Defaults `shared_params` to
   `("period", "eccentricity", "phase_peri", "arg_peri")`.
-- `JointModel.for_rv_and_gaia(components, *, shared_params=None)` -- build a
-  JointModel for combined RV + Gaia astrometry. Same default shared_params.
+- `JointModel.for_rv_and_astrometry(components, *, shared_params=None)` -- build a
+  JointModel for combined RV + along-scan astrometry. Same default shared_params.
   Defaults `shared_linear_params=()` — all linear priors must be fully qualified.
-  Requires the standard RV and Gaia parameterizations, and by default ties the RV
+  Requires the standard RV and astrometry parameterizations, and by default ties the RV
   semi-amplitude to the astrometric orbit (unseen companion); see §Tied linear
   parameters. Each `KeplerianCompanion` found in both kinds of component is shared
   and tied too.
@@ -2259,7 +2317,9 @@ conditional delta prior and is declared like any other linear prior, in
 linear_priors = {
     **astrom_linear_priors,
     "rv.v_sys": QD(dist.Normal(0, 10), "km/s"),
-    "rv.rv_semiamp": tied("astrom.semi_major_axis", scale=rv_semiamp_per_semi_major_axis),
+    "rv.rv_semiamp": tied(
+        "astrom.semi_major_axis", scale=rv_semiamp_per_semi_major_axis
+    ),
 }
 ```
 
@@ -2302,8 +2362,8 @@ Rules:
   rows whenever any component's covariance is 2-D (e.g. a GP on the RVs), which is
   much more expensive than the per-component path for large astrometric data sets;
 - a tied parameter's component must not apply such a correction, i.e. neither its
-  parameterization's nor any extension's `applies_linear_prior_correction` may be
-  `True` (`NotImplementedError`): `ThieleInnesGaiaAstrometry`'s exact prior, applied
+  parameterization's nor any `KeplerianCompanion`'s `applies_linear_prior_correction` may be
+  `True` (`NotImplementedError`): `ThieleInnesAstrometry`'s exact prior, applied
   when `orientation_prior="exact"`, needs its four constants to have independent
   reference priors;
 - a linear parameter that a tie's `scale` reads from another component (e.g.
@@ -2333,18 +2393,18 @@ the tie excludes. The tie reads the *sampled* parallax, so a tied fit keeps
 parallax in `c` would not just misjudge a prior width, it would put the error of that
 parallax straight into `K / a`.
 
-`JointModel.for_rv_and_gaia` requires every component to be an `RVModel` with
-`StandardRV` or a `AlongScanAstrometryModel` with `StandardGaiaAstrometry` (`TypeError`
+`JointModel.for_rv_and_astrometry` requires every component to be an `RVModel` with
+`StandardRV` or a `AlongScanAstrometryModel` with `StandardAstrometry` (`TypeError`
 otherwise, pointing to `Samples.thiele_innes_to_campbell()` for Thiele-Innes fits),
 and with one of each, and the orbit (`period`, `eccentricity`, `phase_peri`,
 `arg_peri`) shared, sets the default
 `{"<rv>.rv_semiamp": tied("<astrom>.semi_major_axis", scale=rv_semiamp_per_semi_major_axis)}`.
 
 Extra companions are tied the same way. For every `KeplerianCompanion` name found in both
-an RV and an astrometry component, `for_rv_and_gaia` adds that companion's orbit
+an RV and an astrometry component, `for_rv_and_astrometry` adds that companion's orbit
 (`period_b`, `eccentricity_b`, `phase_peri_b`, `arg_peri_b`) to the default
 `shared_params` and ties `"<rv>.rv_semiamp_b"` to `"<astrom>.semi_major_axis_b"` with
-`suffix="_b"`. Such a companion must wrap `StandardRV` and `StandardGaiaAstrometry`
+`suffix="_b"`. Such a companion must wrap `StandardRV` and `StandardAstrometry`
 (`TypeError` otherwise): the tie needs `sin i`, which is not a linear function of the
 Thiele-Innes constants. With an explicit `shared_params`, only the orbits whose
 parameters it lists are shared, and only those with a shared `arg_peri` are tied, so
@@ -2397,7 +2457,7 @@ probability.
 
 - An `RVModel` maps to an `RVModel` with `FourierRV(n_terms=0)` (a constant
   `v_sys`), and a `AlongScanAstrometryModel` to one with
-  `FourierGaiaAstrometry(n_terms=0)` (the 5-parameter astrometric solution).
+  `FourierAstrometry(n_terms=0)` (the 5-parameter astrometric solution).
   Every other field is kept, so the extensions and `pm_time_unit` are the same, except
   that every `KeplerianCompanion` is dropped along with its priors. To compare two
   companions with one instead, use the model without the second companion.
@@ -2436,8 +2496,12 @@ The null model runs through the existing samplers:
 
 ```python
 null, null_prior = hm.null_model(model, prior)
-kw = dict(key=key, n_prior_samples=1_000_000, max_posterior_samples=256,
-          return_evidence_stats=True)
+kw = dict(
+    key=key,
+    n_prior_samples=1_000_000,
+    max_posterior_samples=256,
+    return_evidence_stats=True,
+)
 with_companion = RejectionSampler(prior, model).run(data, **kw)
 without = RejectionSampler(null_prior, null).run(data, **kw)
 ln_bf = with_companion.metadata["ln_Z_int"] - without.metadata["ln_Z_int"]
@@ -2471,6 +2535,11 @@ method that returns a no-argument callable suitable for `numpyro.infer.MCMC`:
 
 `JointModel.numpyro_model` composes per-component log-probs with shared
 nonlinear sampling.
+
+In both modes a parameter with a `Delta` prior is fixed: it is recorded with
+`numpyro.deterministic`, so it is not a coordinate of the sampler. This holds for
+nonlinear parameters, for each name of a joint `Delta`, and for linear parameters that
+are not marginalized. The returned `Samples` still carry it, with its fixed value.
 
 In both modes, the data log-likelihood (the marginal one when
 `marginalized=True`) enters as a single `numpyro.factor` site named `"ln_lik"`.
@@ -2561,7 +2630,7 @@ samples where the sign-free prior accepted 88–109 (six epochs at 1 km/s), and 
 Two further reasons:
 - A truncated default would use one of that section's two exact constrained-parameter
   slots in every model.
-- `ThieleInnesGaiaAstrometry` gives each of its genuinely signed Thiele-Innes
+- `ThieleInnesAstrometry` gives each of its genuinely signed Thiele-Innes
   constants the same `PeriodDependentSemiMajorAxisPrior`.
 
 The cost of the mirror shows up instead when NUTS is warm-started from rejection
@@ -2783,7 +2852,7 @@ prior = hm.SqrtEccRV().default_prior(
 )
 
 # Gaia astrometry
-prior = hm.StandardGaiaAstrometry().default_prior(
+prior = hm.StandardAstrometry().default_prior(
     period_min=Q(100, "day"),
     period_max=Q(3000, "day"),
     sigma_a0=Q(5.0, "AU"),
@@ -2932,7 +3001,7 @@ Jitter requires **two** things:
    declared by some extension.
 
 ```python
-from harv.models.extensions import Jitter
+from harv.models import Jitter
 from harv.models import HarvPrior
 from harv.samplers import RejectionSampler
 from harv.distributions import QD
@@ -3443,6 +3512,15 @@ can starve a full node of memory bandwidth. The default of 100,000 remains a
 reasonable starting point on CPU; tune it under the contention you will actually
 run. See `docs/at-scale.md`.
 
+**Exact Thiele-Innes prior.** A model whose parameterization or extensions integrate a
+prior correction (`applies_linear_prior_correction`) holds hundreds of quadrature nodes
+per row in the likelihood and thousands in the posterior draws, so a batch is split
+further: 10,000 rows at a time for the likelihood and 1,000 for the draws, in both
+samplers and in the periodogram (`harv.models._helpers._vmap_corrected`). That is about
+0.25 GB per orbit for either step, whatever `batch_size` or the number of accepted
+samples. Measured on an M4 Max at the default `batch_size`, one likelihood batch peaked
+at 0.9 GB instead of 4.7 GB and took the same time. Other models are not split.
+
 `batch_size` bounds the likelihood's working set, not the library: `run` still
 holds every draw and its log-likelihood until selection. `max_samples_in_memory`
 bounds that (§`run`), and must be a multiple of `batch_size`.
@@ -3658,7 +3736,8 @@ site is a narrow streak along the radius in that plane, diagonal unless the angl
 multiple of `π/2`, and a diagonal mass matrix cannot adapt to it. When the kernel is
 `HMC` or `NUTS` (or a subclass) and `kernel_kwargs` holds no `dense_mass`, `run`
 therefore passes `dense_mass=[(site,), ...]`: one dense block per periodic site, every
-other site diagonal. A `PeriodicUniform(lows, highs).to_event(n)` site, whose support
+other site diagonal. It adds no blocks when there is an `inverse_mass_matrix` in
+`kernel_kwargs`, because its layout would contradict them. A `PeriodicUniform(lows, highs).to_event(n)` site, whose support
 wraps the interval in `independent`, is one periodic site and gets one block. The sites
 come from the same seeded trace of the numpyro model that selects the init sites
 (below), so joint and component-qualified names are those numpyro uses. A `dense_mass`
@@ -3719,9 +3798,10 @@ Two model variants are supported via `marginalized`:
   conditionally sampled afterward to populate the returned `Samples`.
 - `marginalized=False`: MCMC samples all parameters jointly (nonlinear + linear).
 
-A marginalized model with no sample site at all (a null model without jitter,
-§Null models) raises `ValueError` from `run` and `optimize`, pointing to
-`RejectionSampler`, which is exact there.
+A model with no sample site at all (a null model without jitter, §Null models, or one
+whose unmarginalized parameters are all fixed, linear ones included) raises `ValueError`
+from `run`, `optimize` and `inverse_mass_matrix`, whether or not it is marginalized. If a
+linear parameter is free, `RejectionSampler` is exact there.
 
 ### `NumpyroSampler.optimize(samples, data, *, key, max_passes=10, tol=1e-4) -> Samples`
 
@@ -3821,7 +3901,8 @@ The sites are those of `run(marginalized=True)` without `extra_model`, so the ma
 fits only that configuration, and only with `dense_mass=True`. With
 `marginalized=False`, with `extra_model`, or with a `dense_mass` that splits the sites
 into other blocks, numpyro fails with an `AssertionError` about conflicting site names.
-With the default diagonal mass matrix numpyro keeps only the matrix's diagonal.
+Without `dense_mass`, `run` adds no periodic blocks (§MCMC sampling) and numpyro keeps
+only the matrix's diagonal.
 
 Three checks raise a `ValueError`, and eigenvalues are never clipped:
 
@@ -3906,9 +3987,9 @@ that reassembles `<name>` + `<name>_unit` pairs into `Q` instances on the
 fly and hides the `_unit` companions from iteration:
 
 ```python
-samples.meta["time_ref"]      # Q(0.0, "day")
-samples.meta["num_chains"] # 1 (no _unit companion -> bare value)
-list(samples.meta)         # ["time_ref", "num_chains"] (no "time_ref_unit")
+samples.meta["time_ref"]  # Q(0.0, "day")
+samples.meta["num_chains"]  # 1 (no _unit companion -> bare value)
+list(samples.meta)  # ["time_ref", "num_chains"] (no "time_ref_unit")
 ```
 
 Drop down to `samples.metadata` for raw dict access (e.g. when you need
@@ -3950,9 +4031,9 @@ Integer, slice, or array keys return a new `Samples` with all parameter arrays
 sliced along the *leading* axis:
 
 ```python
-samples[0]       # first sample — returns Samples with shape (1,) arrays
-samples[:100]    # first 100 samples
-samples[mask]    # boolean mask
+samples[0]  # first sample — returns Samples with shape (1,) arrays
+samples[:100]  # first 100 samples
+samples[mask]  # boolean mask
 ```
 
 Integer keys are promoted to length-1 slices so all arrays remain at least 1-d.
@@ -4078,7 +4159,7 @@ the first entry.
   Extra non-base parameters are preserved unchanged; unsupported families or
   namespaced sample dicts raise a clear error.
 - `thiele_innes_to_campbell() -> Samples` — convenience wrapper for the Gaia
-  `ThieleInnesGaiaAstrometry -> StandardGaiaAstrometry` conversion.
+  `ThieleInnesAstrometry -> StandardAstrometry` conversion.
 - `to_arviz(params=None)` -- export to `arviz.InferenceData`
 - `to_columns() -> SampleColumns` / `Samples.from_columns(columns)` -- flat
   NumPy columns plus structure; see "`to_columns` / `from_columns`" below
@@ -4171,7 +4252,7 @@ any samples. The goodness-of-fit methods below need one component's model and
 raise `NotImplementedError` for samples with any namespaced (joint-model)
 parameter (use `component(name)` first). The derived-quantity methods read only
 the bare parameter names they need, so they work on joint samples whose inputs are
-shared or don't collide (e.g. RV + Gaia from `JointModel.for_rv_and_gaia`, whose
+shared or don't collide (e.g. RV + Gaia from `JointModel.for_rv_and_astrometry`, whose
 only namespaced parameters are typically the per-component jitters). They raise
 `NotImplementedError` when an input they read is namespaced, e.g. an SB2's
 `primary.rv_semiamp`.
@@ -4621,7 +4702,7 @@ support so the samplings remain valid for downstream hierarchical inference.
 The periodogram scans **period only**, and owns no likelihood machinery of its
 own: it is a thin `jax.vmap` of `model.log_prob(...)` over the period grid,
 using the Kepler-free Fourier parameterizations (see "`FourierRV` and
-`FourierGaiaAstrometry`"), whose amplitudes are all linear and therefore
+`FourierAstrometry`"), whose amplitudes are all linear and therefore
 analytically marginalized by the standard model path.
 
 ```
@@ -4846,7 +4927,7 @@ e.g. `jax.vmap(lambda r: r.max_period())(result)`.
 documented exception to everything in this section, since it consults no priors
 at all. Otherwise it is an ordinary `HarvPrior` for the Fourier trial model,
 normally built by `FourierRV(n_terms=H).default_prior(...)` /
-`FourierGaiaAstrometry(n_terms=H).default_prior(...)`. The periodogram makes
+`FourierAstrometry(n_terms=H).default_prior(...)`. The periodogram makes
 **no data-driven prior choices** — it never inspects the data to set a scale,
 does no centering, and keeps no table of column names: Δ is a log Bayes factor
 under exactly the priors given. Consequences:
@@ -4878,9 +4959,9 @@ under exactly the priors given. Consequences:
   linear amplitudes are marginalized again at every trial period, in both models, so
   they are free to trade off with the new signal. Its priors go in
   `prior.extension_priors` or `prior.linear_priors`, as in a fit. The known orbit's
-  uncertainty is not propagated. For along-scan data a `ThieleInnesGaiaAstrometry`
+  uncertainty is not propagated. For along-scan data a `ThieleInnesAstrometry`
   companion runs its exact-prior quadrature at every trial period, so prefer
-  `AugmentedThieleInnesGaiaAstrometry` or `StandardGaiaAstrometry` on a large grid.
+  `AugmentedThieleInnesAstrometry` or `StandardAstrometry` on a large grid.
 - Prior/data mismatches raise `TypeError`: extra nonlinear priors (e.g. handing
   it a `StandardRV` prior), unknown linear names, or missing linear entries.
   For containers, `prior` may be a `{dataset_name: HarvPrior}` mapping (a
@@ -5100,7 +5181,8 @@ created and returned; otherwise draws into `ax` and returns `None`.
 
 - `samples` -- `Samples` from rejection or MCMC sampling.
 - `data` -- `RVData`, `SourceData`, `SystemData`, or `None`. When `None`, only
-  posterior orbit curves are drawn (no data points).
+  posterior orbit curves are drawn (no data points), in the unit of the samples' RV
+  amplitudes.
 - `extensions` -- tuple of `AbstractExtension` instances. `plot_rv()` has
   built-in plotting support for currently supported plot-aware extensions,
   specifically GP conditional-mean overlays, monomial trend overlays in the
@@ -5134,10 +5216,10 @@ component, and a model with a GP gets one set per instrument because the GP is
 conditioned on that instrument's data. Orbit curves use colour-cycle entries not
 taken by any data series.
 
-### `plot_gaia_astrometry`
+### `plot_astrometry`
 
 ```python
-plot_gaia_astrometry(
+plot_astrometry(
     samples,
     data,
     model=None,
@@ -5150,14 +5232,14 @@ plot_gaia_astrometry(
 )
 ```
 
-Draw a two-panel goodness-of-fit figure for a **single** Gaia epoch-astrometry
+Draw a two-panel goodness-of-fit figure for a **single** epoch-astrometry
 posterior sample. `samples` must contain exactly one sample — select one
 beforehand with `samples[i]` (by index) or `samples.map_sample()` (the maximum
 a posteriori sample); a `Samples` with any other number of samples raises
 `ValueError`.
 
 1. **Sky-projected orbital ellipse** for the sample (delegates to
-   `plot_gaia_sky_orbit`), with each Gaia epoch shown as a scan-direction
+   `plot_sky_orbit`), with each epoch shown as a scan-direction
    segment at the model-predicted photocenter offset.
 1. **Along-scan position residual vs time** — the observed `al_position` minus
    the full predicted model for the sample (orbital wobble + parallax + proper
@@ -5167,10 +5249,10 @@ a posteriori sample); a `Samples` with any other number of samples raises
 When `axes=None`, a new 1x2 figure is created and returned; otherwise draws into
 the two given axes `(sky, residual)` and returns `None`.
 
-### `plot_gaia_sky_orbit`
+### `plot_sky_orbit`
 
 ```python
-plot_gaia_sky_orbit(
+plot_sky_orbit(
     samples,
     data=None,
     model=None,
@@ -5185,7 +5267,7 @@ plot_gaia_sky_orbit(
 ```
 
 Draw a single astrometric photocenter orbit on the sky. When `data` is provided,
-each Gaia epoch is rendered as a short line segment in the scan direction at the
+each epoch is rendered as a short line segment in the scan direction at the
 model-predicted photocenter offset, with half-length equal to
 `errorbar_scale * al_position_err`.
 
@@ -5209,12 +5291,17 @@ ______________________________________________________________________
 from harv.io import save_sampler, load_sampler
 
 save_sampler(path, sampler)  # -> None
-load_sampler(path)           # -> sampler
+load_sampler(path)  # -> sampler
 ```
 
 Persist a fully-constructed sampler (prior, parameterization, extensions) to
 disk using Python `pickle`. The round-trip preserves all Python objects including
 numpyro distribution objects in static pytree fields.
+
+A `ThieleInnesAstrometry` saved by v0.2.0, which had no `orientation_prior`, loads as
+`orientation_prior="gaussian"`, the prior it stood for. One saved with
+`apply_jacobian_correction=True` raises `ValueError`, since that approximate correction
+no longer exists.
 
 ```python
 import harv
@@ -5364,14 +5451,26 @@ data = SourceData(hip=hip, gaia=gaia)
 
 model = JointModel(
     components={"hip": AlongScanAstrometryModel(), "gaia": AlongScanAstrometryModel()},
-    shared_params=("period", "eccentricity", "phase_peri", "arg_peri",
-                   "lon_asc_node", "cos_i"),
-    shared_linear_params=("ra0", "dec0", "pmra", "pmdec", "parallax",
-                          "semi_major_axis"),
+    shared_params=(
+        "period",
+        "eccentricity",
+        "phase_peri",
+        "arg_peri",
+        "lon_asc_node",
+        "cos_i",
+    ),
+    shared_linear_params=(
+        "ra0",
+        "dec0",
+        "pmra",
+        "pmdec",
+        "parallax",
+        "semi_major_axis",
+    ),
 )
 ```
 
-The default `StandardGaiaAstrometry` priors apply unchanged, keyed by bare names. The
+The default `StandardAstrometry` priors apply unchanged, keyed by bare names. The
 Gaia AL positions must be measured from a known point (e.g. the Gaia catalog
 position), which is then the shared `reference`. `SourceData` refuses datasets with
 different reference points (§Shared reference epoch).
@@ -5529,7 +5628,7 @@ The planned design separates prior sampling from likelihood evaluation:
 ### Fourier companions (nuisance orbits)
 
 Not implemented; to be revisited. The idea is a companion modeled by the Kepler-free
-Fourier basis (`FourierRV`, `FourierGaiaAstrometry`) instead of a `KeplerianCompanion`,
+Fourier basis (`FourierRV`, `FourierAstrometry`) instead of a `KeplerianCompanion`,
 for a second orbit that is only marginalized over. Its eccentricity and phase would not
 be sampled. A prototype (December 2026, not in the package) gave:
 
@@ -5539,7 +5638,7 @@ be sampled. A prototype (December 2026, not in the package) gave:
   factor, evaluated at an rms eccentricity. The harmonics must also share the mixture
   variables of the exact prior: one `V ~ Beta(1/2, 1/2)` for RVs, integrated
   numerically as in `ThieleInnesRV`, or one `(U, V)` for astrometry, sampled as in
-  `AugmentedThieleInnesGaiaAstrometry`. The prior on `K` or `a_0` then stays
+  `AugmentedThieleInnesAstrometry`. The prior on `K` or `a_0` then stays
   half-normal for the first harmonic. Independent Gaussians instead put zero density
   at zero amplitude, and lowered `ln Z` by 1 to 3 when the companion was weak or
   absent.
@@ -5552,7 +5651,7 @@ be sampled. A prototype (December 2026, not in the package) gave:
   removed the difference, but that is a different eccentricity prior.
 
 The existing options cover most of this: a circular `KeplerianCompanion`,
-`AugmentedThieleInnesGaiaAstrometry` for every orbit, or a `MonomialTrend` (see
+`AugmentedThieleInnesAstrometry` for every orbit, or a `MonomialTrend` (see
 `docs/at-scale.md`, "Marginalizing over a possible second companion"). Reasons to
 revisit: large RV surveys with mildly eccentric second companions, or NUTS, which was
 not tested. The tests used one simulated system per case. An implementation would also
@@ -5562,8 +5661,8 @@ errors for derived quantities that a Fourier companion does not have.
 ### Publishing the math notes
 
 `docs/math-notes/thiele-innes-priors.md` derives and illustrates the exact orientation
-prior behind `ThieleInnesRV`, `ThieleInnesGaiaAstrometry` and
-`AugmentedThieleInnesGaiaAstrometry`. `docs/math-notes/diagonal-marginalization.md` derives
+prior behind `ThieleInnesRV`, `ThieleInnesAstrometry` and
+`AugmentedThieleInnesAstrometry`. `docs/math-notes/diagonal-marginalization.md` derives
 the marginal likelihood behind `DiagonalMarginalizedLinear`. Both are orphan pages for now:
 the docs build renders them under `math-notes/`, but no page links to them, and they are left
 out of the docs search. Consider making them public: remove the front matter that hides them,
@@ -5653,17 +5752,17 @@ data or the IAD of the same source.
    and used for β Pic b and c in the astrometry tutorials; RV and astrometry companions
    are tied with the standard parameterizations. Several corrected blocks are factorized,
    with a correlation diagnostic.
-   - **Exact Thiele-Innes prior.** Implemented: `ThieleInnesGaiaAstrometry` integrates
+   - **Exact Thiele-Innes prior.** Implemented: `ThieleInnesAstrometry` integrates
      the physical prior's `(U, V)` scale mixture by fixed 2-D quadrature
-     (§`ThieleInnesGaiaAstrometry`), replacing the earlier zeroth-order
+     (§`ThieleInnesAstrometry`), replacing the earlier zeroth-order
      correction; tests check it against brute-force integration
-     over `(a₀, ω, Ω, cos i)`. `AugmentedThieleInnesGaiaAstrometry` samples `(U, V)`
+     over `(a₀, ω, Ω, cos i)`. `AugmentedThieleInnesAstrometry` samples `(U, V)`
      instead. Settled by a time-to-ESS benchmark of the three parameterizations
-     (§`ThieleInnesGaiaAstrometry`, Trade-offs): `"exact"` stays the default, and
+     (§`ThieleInnesAstrometry`, Trade-offs): `"exact"` stays the default, and
      neither screening in the rejection sampler (the full rule only for draws within
      a margin of the best) nor sampling `V` while integrating `U` is planned for now,
-     because in the regimes they could speed up, `AugmentedThieleInnesGaiaAstrometry`,
-     `ThieleInnesGaiaAstrometry` on partial orbits, or NUTS already reach the target
+     because in the regimes they could speed up, `AugmentedThieleInnesAstrometry`,
+     `ThieleInnesAstrometry` on partial orbits, or NUTS already reach the target
      ESS about as fast, and each would add a second code path to the sampler.
 4. **Relative astrometry** (separation and position angle, or offsets, of an imaged
    companion from its host). The relative orbit is linear in its Thiele-Innes
@@ -5729,7 +5828,7 @@ from unxt import Q
 from harv.data import RVData
 from harv.distributions import QD
 from harv.models import RVModel, AlongScanAstrometryModel, JointModel
-from harv.models.extensions import Jitter, MultiSurveyOffset
+from harv.models import Jitter, MultiSurveyOffset
 from harv.models import HarvPrior
 from harv.samplers import NumpyroSampler, RejectionSampler
 
@@ -5753,15 +5852,20 @@ samples = sampler.run(
 
 # --- Evidence for a companion: Bayes factor against the null model ---
 null, null_prior = hm.null_model(RVModel(), prior)  # constant v_sys, same v_sys prior
-kw = dict(key=jax.random.key(0), n_prior_samples=500_000, max_posterior_samples=128,
-          return_evidence_stats=True)
+kw = dict(
+    key=jax.random.key(0),
+    n_prior_samples=500_000,
+    max_posterior_samples=128,
+    return_evidence_stats=True,
+)
 ln_bf = (
     RejectionSampler(prior, RVModel()).run(data, **kw).metadata["ln_Z_int"]
     - RejectionSampler(null_prior, null).run(data, **kw).metadata["ln_Z_int"]
 )
 
 # --- RV with custom extensions and parameterization ---
-from harv.models.parameterizations.rv import SqrtEccRV
+from harv.models import SqrtEccRV
+
 sampler = RejectionSampler(
     prior,
     RVModel(parameterization=SqrtEccRV(), extensions=(Jitter(obs_unit="km/s"),)),
@@ -5782,7 +5886,9 @@ result = hp.periodogram(
     data, prior=fourier_prior, period_min=Q(2, "day"), period_max=Q(2000, "day")
 )
 prior = hm.StandardRV().default_prior(
-    period=hp.tempered_period_prior(result, beta=1.0, floor=0.1),  # or peak_period_prior
+    period=hp.tempered_period_prior(
+        result, beta=1.0, floor=0.1
+    ),  # or peak_period_prior
     sigma_K0=Q(30, "km/s"),
     sigma_v0=Q(10, "km/s"),
 )
@@ -5794,7 +5900,7 @@ samples = hp.attach_interim_period_prior(  # for population reweighting
 )
 
 # --- Gaia astrometry only ---
-prior = hm.StandardGaiaAstrometry().default_prior(
+prior = hm.StandardAstrometry().default_prior(
     period_min=Q(0.3, "yr"),
     period_max=Q(10, "yr"),
     sigma_a0=Q(1e3, "AU"),
@@ -5807,7 +5913,7 @@ samples = sampler.run(gaia_data, key=jax.random.key(0), n_prior_samples=1_000_00
 
 # --- Joint astrometry + RV ---
 # All linear-prior keys must be qualified ("rv.rv_semiamp", "astro.parallax", etc.)
-joint = JointModel.for_rv_and_gaia(
+joint = JointModel.for_rv_and_astrometry(
     components={
         "rv": RVModel(extensions=(Jitter(obs_unit="km/s"),)),
         "astro": AlongScanAstrometryModel(),
@@ -5819,26 +5925,31 @@ sampler = RejectionSampler(joint_prior, joint)
 samples = sampler.run(
     SourceData(rv=rv_data, astro=gaia_data),
     key=jax.random.key(0),
-    n_prior_samples=1_000_000
+    n_prior_samples=1_000_000,
 )
 
 # --- MCMC continuation ---
 mcmc_sampler = NumpyroSampler(prior, RVModel())
 mcmc_samples = mcmc_sampler.run(
-    data, init_samples=samples.wrap_angles(), num_chains=4, num_warmup=500,
-    num_samples=2000, key=jax.random.key(42),
+    data,
+    init_samples=samples.wrap_angles(),
+    num_chains=4,
+    num_warmup=500,
+    num_samples=2000,
+    key=jax.random.key(42),
 )
 
 # --- Post-sampling analysis ---
-mcmc_samples["period"]          # Quantity in data time units
-mcmc_samples["eccentricity"]    # dimensionless array
-mcmc_samples.median("rv_semiamp")        # median semi-amplitude
-mcmc_samples.summary()          # dict of all statistics
-mcmc_samples.plot_corner()                  # arviz corner plot
-harv.plot.plot_rv(mcmc_samples, data)       # RV curve with data overlay
-harv.plot.plot_gaia_astrometry(mcmc_samples.map_sample(), gaia_data)  # single sample
+mcmc_samples["period"]  # Quantity in data time units
+mcmc_samples["eccentricity"]  # dimensionless array
+mcmc_samples.median("rv_semiamp")  # median semi-amplitude
+mcmc_samples.summary()  # dict of all statistics
+mcmc_samples.plot_corner()  # arviz corner plot
+harv.plot.plot_rv(mcmc_samples, data)  # RV curve with data overlay
+harv.plot.plot_astrometry(mcmc_samples.map_sample(), gaia_data)  # single sample
 
-from harv.io import save_sampler            # `harv.io` is not imported by `harv`
-save_sampler("sampler.pkl", sampler)        # persist sampler
-mcmc_samples.to_hdf5("out.h5")             # persistence
+from harv.io import save_sampler  # `harv.io` is not imported by `harv`
+
+save_sampler("sampler.pkl", sampler)  # persist sampler
+mcmc_samples.to_hdf5("out.h5")  # persistence
 ```

@@ -30,7 +30,8 @@ class FrameOffset(AbstractExtension):
         Hipparcos, where its frame tie is defined).
     time_unit
         Unit of ``Δt`` in the proper-motion columns; must match the model's
-        ``pm_time_unit``.
+        ``pm_time_unit`` (``AlongScanAstrometryModel`` raises ``ValueError``
+        otherwise).
 
     Examples
     --------

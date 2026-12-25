@@ -27,9 +27,9 @@ from harv.kepler.orbits import campbell_from_thiele_innes
 from harv.models.parameterizations.base import AbstractParameterization
 from harv.models.parameterizations.gaia import (
     _Z_NAMES,
-    AugmentedThieleInnesGaiaAstrometry,
-    StandardGaiaAstrometry,
-    ThieleInnesGaiaAstrometry,
+    AugmentedThieleInnesAstrometry,
+    StandardAstrometry,
+    ThieleInnesAstrometry,
     _ti_from_z,
 )
 from harv.models.parameterizations.rv import SqrtEccRV, StandardRV, ThieleInnesRV
@@ -90,9 +90,9 @@ _ORBIT_PARAMS = frozenset(
         StandardRV(),
         SqrtEccRV(),
         ThieleInnesRV(),
-        StandardGaiaAstrometry(),
-        ThieleInnesGaiaAstrometry(),
-        AugmentedThieleInnesGaiaAstrometry(),
+        StandardAstrometry(),
+        ThieleInnesAstrometry(),
+        AugmentedThieleInnesAstrometry(),
     )
     for p in param.params()
     if p.name not in _BACKGROUND
@@ -1289,8 +1289,8 @@ class Samples(eqx.Module):
         See :func:`~harv.kepler.orbits.campbell_from_thiele_innes` for the mathematical
         details of the conversion.
 
-        Samples from :class:`AugmentedThieleInnesGaiaAstrometry` (``ti_z_*``
-        amplitudes) convert too, dropping ``ti_u_mixture`` and ``ti_v_mixture``.
+        Samples from :class:`AugmentedThieleInnesAstrometry` (``ti_z_*``
+        amplitudes) convert too, dropping ``ti_u_mixture`` and ``ti_w_mixture``.
 
         Returns
         -------
@@ -1301,8 +1301,8 @@ class Samples(eqx.Module):
         """
         if any(n in self.linear for n in _Z_NAMES):
             return self.convert_parameterization(
-                source=AugmentedThieleInnesGaiaAstrometry(),
-                target=StandardGaiaAstrometry(),
+                source=AugmentedThieleInnesAstrometry(),
+                target=StandardAstrometry(),
             )
         ti_names = ("ti_A", "ti_B", "ti_F", "ti_G")
         if not any(n in self.linear for n in ti_names):
@@ -1314,8 +1314,8 @@ class Samples(eqx.Module):
             raise RuntimeError(msg)
 
         return self.convert_parameterization(
-            source=ThieleInnesGaiaAstrometry(),
-            target=StandardGaiaAstrometry(),
+            source=ThieleInnesAstrometry(),
+            target=StandardAstrometry(),
         )
 
     def convert_parameterization(

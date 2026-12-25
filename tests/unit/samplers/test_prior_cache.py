@@ -110,7 +110,7 @@ class TestHarvPriorSample:
     def test_explicit_linear_appears_in_linear(self):
         """Non-Gaussian linear priors are sampled explicitly into Samples.linear."""
         # Astrometry's default parallax prior is HalfNormal — explicit.
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             period_min=Q(100.0, "day"),
             period_max=Q(3000.0, "day"),
             sigma_a0=Q(5.0, "AU"),

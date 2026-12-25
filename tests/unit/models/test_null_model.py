@@ -26,7 +26,7 @@ def _rv_prior(**kwargs: object) -> hm.HarvPrior:
 
 
 def _gaia_prior(**kwargs: object) -> hm.HarvPrior:
-    return hm.StandardGaiaAstrometry().default_prior(
+    return hm.StandardAstrometry().default_prior(
         period_min=Q(10.0, "day"),
         period_max=Q(1000.0, "day"),
         sigma_a0=Q(5.0, "AU"),
@@ -55,7 +55,7 @@ def test_rv_maps_to_constant_velocity(parameterization):
 
 @pytest.mark.parametrize(
     "parameterization",
-    [hm.StandardGaiaAstrometry(), hm.FourierGaiaAstrometry(n_terms=2)],
+    [hm.StandardAstrometry(), hm.FourierAstrometry(n_terms=2)],
 )
 def test_gaia_maps_to_five_parameter_solution(parameterization):
     model = hm.AlongScanAstrometryModel(
@@ -65,7 +65,7 @@ def test_gaia_maps_to_five_parameter_solution(parameterization):
 
     null, null_prior = hm.null_model(model, prior)
 
-    assert null.parameterization == hm.FourierGaiaAstrometry(n_terms=0)
+    assert null.parameterization == hm.FourierAstrometry(n_terms=0)
     assert null.pm_time_unit == "day"
     # The proper-motion callables read parallax, which the null keeps, so they
     # stay; semi_major_axis has no column in the null model, so it goes.

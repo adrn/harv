@@ -20,14 +20,14 @@ from harv.kepler.masses import binary_mass_function
 from harv.kepler.orbits import rv_at_times
 from harv.models.extensions import KeplerianCompanion
 from harv.models.parameterizations import (
-    AugmentedThieleInnesGaiaAstrometry,
+    AugmentedThieleInnesAstrometry,
     ThieleInnesRV,
 )
-from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
+from harv.models.parameterizations.gaia import ThieleInnesAstrometry
 from harv.plot import plot_rv
 from harv.simulate import simulate_gaia_epoch_astrometry, simulate_rv_sb1_data
 
-TI = ThieleInnesGaiaAstrometry()
+TI = ThieleInnesAstrometry()
 TI_NAMES = ("ti_A", "ti_B", "ti_F", "ti_G")
 PLX = 51.4  # mas
 
@@ -239,7 +239,7 @@ def test_nuts_warns_on_correlated_blocks():
 def test_two_augmented_orbits_run_and_do_not_warn(recwarn):
     """Close periods with no corrected block: rejection, then NUTS, unmarked."""
     data = _astro(1205.0, 1300.0)
-    ati = AugmentedThieleInnesGaiaAstrometry()
+    ati = AugmentedThieleInnesAstrometry()
     comp = KeplerianCompanion(ati, name="b")
     base = ati.default_prior(
         period=QD(dist.Uniform(1200.0, 1210.0), "day"),
@@ -402,7 +402,7 @@ def test_shared_companion_amplitudes_keep_their_units():
 
 def test_full_joint_mcmc_with_a_companion_the_first_component_lacks():
     """marginalized=False: b and c own the shared companion's amplitude priors."""
-    aug = AugmentedThieleInnesGaiaAstrometry()
+    aug = AugmentedThieleInnesAstrometry()
     companion = KeplerianCompanion(aug, "b")
     prior_a = aug.default_prior(
         period_min=Q(500.0, "day"), period_max=Q(700.0, "day"),
@@ -436,10 +436,11 @@ def test_full_joint_mcmc_with_a_companion_the_first_component_lacks():
     assert jnp.isfinite(trace["ln_lik"]["fn"].log_factor)
     values = {k: site["value"] for k, site in trace.items() if k != "ln_lik"}
     assert set(linear_b) <= set(values)  # one site each, under the shared name
-    # The amplitude prior is scale_parallax * sigma_a0 * (P/yr)^(2/3) * U sqrt(V), mas.
+    # The amplitude prior, in mas, is
+    # scale_parallax * sigma_a0 * (P/yr)^(2/3) * U sin(pi v / 2).
     width = (
         PLX * 0.1 * (values["period_b"] / 365.25) ** (2 / 3)
-        * values["ti_u_mixture_b"] * values["ti_v_mixture_b"] ** 0.5
+        * values["ti_u_mixture_b"] * jnp.sin(jnp.pi / 2 * values["ti_w_mixture_b"])
     )  # fmt: skip
     d = trace["ti_z_plus_real_b"]["fn"]
     assert float(d.variance) ** 0.5 == pytest.approx(float(width), rel=1e-6)

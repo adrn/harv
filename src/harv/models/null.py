@@ -12,7 +12,7 @@ from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.component import AbstractComponentModel
 from harv.models.extensions.companion import KeplerianCompanion
 from harv.models.joint import JointModel
-from harv.models.parameterizations.fourier import FourierGaiaAstrometry, FourierRV
+from harv.models.parameterizations.fourier import FourierAstrometry, FourierRV
 from harv.models.priors import HarvPrior
 from harv.models.rv import RVModel
 
@@ -24,7 +24,7 @@ def null_model(
 
     The null model is the same model with no companion: an ``RVModel`` becomes
     ``FourierRV(n_terms=0)`` (a constant ``v_sys``) and a ``AlongScanAstrometryModel``
-    becomes ``FourierGaiaAstrometry(n_terms=0)`` (the 5-parameter astrometric
+    becomes ``FourierAstrometry(n_terms=0)`` (the 5-parameter astrometric
     solution), with the same extensions except every
     :class:`~harv.models.extensions.KeplerianCompanion`. The null prior keeps exactly
     the linear and extension priors the null model declares, so the two models share the
@@ -97,7 +97,7 @@ def null_model(
     if isinstance(model, RVModel):
         parameterization = FourierRV(n_terms=0)
     elif isinstance(model, AlongScanAstrometryModel):
-        parameterization = FourierGaiaAstrometry(n_terms=0)
+        parameterization = FourierAstrometry(n_terms=0)
     else:
         msg = (
             "null_model takes an RVModel or an AlongScanAstrometryModel, "

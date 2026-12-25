@@ -31,10 +31,10 @@ class MultiSurveyJitter(AbstractExtension):
     rejection sampler in particular, acceptance drops as instruments are added.
 
     The extension declares one nonlinear parameter per instrument, named
-    ``f"{prefix}{instrument}"`` (``jitter_keck``, ...), and adds the square of the
+    ``f"jitter_{instrument}"`` (``jitter_keck``, ...), and adds the square of the
     matching jitter to the diagonal variance of each observation. Unlike
-    :class:`~harv.models.extensions.MultiSurveyOffset`, there is no reference
-    instrument: every instrument gets a jitter.
+    :class:`~harv.models.extensions.MultiSurveyOffset`, whose offsets have the bare
+    instrument names, there is no reference instrument: every instrument gets a jitter.
 
     Parameters
     ----------
@@ -53,10 +53,6 @@ class MultiSurveyJitter(AbstractExtension):
     obs_unit
         Physical unit string for the jitter parameters (must match the observation
         unit of the model, e.g. ``"km/s"``).
-    prefix
-        Prefix for the parameter names. The default ``"jitter_"`` keeps the names
-        distinct from the bare instrument names that
-        :class:`~harv.models.extensions.MultiSurveyOffset` uses for its offsets.
 
     Examples
     --------
@@ -70,11 +66,10 @@ class MultiSurveyJitter(AbstractExtension):
     instrument_index: jax.Array = eqx.field(converter=jnp.asarray)
     instrument_names: tuple[str, ...] = eqx.field(static=True, converter=tuple)
     obs_unit: str = eqx.field(static=True, default="")
-    prefix: str = eqx.field(static=True, default="jitter_")
 
     def param_names(self):
         """Names of the nonlinear parameters introduced by this extension."""
-        return tuple(f"{self.prefix}{n}" for n in self.instrument_names)
+        return tuple(f"jitter_{n}" for n in self.instrument_names)
 
     def extra_params(self) -> tuple[ParamInfo, ...]:
         """Parameters introduced by this extension."""
@@ -105,8 +100,6 @@ class MultiSurveyJitter(AbstractExtension):
         data: "AbstractDatasetContainer",
         data_type: "type[DatasetType]",
         obs_unit: str = "",
-        *,
-        prefix: str = "jitter_",
     ) -> "MultiSurveyJitter":
         """Build the extension from every dataset of one type in a container.
 
@@ -124,8 +117,6 @@ class MultiSurveyJitter(AbstractExtension):
             instruments.
         obs_unit
             Physical unit string for the jitter parameters (e.g. ``"km/s"``).
-        prefix
-            Prefix for the parameter names (default ``"jitter_"``).
 
         Examples
         --------
@@ -143,7 +134,7 @@ class MultiSurveyJitter(AbstractExtension):
         [0, 0, 1, 1, 1]
         """
         _, index, names = data.instrument_index_by_type(data_type)
-        return cls(index, names, obs_unit, prefix)
+        return cls(index, names, obs_unit)
 
     def priors(
         self,

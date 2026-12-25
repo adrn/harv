@@ -363,8 +363,8 @@ class HarvPrior(eqx.Module):
         ----------
         parameterization
             A concrete parameterization (e.g. :class:`StandardRV`,
-            :class:`SqrtEccRV`, :class:`StandardGaiaAstrometry`,
-            :class:`ThieleInnesGaiaAstrometry`).
+            :class:`SqrtEccRV`, :class:`StandardAstrometry`,
+            :class:`ThieleInnesAstrometry`).
         **kwargs
             Forwarded to the parameterization's ``default_prior`` method.
 

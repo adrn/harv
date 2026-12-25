@@ -77,7 +77,7 @@ class TestParams:
         assert len(p.nonlinear_params()) == 1
 
     def test_gaia_params_order_and_count(self):
-        p = hm.FourierGaiaAstrometry(n_terms=2)
+        p = hm.FourierAstrometry(n_terms=2)
         names = [pi.name for pi in p.params()]
         assert names[:6] == ["period", "ra0", "dec0", "pmra", "pmdec", "parallax"]
         assert names[6:] == [
@@ -94,7 +94,7 @@ class TestParams:
     def test_zero_terms_null_model(self):
         # No harmonics, so no period: the null model has no nonlinear parameter.
         assert [pi.name for pi in hm.FourierRV(n_terms=0).params()] == ["v_sys"]
-        gaia_null = hm.FourierGaiaAstrometry(n_terms=0)
+        gaia_null = hm.FourierAstrometry(n_terms=0)
         assert [pi.name for pi in gaia_null.params()] == [
             "ra0",
             "dec0",
@@ -137,7 +137,7 @@ class TestDesignMatrix:
     def test_gaia_columns_match_explicit_trig(self):
         data = _gaia_data()
         model = hm.AlongScanAstrometryModel(
-            parameterization=hm.FourierGaiaAstrometry(n_terms=2)
+            parameterization=hm.FourierAstrometry(n_terms=2)
         )
         P = Q(100.0, "day")
         X = np.asarray(model._base_design_matrix({"period": P}, data))
@@ -182,7 +182,7 @@ class TestDesignMatrix:
             data, p, scales = _rv_data(), hm.FourierRV(n_terms=0), RV_SCALES
             model = hm.RVModel(parameterization=p)
         else:
-            data, p, scales = _gaia_data(), hm.FourierGaiaAstrometry(0), GAIA_SCALES
+            data, p, scales = _gaia_data(), hm.FourierAstrometry(0), GAIA_SCALES
             model = hm.AlongScanAstrometryModel(parameterization=p)
         lp = p.default_prior(**scales).linear_priors
         X = model._base_design_matrix({}, data)
@@ -274,7 +274,7 @@ class TestDefaultPrior:
             for k, v in GAIA_SCALES.items()
             if k not in ("period_min", "period_max", "sigma_amp")
         }
-        gaia_null = hm.FourierGaiaAstrometry(n_terms=0).default_prior(**gaia)
+        gaia_null = hm.FourierAstrometry(n_terms=0).default_prior(**gaia)
         assert gaia_null.nonlinear_priors == {}
         assert set(gaia_null.linear_priors) == {
             "ra0",
@@ -292,7 +292,7 @@ class TestDefaultPrior:
         assert float(prior.linear_priors["sin_amp_1"].distribution.scale) == 30.0
 
     def test_gaia_prior_structure_and_required_scales(self):
-        prior = hm.FourierGaiaAstrometry(n_terms=1).default_prior(**GAIA_SCALES)
+        prior = hm.FourierAstrometry(n_terms=1).default_prior(**GAIA_SCALES)
         assert set(prior.linear_priors) == {
             "ra0",
             "dec0",
@@ -306,7 +306,7 @@ class TestDefaultPrior:
         }
         kwargs = {k: v for k, v in GAIA_SCALES.items() if k != "sigma_pm"}
         with pytest.raises(TypeError, match="sigma_pm"):
-            hm.FourierGaiaAstrometry(n_terms=1).default_prior(**kwargs)
+            hm.FourierAstrometry(n_terms=1).default_prior(**kwargs)
 
 
 class TestSamplerIntegration:
