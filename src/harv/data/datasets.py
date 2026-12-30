@@ -4,6 +4,7 @@ __all__ = (
     "AbstractAstrometryData",
     "AbstractData",
     "DatasetType",
+    "AlongScanAstrometryData",
     "GaiaAstrometryData",
     # "AbsoluteAstrometryData",
     "RVData",
@@ -16,10 +17,20 @@ from typing import Any, ClassVar
 import equinox as eqx
 import numpy as np
 import quaxed.numpy as jnp
+from astropy.coordinates import position_angle
 from unxt import AbstractQuantity, Q
 from unxt.quantity import ustrip
 
-from harv.custom_types import NAngle, NFloatArray, NSpeed, NTime, ScalarQTime
+from harv.custom_types import (
+    NAngle,
+    NFloatArray,
+    NSpeed,
+    NTime,
+    ScalarQAngle,
+    ScalarQAngularSpeed,
+    ScalarQSpeed,
+    ScalarQTime,
+)
 
 
 class AbstractData(eqx.Module):
@@ -128,15 +139,62 @@ class AbstractAstrometryData(AbstractData):
     """Abstract base class for astrometric data."""
 
 
-class GaiaAstrometryData(AbstractAstrometryData):
-    """Gaia epoch astrometry (along-scan measurements).
+def _angle_pair_in_degrees(
+    value: tuple[ScalarQAngle | float, ScalarQAngle | float] | None,
+) -> tuple[float, float] | None:
+    """Normalize a reference point to ``(ra, dec)`` floats in degrees.
+
+    Examples
+    --------
+    >>> from unxt import Q
+    >>> _angle_pair_in_degrees((Q(0.0, "rad"), 45.0))
+    (0.0, 45.0)
+    >>> _angle_pair_in_degrees(None) is None
+    True
+    """
+    if value is None:
+        return None
+    ra, dec = value
+    return tuple(  # ty: ignore[invalid-return-type]
+        float(ustrip("deg", v)) if isinstance(v, AbstractQuantity) else float(v)
+        for v in (ra, dec)
+    )
+
+
+def _gnomonic_mas(
+    ra: float, dec: float, ra0: float, dec0: float
+) -> tuple[float, float]:
+    """Gnomonic ``(xi, eta)`` in mas of ``(ra, dec)`` about ``(ra0, dec0)`` (radians).
+
+    Examples
+    --------
+    >>> one_arcsec = ustrip("rad", Q(1.0, "arcsec"))
+    >>> xi, eta = _gnomonic_mas(0.0, one_arcsec, 0.0, 0.0)
+    >>> round(xi, 6), round(eta, 6)
+    (0.0, 1000.0)
+    """
+    cos_c = np.sin(dec0) * np.sin(dec) + np.cos(dec0) * np.cos(dec) * np.cos(ra - ra0)
+    xi = np.cos(dec) * np.sin(ra - ra0) / cos_c
+    eta = (
+        np.cos(dec0) * np.sin(dec) - np.sin(dec0) * np.cos(dec) * np.cos(ra - ra0)
+    ) / cos_c
+    return float(ustrip("mas", Q(xi, "rad"))), float(ustrip("mas", Q(eta, "rad")))
+
+
+class AlongScanAstrometryData(AbstractAstrometryData):
+    """Along-scan epoch astrometry, with ``scan_angle`` in the Gaia convention.
+
+    Data from other missions must be converted to that convention first (for
+    Hipparcos intermediate data, ``scan_angle = pi/2 - psi_Hip``).
+
+    Also available as ``GaiaAstrometryData``, its former name.
 
     Examples
     --------
     >>> import jax.numpy as jnp
     >>> from unxt import Q
-    >>> from harv import GaiaAstrometryData
-    >>> data = GaiaAstrometryData(
+    >>> from harv import AlongScanAstrometryData
+    >>> data = AlongScanAstrometryData(
     ...     time=Q([0.0, 100.0, 200.0], "day"),
     ...     al_position=Q([0.1, -0.2, 0.05], "mas"),
     ...     al_position_err=Q([0.01, 0.01, 0.01], "mas"),
@@ -161,6 +219,184 @@ class GaiaAstrometryData(AbstractAstrometryData):
 
     parallax_factor: NFloatArray
     """AL parallax factors."""
+
+    _: KW_ONLY
+
+    reference: tuple[float, float] | None = eqx.field(
+        static=True, default=None, converter=_angle_pair_in_degrees
+    )
+    """ICRS ``(ra, dec)`` in degrees of the sky point ``al_position`` is measured
+    from, or ``None`` if not recorded (spec §Reference point). Angle Quantities are
+    converted; plain floats are taken as degrees."""
+
+    perspective_epoch: float | None = eqx.field(static=True, default=None)
+    """``time_ref`` (JD, days) about which ``with_perspective_correction`` was
+    applied, or ``None`` if it was not. Datasets fit jointly must agree on it."""
+
+    def with_reference(
+        self, ra: ScalarQAngle | float, dec: ScalarQAngle | float
+    ) -> "AlongScanAstrometryData":
+        """Return the same observations measured from a new reference point.
+
+        Moving the tangent point shifts the plane and rotates local north by the
+        meridian convergence ``phi``, so ``scan_angle`` gains ``phi`` and
+        ``al_position`` gains the old point's offset projected on the rotated
+        scan direction (spec §Reference point). Accurate to about 1e-3 mas for
+        points 30 arcsec apart.
+
+        Parameters
+        ----------
+        ra, dec
+            The new reference point (ICRS): angle Quantities, or floats in degrees.
+
+        Returns
+        -------
+            A copy with ``al_position``, ``scan_angle`` and ``reference`` updated.
+
+        Raises
+        ------
+        ValueError
+            If this dataset's ``reference`` is ``None``, or if the data were already
+            corrected with :meth:`with_perspective_correction` and the point moves:
+            the correction rescaled the positions, so the shift would be wrong.
+
+        Examples
+        --------
+        >>> import jax.numpy as jnp
+        >>> from unxt import Q
+        >>> from harv import AlongScanAstrometryData
+        >>> data = AlongScanAstrometryData(
+        ...     time=Q([0.0, 100.0], "day"),
+        ...     al_position=Q([0.0, 0.0], "mas"),
+        ...     al_position_err=Q([0.1, 0.1], "mas"),
+        ...     scan_angle=Q([0.0, jnp.pi / 2], "rad"),
+        ...     parallax_factor=jnp.array([0.0, 0.0]),
+        ...     reference=(10.0, 0.0),
+        ... )
+        >>> moved = data.with_reference(10.0, 1.0 / 3600)  # 1 arcsec north
+        >>> moved.reference
+        (10.0, 0.0002777777777777778)
+
+        The old point is 1000 mas south of the new one. A north-south scan
+        (``theta = 0``) sees all of it, an east-west scan none:
+
+        >>> [round(float(v), 6) + 0.0 for v in moved.al_position.value]
+        [-1000.0, 0.0]
+        """
+        if self.reference is None:
+            msg = (
+                "with_reference needs the dataset's current reference point, but "
+                "reference is None. Construct the data with reference=(ra, dec)."
+            )
+            raise ValueError(msg)
+        new = _angle_pair_in_degrees((ra, dec))
+        assert new is not None  # noqa: S101 -- (ra, dec) is never None
+        a1, d1 = np.radians(self.reference)
+        a2, d2 = np.radians(new)
+        if a1 == a2 and d1 == d2:
+            # Same point (compared in radians, as used below): nothing moves, and
+            # both position angles would be atan2(0, 0), a spurious 180-degree
+            # rotation.
+            return dataclasses.replace(self, reference=new)
+        if self.perspective_epoch is not None:
+            msg = (
+                "with_reference cannot move data that were already corrected for "
+                "perspective acceleration, because the correction rescaled the "
+                "positions. Call with_reference before with_perspective_correction."
+            )
+            raise ValueError(msg)
+        xi, eta = _gnomonic_mas(a1, d1, a2, d2)
+        back, forth = position_angle(a2, d2, a1, d1), position_angle(a1, d1, a2, d2)
+        phi = back.rad + np.pi - forth.rad
+        phi = float(np.arctan2(np.sin(phi), np.cos(phi)))  # small, not ~2*pi
+
+        al_unit, angle_unit = str(self.al_position.unit), str(self.scan_angle.unit)
+        theta = ustrip("rad", self.scan_angle) + phi
+        shift = ustrip(al_unit, Q(xi * jnp.sin(theta) + eta * jnp.cos(theta), "mas"))
+        return dataclasses.replace(
+            self,
+            al_position=self.al_position + Q(shift, al_unit),
+            scan_angle=Q(ustrip(angle_unit, Q(theta, "rad")), angle_unit),
+            reference=new,
+        )
+
+    def with_perspective_correction(
+        self,
+        radial_velocity: ScalarQSpeed,
+        parallax: ScalarQAngle,
+        *,
+        offset: tuple[ScalarQAngle, ScalarQAngle] | None = None,
+        proper_motion: tuple[ScalarQAngularSpeed, ScalarQAngularSpeed] | None = None,
+    ) -> "AlongScanAstrometryData":
+        """Return the data with perspective acceleration removed exactly.
+
+        In the tangent plane, uniform 3-D motion follows
+        ``(xi0 + mu t) / (1 + c t)``, so multiplying ``al_position`` and
+        ``al_position_err`` by ``1 + c (time - time_ref)`` gives back the linear model
+        (spec §Tangent-plane coordinates and perspective acceleration). For a source
+        at the reference point ``c = mu_r = parallax * radial_velocity / 1 au``; a
+        source offset from it by ``(xi0, eta0)`` with proper motion
+        ``(mu_xi, mu_eta)`` has ``c = mu_r (1 + xi0^2 + eta0^2) - (xi0 mu_xi +
+        eta0 mu_eta)`` (angles in radians). Apply it after ``with_reference``. The
+        epoch is recorded in ``perspective_epoch``; datasets fit jointly must be
+        corrected about the same one, which the containers check.
+
+        Parameters
+        ----------
+        radial_velocity
+            Reference radial velocity of the source (positive receding).
+        parallax
+            Reference parallax of the source.
+        offset
+            The source's ``(ra0, dec0)`` offset from the reference point at
+            ``time_ref``. Omit it when the reference point is the source's position
+            at ``time_ref``.
+        proper_motion
+            The source's ``(pmra, pmdec)``; required with ``offset``.
+
+        Returns
+        -------
+            A copy with ``al_position`` and ``al_position_err`` rescaled and
+            ``perspective_epoch`` set.
+
+        Examples
+        --------
+        >>> import jax.numpy as jnp
+        >>> from unxt import Q
+        >>> from harv import AlongScanAstrometryData
+        >>> data = AlongScanAstrometryData(
+        ...     time=Q([0.0, 3652.5], "day"),
+        ...     al_position=Q([0.0, 1000.0], "mas"),
+        ...     al_position_err=Q([0.1, 0.1], "mas"),
+        ...     scan_angle=Q([0.0, 0.0], "rad"),
+        ...     parallax_factor=jnp.array([0.0, 0.0]),
+        ...     time_ref=Q(0.0, "day"),
+        ... )
+        >>> fixed = data.with_perspective_correction(Q(100.0, "km/s"), Q(500.0, "mas"))
+        >>> [round(float(v), 4) for v in fixed.al_position.value]
+        [0.0, 1000.5114]
+        """
+        if self.perspective_epoch is not None:
+            msg = "with_perspective_correction: the data are already corrected."
+            raise ValueError(msg)
+        t_ref = self.time_ref
+        assert t_ref is not None  # noqa: S101 -- set in __post_init__
+        mu_r = radial_velocity * ustrip("rad", parallax) / Q(1.0, "AU")
+        rate = ustrip("1/yr", mu_r)
+        if offset is not None:
+            if proper_motion is None:
+                msg = "with_perspective_correction: offset needs proper_motion."
+                raise ValueError(msg)
+            xi, eta = (ustrip("rad", x) for x in offset)
+            mu_xi, mu_eta = (ustrip("rad/yr", m) for m in proper_motion)
+            rate = rate * (1.0 + xi**2 + eta**2) - (xi * mu_xi + eta * mu_eta)
+        scale = 1.0 + rate * ustrip("yr", self.time - t_ref)
+        return dataclasses.replace(
+            self,
+            al_position=self.al_position * scale,
+            al_position_err=self.al_position_err * scale,
+            perspective_epoch=float(ustrip("day", t_ref)),
+        )
 
     def plot(
         self,
@@ -197,8 +433,8 @@ class GaiaAstrometryData(AbstractAstrometryData):
         >>> import jax.numpy as jnp
         >>> import matplotlib.pyplot as plt
         >>> from unxt import Q
-        >>> from harv import GaiaAstrometryData
-        >>> data = GaiaAstrometryData(
+        >>> from harv import AlongScanAstrometryData
+        >>> data = AlongScanAstrometryData(
         ...     time=Q([0.0, 100.0, 200.0], "day"),
         ...     al_position=Q([0.1, -0.2, 0.05], "mas"),
         ...     al_position_err=Q([0.01, 0.01, 0.01], "mas"),
@@ -244,6 +480,13 @@ class GaiaAstrometryData(AbstractAstrometryData):
 
 #     dec_err: NAngle
 #     """Dec uncertainty."""
+
+
+# Back-compat (2026-12 rename): former name, kept so existing code keeps working.
+# Drop it, and its exports in harv/__init__.py and harv/data/__init__.py, after a
+# deprecation period. Remove together with GaiaAstrometryModel and
+# _LEGACY_MODEL_TYPES in harv/samplers/samples.py.
+GaiaAstrometryData = AlongScanAstrometryData
 
 
 class RVData(AbstractData):

@@ -17,6 +17,18 @@ import quaxed.numpy as jnp
 from unxt import Q
 from unxt.quantity import AllowValue, ustrip
 
+# The source's own linear parameters, which every orbit of a model shares (so a
+# KeplerianCompanion never suffixes them); each maps to the default_prior
+# scale argument that would build its prior.
+_BACKGROUND = {
+    "v_sys": "sigma_v0",
+    "ra0": "sigma_pos",
+    "dec0": "sigma_pos",
+    "pmra": "sigma_vtan",
+    "pmdec": "sigma_vtan",
+    "parallax": "sigma_parallax",
+}
+
 
 @final
 class TiedPrior(eqx.Module):
@@ -25,21 +37,38 @@ class TiedPrior(eqx.Module):
     Build with :func:`tied`. ``source`` is the component-qualified name of the
     linear parameter this one follows (e.g. ``"astrom.semi_major_axis"``), and
     ``scale`` maps the source component's parameter dict to a ``Q`` in
-    ``[this parameter's unit] / [source unit]``.
+    ``[this parameter's unit] / [source unit]``. ``suffix`` (e.g. ``"_b"``) makes
+    ``scale`` read an extra companion's orbit under the bare names.
     """
 
     source: str = eqx.field(static=True)
     # Not static: a scale may be an eqx.Module holding arrays (like the
     # LinearPriorCallable classes); a plain function is treated as static anyway.
     scale: Callable[[dict[str, Any]], Any]
+    suffix: str = eqx.field(static=True, default="")
 
     @property
     def requires(self) -> tuple[str, ...]:
         """Parameters ``scale`` reads; linear ones are pinned to explicit sampling."""
-        return tuple(getattr(self.scale, "requires", ()))
+        return tuple(
+            n if n in _BACKGROUND else n + self.suffix
+            for n in getattr(self.scale, "requires", ())
+        )
+
+    def ratio(self, params: dict[str, Any]) -> Any:
+        """``scale`` at ``params``, of the orbit that ``suffix`` names."""
+        if self.suffix:
+            params = params | {
+                n.removesuffix(self.suffix): v
+                for n, v in params.items()
+                if n.endswith(self.suffix)
+            }
+        return self.scale(params)
 
 
-def tied(source: str, scale: Callable[[dict[str, Any]], Any]) -> TiedPrior:
+def tied(
+    source: str, scale: Callable[[dict[str, Any]], Any], suffix: str = ""
+) -> TiedPrior:
     """Tie a linear parameter to ``scale(params) * source``.
 
     Use it as the parameter's entry in ``linear_priors`` of a
@@ -54,6 +83,10 @@ def tied(source: str, scale: Callable[[dict[str, Any]], Any]) -> TiedPrior:
         Function of the source component's parameter dict (the same values its
         callable priors receive) returning the ratio as a ``Q``. An optional
         ``requires`` attribute names the parameters it reads.
+    suffix
+        For an extra companion (:class:`~harv.models.extensions.KeplerianCompanion`),
+        its parameter suffix, e.g. ``"_b"``: ``scale`` then gets ``period_b`` as
+        ``period``, and so on.
 
     Examples
     --------
@@ -61,8 +94,12 @@ def tied(source: str, scale: Callable[[dict[str, Any]], Any]) -> TiedPrior:
     >>> prior = tied("astrom.semi_major_axis", scale=rv_semiamp_per_semi_major_axis)
     >>> prior.requires
     ('period', 'eccentricity', 'cos_i', 'parallax')
+    >>> tied(
+    ...     "astrom.semi_major_axis_b", rv_semiamp_per_semi_major_axis, suffix="_b"
+    ... ).requires
+    ('period_b', 'eccentricity_b', 'cos_i_b', 'parallax')
     """
-    return TiedPrior(source=source, scale=scale)
+    return TiedPrior(source=source, scale=scale, suffix=suffix)
 
 
 def rv_semiamp_per_semi_major_axis(params: dict[str, Any]) -> Q:

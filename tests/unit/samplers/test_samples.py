@@ -37,7 +37,7 @@ def _make_astro_samples() -> Samples:
     return Samples(
         nonlinear=nonlinear,
         linear=linear,
-        model_type="GaiaAstrometryModel",
+        model_type="AlongScanAstrometryModel",
         metadata={"time_ref": 0.0},
     )
 
@@ -50,7 +50,7 @@ class TestSamplesCreation:
         samples = _make_astro_samples()
 
         assert samples.n_samples == 3
-        assert samples.model_type == "GaiaAstrometryModel"
+        assert samples.model_type == "AlongScanAstrometryModel"
 
     def test_n_samples_property(self):
         """Test that n_samples returns correct value."""
@@ -486,7 +486,7 @@ def _make_astro_samples_with_signs(a_values: list[float]) -> Samples:
             "parallax": Q(jnp.full(n, 5.0), "mas"),
             "semi_major_axis": Q(jnp.asarray(a_values), "mas"),
         },
-        model_type="GaiaAstrometryModel",
+        model_type="AlongScanAstrometryModel",
         metadata={"time_ref": 0.0, "time_ref_unit": "day"},
     )
 
@@ -974,7 +974,7 @@ def _make_ti_samples(n: int = 4) -> Samples:
                 "pmdec": Q(jnp.zeros(n), "mas/yr"),
                 "parallax": Q(jnp.ones(n), "mas"),
             },
-            model_type="GaiaAstrometryModel",
+            model_type="AlongScanAstrometryModel",
             metadata={},
         ),
         a0,
@@ -1292,7 +1292,7 @@ class TestPadAndStackSamples:
 
     def test_mismatched_model_type_raises(self):
         s1 = _make_rv_samples([10.0], 5.0, model_type="RVModel")
-        s2 = _make_rv_samples([20.0], 6.0, model_type="GaiaAstrometryModel")
+        s2 = _make_rv_samples([20.0], 6.0, model_type="AlongScanAstrometryModel")
         with pytest.raises(ValueError, match="model_type"):
             pad_and_stack_samples([s1, s2])
 

@@ -22,6 +22,7 @@ from unxt import Q
 from unxt.quantity import AllowValue, ustrip
 
 from harv.distributions import JointPrior, QuantityDistribution
+from harv.kepler.orbits import mean_anomaly, true_anomaly_from_mean
 from harv.models.ties import TiedPrior
 from harv.stats.marginalized import ResolvedLinearPrior
 
@@ -49,6 +50,44 @@ LinearPriorDict = dict[str, LinearPriorDist]
 
 NonlinearPriorDist = PriorDist | JointPrior
 # A nonlinear prior entry: per-name, or one shared by several names (``joint``).
+
+
+def _true_anomaly_at_data(
+    period: Any, phase_peri: Any, eccentricity: Any, data: Any
+) -> tuple[jax.Array, jax.Array]:
+    """Unit-stripped ``(sin f, cos f)`` at ``data.time``, periastron at ``phase_peri``.
+
+    The one Kepler solve every Keplerian model uses: ``RVModel``,
+    ``AlongScanAstrometryModel`` and ``KeplerianCompanion`` (spec
+    §`KeplerianCompanion`, *Design matrix*). ``phase_peri`` is measured from
+    ``data.time_ref``.
+    """
+    dt = (data.time - data.time_ref) - phase_peri * period
+    sin_f, cos_f = true_anomaly_from_mean(mean_anomaly(dt, period), eccentricity)
+    return ustrip(AllowValue, "", sin_f), ustrip(AllowValue, "", cos_f)
+
+
+# Rows per chunk in _vmap_corrected: about 0.25 GB each for one Thiele-Innes orbit.
+_LIKELIHOOD_CHUNK = 10_000
+_DRAW_CHUNK = 1_000
+
+
+def _vmap_corrected(
+    model: Any, fn: Callable[[Any], Any], xs: Any, batch_size: int
+) -> Any:
+    """``jax.vmap(fn)(xs)``, in chunks if *model* integrates a prior correction.
+
+    The exact Thiele-Innes prior holds hundreds (likelihood) to thousands (draws) of
+    quadrature nodes per row, so one ``vmap`` over a large batch needs gigabytes.
+    Other models keep the plain ``vmap``.
+    """
+    parts = getattr(model, "components", {"": model}).values()
+    if (
+        not any(part._correction_hooks() for part in parts)
+        or len(jax.tree.leaves(xs)[0]) <= batch_size
+    ):
+        return jax.vmap(fn)(xs)
+    return jax.lax.map(fn, xs, batch_size=batch_size)
 
 
 def _unwrap_dist(v: PriorDist) -> Any:

@@ -8,37 +8,39 @@ __all__ = ("null_model",)
 import dataclasses
 
 from harv.models._helpers import _is_callable_prior
-from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.component import AbstractComponentModel
+from harv.models.extensions.companion import KeplerianCompanion
 from harv.models.joint import JointModel
-from harv.models.parameterizations.fourier import FourierGaiaAstrometry, FourierRV
+from harv.models.parameterizations.fourier import FourierAstrometry, FourierRV
 from harv.models.priors import HarvPrior
 from harv.models.rv import RVModel
 
 
 def null_model(
     model: AbstractComponentModel | JointModel, prior: HarvPrior
-) -> tuple[RVModel | GaiaAstrometryModel, HarvPrior]:
+) -> tuple[RVModel | AlongScanAstrometryModel, HarvPrior]:
     """Return the null model of ``model`` and its prior, derived from ``prior``.
 
     The null model is the same model with no companion: an ``RVModel`` becomes
-    ``FourierRV(n_terms=0)`` (a constant ``v_sys``) and a ``GaiaAstrometryModel``
-    becomes ``FourierGaiaAstrometry(n_terms=0)`` (the 5-parameter astrometric
-    solution), with the same extensions. The null prior keeps exactly the linear
-    and extension priors the null model declares, so the two models share the
+    ``FourierRV(n_terms=0)`` (a constant ``v_sys``) and a ``AlongScanAstrometryModel``
+    becomes ``FourierAstrometry(n_terms=0)`` (the 5-parameter astrometric
+    solution), with the same extensions except every
+    :class:`~harv.models.extensions.KeplerianCompanion`. The null prior keeps exactly
+    the linear and extension priors the null model declares, so the two models share the
     priors on everything they have in common and their evidences give a fair
     Bayes factor. It has no nonlinear priors.
 
     Parameters
     ----------
     model
-        An ``RVModel`` or ``GaiaAstrometryModel``.
+        An ``RVModel`` or ``AlongScanAstrometryModel``.
     prior
         The prior used with ``model``.
 
     Returns
     -------
-    tuple[RVModel | GaiaAstrometryModel, HarvPrior]
+    tuple[RVModel | AlongScanAstrometryModel, HarvPrior]
         The null model and the null prior.
 
     Raises
@@ -93,19 +95,30 @@ def null_model(
         msg = "null_model does not support JointModel yet; see docs/spec.md."
         raise NotImplementedError(msg)
     if isinstance(model, RVModel):
-        null = dataclasses.replace(model, parameterization=FourierRV(n_terms=0))
-    elif isinstance(model, GaiaAstrometryModel):
-        null = dataclasses.replace(
-            model, parameterization=FourierGaiaAstrometry(n_terms=0)
-        )
+        parameterization = FourierRV(n_terms=0)
+    elif isinstance(model, AlongScanAstrometryModel):
+        parameterization = FourierAstrometry(n_terms=0)
     else:
-        msg = f"null_model takes an RVModel or a GaiaAstrometryModel, got {model!r}."
+        msg = (
+            "null_model takes an RVModel or an AlongScanAstrometryModel, "
+            f"got {model!r}."
+        )
         raise TypeError(msg)
+    companions = [e for e in model.extensions if isinstance(e, KeplerianCompanion)]
+    null = dataclasses.replace(
+        model,
+        parameterization=parameterization,
+        extensions=tuple(
+            e for e in model.extensions if not isinstance(e, KeplerianCompanion)
+        ),
+    )
+    dropped = {p.name for e in companions for p in e.extra_params()}
+    extension = {n: p for n, p in prior.extension_priors.items() if n not in dropped}
 
     linear_names = set(null._all_linear_names())
     linear = {n: p for n, p in prior.linear_priors.items() if n in linear_names}
     available = linear_names | set(null._all_nonlinear_names())
-    for name, p in {**linear, **prior.extension_priors}.items():
+    for name, p in {**linear, **extension}.items():
         if not _is_callable_prior(p):
             continue
         missing = sorted(set(getattr(p, "requires", ())) - available)
@@ -120,5 +133,5 @@ def null_model(
     return null, HarvPrior(
         nonlinear_priors={},
         linear_priors=linear,
-        extension_priors=dict(prior.extension_priors),
+        extension_priors=extension,
     )

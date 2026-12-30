@@ -4,6 +4,7 @@ __all__ = (
     "AbstractAstrometryData",
     "AbstractData",
     "DatasetType",
+    "AlongScanAstrometryData",
     "GaiaAstrometryData",
     # "AbsoluteAstrometryData",
     "InputData",
@@ -11,6 +12,7 @@ __all__ = (
     "SourceData",
     "SystemData",
     "build_indicator_matrix",
+    "build_instrument_index",
     "stack_datasets",
 )
 
@@ -19,7 +21,8 @@ from .datasets import (
     AbstractAstrometryData,
     AbstractData,
     DatasetType,
+    AlongScanAstrometryData,
     GaiaAstrometryData,
     RVData,
 )
-from .helpers import build_indicator_matrix, stack_datasets
+from .helpers import build_indicator_matrix, build_instrument_index, stack_datasets

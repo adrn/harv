@@ -1,15 +1,18 @@
 """Custom prior distributions and callables that produce numpyro distributions."""
 
-from typing import Any, ClassVar, Literal
+from typing import Any, Literal, final
 
 import equinox as eqx
+import jax.numpy as jnp
 import numpyro.distributions as dist
 from unxt import ustrip
+from unxt.quantity import AllowValue
 
 from harv.custom_types import ScalarQAngle, ScalarQLength, ScalarQSpeed, ScalarQTime
 from harv.distributions import QuantityDistribution
 
 __all__ = (
+    "MixtureScaledSemiMajorAxisPrior",
     "ParallaxDependentProperMotionPrior",
     "PeriodDependentKPrior",
     "PeriodDependentSemiMajorAxisPrior",
@@ -39,6 +42,10 @@ class PeriodDependentKPrior(eqx.Module):
     support
         Sign constraint on the semi-amplitude: ``"real"`` (the default, an
         ordinary zero-mean Gaussian), ``"positive"``, or ``"negative"``.
+    suffix
+        Appended to the names read, so that ``suffix="_b"`` reads ``period_b`` and
+        ``eccentricity_b`` (a :class:`~harv.models.extensions.KeplerianCompanion`).
+        Default ``""``.
 
         The constrained forms exist for SB2 systems.  Because
         ``rv_shape`` is exactly antisymmetric in the argument of pericenter
@@ -87,9 +94,12 @@ class PeriodDependentKPrior(eqx.Module):
     support: Literal["real", "positive", "negative"] = eqx.field(
         static=True, default="real"
     )
+    suffix: str = eqx.field(static=True, default="")
 
-    requires: ClassVar[tuple[str, ...]] = ("period", "eccentricity")
-    """Parameter values this prior reads; see ``pinned_linear_names``."""
+    @property
+    def requires(self) -> tuple[str, ...]:
+        """Parameter values this prior reads; see ``pinned_linear_names``."""
+        return ("period" + self.suffix, "eccentricity" + self.suffix)
 
     def __call__(self, params: dict[str, Any]) -> QuantityDistribution:
         r"""Return the linear prior conditioned on nonlinear parameters.
@@ -106,11 +116,11 @@ class PeriodDependentKPrior(eqx.Module):
         QuantityDistribution
             Prior over the RV semi-amplitude ``rv_semiamp``.
         """
-        P_ratio = ustrip("", params["period"] / self.period_ref)
+        P_ratio = ustrip("", params["period" + self.suffix] / self.period_ref)
         sigma_K = (
             self.sigma_K0
             * P_ratio ** (-1.0 / 3.0)
-            * (1.0 - params["eccentricity"] ** 2) ** (-0.5)
+            * (1.0 - params["eccentricity" + self.suffix] ** 2) ** (-0.5)
         )
         scale = ustrip(self.sigma_K0.unit, sigma_K)
         unit = str(self.sigma_K0.unit)
@@ -191,12 +201,17 @@ class PeriodDependentSemiMajorAxisPrior(eqx.Module):
         used instead of the sampled ``parallax``.  ``None`` (the default) reads the
         sampled value.  When set, nothing reads ``parallax``, so it is analytically
         marginalized; see the Notes.
+    suffix
+        Appended to the orbit names read, so that ``suffix="_b"`` reads
+        ``period_b`` and ``eccentricity_b`` (a
+        :class:`~harv.models.extensions.KeplerianCompanion`); ``parallax`` stays
+        bare. Default ``""``.
 
     Notes
     -----
     This class implements the ``LinearPriorCallable`` protocol
     and is the default ``linear_priors`` for ``semi_major_axis`` returned by
-    :meth:`~harv.models.StandardGaiaAstrometry.default_prior`.
+    :meth:`~harv.models.StandardAstrometry.default_prior`.
 
     The ``params`` dict must contain ``"period"`` and, unless ``scale_parallax``
     is set, ``"parallax"``.  Reading the sampled parallax pins it to explicit
@@ -242,6 +257,7 @@ class PeriodDependentSemiMajorAxisPrior(eqx.Module):
     sigma_a0: ScalarQLength
     period_ref: ScalarQTime
     scale_parallax: ScalarQAngle | None = None
+    suffix: str = eqx.field(static=True, default="")
 
     def __check_init__(self) -> None:
         _check_scale_parallax_unit(self.scale_parallax)
@@ -254,9 +270,10 @@ class PeriodDependentSemiMajorAxisPrior(eqx.Module):
         auto-classification pins any linear parameter another prior reads. With
         ``scale_parallax`` set the width does not read it, so it is marginalized.
         """
+        orbit = ("period" + self.suffix, "eccentricity" + self.suffix)
         if self.scale_parallax is None:
-            return ("period", "eccentricity", "parallax")
-        return ("period", "eccentricity")
+            return (*orbit, "parallax")
+        return orbit
 
     def __call__(self, params: dict[str, Any]) -> QuantityDistribution:
         r"""Return the linear prior conditioned on nonlinear parameters.
@@ -275,7 +292,7 @@ class PeriodDependentSemiMajorAxisPrior(eqx.Module):
             as the parallax that sets the width.
         """
         parallax = _width_parallax(self, params)
-        P_ratio = ustrip("", params["period"] / self.period_ref)
+        P_ratio = ustrip("", params["period" + self.suffix] / self.period_ref)
         # By the definition of parallax (varpi == 1 AU / d), the angular
         # semi-major axis is a_angular = a_physical [AU] * varpi [angle].
         sigma_a0_au = ustrip("AU", self.sigma_a0)
@@ -285,6 +302,85 @@ class PeriodDependentSemiMajorAxisPrior(eqx.Module):
             dist.Normal(loc=0.0, scale=ustrip(out_unit, sigma_angular)),
             out_unit,
         )
+
+
+@final
+class MixtureScaledSemiMajorAxisPrior(eqx.Module):
+    r"""Thiele-Innes amplitude prior of the exact orientation prior's scale mixture.
+
+    :class:`~harv.models.parameterizations.AugmentedThieleInnesAstrometry`
+    samples two mixture variables, both uniform on (0, 1): :math:`U`
+    (``ti_u_mixture``) and :math:`w` (``ti_w_mixture``), with
+    :math:`V = \sin^2(\pi w / 2)`, so that :math:`V \sim {\rm Beta}(1/2, 1/2)`.
+    Given them, the real and imaginary parts of :math:`z_\pm` are Gaussian with scale
+
+    .. math::
+
+        \sigma_a U \sqrt{V} \;(z_+), \qquad \sigma_a U \sqrt{1 - V} \;(z_-),
+
+    where :math:`\sigma_a` is ``base``'s width
+    (:class:`PeriodDependentSemiMajorAxisPrior`). Averaged over :math:`(U, V)` this
+    is the isotropic orbit with a half-normal :math:`a_0` of scale :math:`\sigma_a`
+    (``docs/spec.md`` §AugmentedThieleInnesAstrometry).
+
+    Parameters
+    ----------
+    base
+        The prior whose scale is multiplied.
+    pair
+        ``"plus"`` (scale times :math:`U \sqrt{V}`) or ``"minus"`` (times
+        :math:`U \sqrt{1 - V}`).
+
+    Notes
+    -----
+    This class implements the ``LinearPriorCallable`` protocol. ``requires`` is
+    ``base``'s plus ``ti_u_mixture`` and ``ti_w_mixture``, with ``base``'s suffix (one
+    more companion's, see :class:`~harv.models.extensions.KeplerianCompanion`).
+
+    Examples
+    --------
+    >>> from unxt import Q
+    >>> from harv.models.priors.callables import (
+    ...     MixtureScaledSemiMajorAxisPrior, PeriodDependentSemiMajorAxisPrior,
+    ... )
+    >>> base = PeriodDependentSemiMajorAxisPrior(
+    ...     sigma_a0=Q(1.0, "AU"), period_ref=Q(1.0, "yr"),
+    ...     scale_parallax=Q(10.0, "mas"),
+    ... )
+    >>> prior = MixtureScaledSemiMajorAxisPrior(base, pair="minus")
+    >>> prior.requires
+    ('period', 'eccentricity', 'ti_u_mixture', 'ti_w_mixture')
+    >>> qd = prior({
+    ...     "period": Q(1.0, "yr"), "eccentricity": 0.1,
+    ...     "ti_u_mixture": 0.5, "ti_w_mixture": 2 / 3,  # V = 0.75
+    ... })
+    >>> round(float(qd.distribution.scale), 12)  # 10 mas * 0.5 * sqrt(0.25)
+    2.5
+    """
+
+    base: PeriodDependentSemiMajorAxisPrior
+    pair: Literal["plus", "minus"] = eqx.field(static=True, default="plus")
+
+    def __check_init__(self) -> None:
+        if self.pair not in ("plus", "minus"):
+            msg = f'pair must be "plus" or "minus", got {self.pair!r}.'
+            raise ValueError(msg)
+
+    @property
+    def requires(self) -> tuple[str, ...]:
+        """Parameter values this prior reads; see ``pinned_linear_names``."""
+        suffix = self.base.suffix
+        return (*self.base.requires, "ti_u_mixture" + suffix, "ti_w_mixture" + suffix)
+
+    def __call__(self, params: dict[str, Any]) -> QuantityDistribution:
+        """Return ``base``'s prior with its scale multiplied by the mixture factor."""
+        qd = self.base(params)
+        u = ustrip(AllowValue, "", params["ti_u_mixture" + self.base.suffix])
+        w = ustrip(AllowValue, "", params["ti_w_mixture" + self.base.suffix])
+        # sqrt(V) or sqrt(1 - V), with V = sin^2(pi w / 2)
+        root = (jnp.sin if self.pair == "plus" else jnp.cos)(0.5 * jnp.pi * w)
+        scale = qd.distribution.variance**0.5 * u * root
+        return QuantityDistribution(dist.Normal(loc=0.0, scale=scale), qd.unit)
 
 
 class ParallaxDependentProperMotionPrior(eqx.Module):
@@ -319,7 +415,7 @@ class ParallaxDependentProperMotionPrior(eqx.Module):
     -----
     This class implements the ``LinearPriorCallable`` protocol
     and is the default ``linear_priors`` for ``pmra`` and ``pmdec`` returned by
-    :meth:`~harv.models.StandardGaiaAstrometry.default_prior`.
+    :meth:`~harv.models.StandardAstrometry.default_prior`.
 
     The ``params`` dict must contain ``"parallax"`` (``Quantity`` with angular
     units) unless ``scale_parallax`` is set.  Reading the sampled parallax pins it
@@ -347,6 +443,7 @@ class ParallaxDependentProperMotionPrior(eqx.Module):
 
     sigma_v0: ScalarQSpeed
     scale_parallax: ScalarQAngle | None = None
+    suffix: str = eqx.field(static=True, default="")
 
     def __check_init__(self) -> None:
         _check_scale_parallax_unit(self.scale_parallax)

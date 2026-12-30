@@ -12,6 +12,7 @@ The astrometric model includes:
 - Keplerian orbital motion parameterized by Thiele-Innes constants
 """
 
+from collections.abc import Mapping
 from typing import Any, cast
 
 import numpy as np
@@ -26,8 +27,9 @@ from harv.custom_types import (
     ScalarQAngularSpeed,
     ScalarQTime,
 )
-from harv.data import GaiaAstrometryData
+from harv.data import AlongScanAstrometryData
 from harv.kepler.orbits import astrometric_orbit_at_times, thiele_innes_unit
+from harv.simulate.rv import _suffixed_params
 
 __all__ = ("simulate_gaia_epoch_astrometry", "fake_parallax_factor")
 
@@ -103,7 +105,9 @@ def simulate_gaia_epoch_astrometry(  # noqa: C901
     # Reference time
     time_ref: ScalarQTime | None = None,
     seed: int = 42,
-) -> tuple[GaiaAstrometryData, dict[str, Any]]:
+    # More orbits
+    companions: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[AlongScanAstrometryData, dict[str, Any]]:
     """Simulate Gaia-like along-scan epoch astrometry.
 
     This function generates synthetic Gaia astrometry data including both
@@ -156,6 +160,12 @@ def simulate_gaia_epoch_astrometry(  # noqa: C901
         Reference time for astrometry. If None, randomly chosen.
     seed
         Random seed for reproducibility. Default: 42.
+    companions
+        More orbits to add, by name: each a dict with every one of ``period``,
+        ``eccentricity``, ``time_peri``, ``arg_peri``, ``lon_asc_node``,
+        ``inclination`` and ``semi_major_axis``
+        (nothing is drawn at random). ``true_params`` gains them with the
+        suffix ``_<name>``.
 
     Returns
     -------
@@ -283,6 +293,11 @@ def simulate_gaia_epoch_astrometry(  # noqa: C901
         semi_major_axis,
     )
     y_orbit = uconvert("mas", sin_psi * delta_ra + cos_psi * delta_dec)
+    for orbit in (companions or {}).values():
+        elements = dict(orbit)
+        cos_i_c = jnp.cos(elements.pop("inclination"))
+        d_ra, d_dec = astrometric_orbit_at_times(times, cos_i=cos_i_c, **elements)
+        y_orbit = y_orbit + uconvert("mas", sin_psi * d_ra + cos_psi * d_dec)
 
     # Thiele-Innes constants for true_params output
     A, B, F, G = thiele_innes_unit(
@@ -318,9 +333,10 @@ def simulate_gaia_epoch_astrometry(  # noqa: C901
         "arg_peri": arg_peri,
         "lon_asc_node": lon_asc_node,
         "inclination": inclination,
+        **_suffixed_params(companions),
     }
 
-    data = GaiaAstrometryData(
+    data = AlongScanAstrometryData(
         time=times,
         al_position=Q["angle"].from_(y_al),  # ty: ignore[unresolved-reference]
         al_position_err=al_error,

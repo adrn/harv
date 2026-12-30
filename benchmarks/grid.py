@@ -61,7 +61,7 @@ GAIA_TRUTH: dict[str, Any] = {
 # Number of observations.
 #
 # For RV this is the number of spectra; for Gaia it is the number of along-scan
-# epochs (one row per field-of-view transit, per ``GaiaAstrometryData``). Gaia DR4
+# epochs (one row per field-of-view transit, per ``AlongScanAstrometryData``). Gaia DR4
 # sources land in the 60-250 range, so the top of this ladder is the realistic
 # regime, not an extrapolation.
 N_OBS_VALUES: tuple[int, ...] = (8, 16, 32, 64, 128, 256)
@@ -73,9 +73,9 @@ PARAMETERIZATIONS: tuple[str, ...] = (
     "StandardRV",
     "SqrtEccRV",
     "FourierRV",
-    "StandardGaiaAstrometry",
-    "ThieleInnesGaiaAstrometry",
-    "FourierGaiaAstrometry",
+    "StandardAstrometry",
+    "ThieleInnesAstrometry",
+    "FourierAstrometry",
 )
 
 RV_PARAMETERIZATIONS = PARAMETERIZATIONS[:3]
@@ -86,7 +86,7 @@ GAIA_PARAMETERIZATIONS = PARAMETERIZATIONS[3:]
 # Curves A and B already establish that the six behave alike up to a constant, so
 # the batch_size and backend axes -- the expensive ones -- only need one RV and one
 # astrometry representative.
-REPRESENTATIVE: tuple[str, ...] = ("StandardRV", "StandardGaiaAstrometry")
+REPRESENTATIVE: tuple[str, ...] = ("StandardRV", "StandardAstrometry")
 
 
 @dataclass(frozen=True, order=True)
@@ -278,8 +278,8 @@ def build_prior_and_model(parameterization: str) -> tuple[Any, Any]:
     (and therefore JAX) is imported.
     """
     import harv.models as hm
-    from harv.models.astrometry import GaiaAstrometryModel
-    from harv.models.parameterizations import ThieleInnesGaiaAstrometry
+    from harv.models import ThieleInnesAstrometry
+    from harv.models.astrometry import AlongScanAstrometryModel
     from harv.models.rv import RVModel
 
     rv_period_bounds = {"period_min": Q(10.0, "day"), "period_max": Q(3000.0, "day")}
@@ -312,25 +312,19 @@ def build_prior_and_model(parameterization: str) -> tuple[Any, Any]:
             )
             return prior, RVModel(parameterization=param)
 
-        case "StandardGaiaAstrometry":
-            param = hm.StandardGaiaAstrometry()
+        case "StandardAstrometry":
+            param = hm.StandardAstrometry()
             prior = param.default_prior(**gaia_period_bounds, **gaia_scales)
-            return prior, GaiaAstrometryModel(parameterization=param)
+            return prior, AlongScanAstrometryModel(parameterization=param)
 
-        case "ThieleInnesGaiaAstrometry":
-            # `from_data` is the documented constructor, but it derives
-            # `a_floor = med(sigma_AL)/sqrt(N)` from the data -- which would make
-            # the prior library depend on n_obs and defeat the build-once-slice-
-            # many cache. A fixed floor is data-independent and still exercises
-            # the Jacobian-correction path, which is the cost being measured.
-            param = ThieleInnesGaiaAstrometry(
-                a_floor=0.01, apply_jacobian_correction=True
-            )
+        case "ThieleInnesAstrometry":
+            # The exact prior (the default) is the cost being measured.
+            param = ThieleInnesAstrometry()
             prior = param.default_prior(**gaia_period_bounds, **gaia_scales)
-            return prior, GaiaAstrometryModel(parameterization=param)
+            return prior, AlongScanAstrometryModel(parameterization=param)
 
-        case "FourierGaiaAstrometry":
-            param = hm.FourierGaiaAstrometry(n_terms=2)
+        case "FourierAstrometry":
+            param = hm.FourierAstrometry(n_terms=2)
             prior = param.default_prior(
                 **gaia_period_bounds,
                 sigma_amp=Q(10.0, "mas"),
@@ -338,7 +332,7 @@ def build_prior_and_model(parameterization: str) -> tuple[Any, Any]:
                 sigma_pm=Q(100.0, "mas/yr"),
                 sigma_parallax=Q(100.0, "mas"),
             )
-            return prior, GaiaAstrometryModel(parameterization=param)
+            return prior, AlongScanAstrometryModel(parameterization=param)
 
         case _:  # pragma: no cover - guarded by PARAMETERIZATIONS
             msg = f"unknown parameterization {parameterization!r}"

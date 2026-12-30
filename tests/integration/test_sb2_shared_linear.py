@@ -170,7 +170,7 @@ class TestJointMargLogProb:
             comp_name: comp._auto_marginalized_names(per_comp_lp[comp_name])
             for comp_name, comp in joint.components.items()
         }
-        joint._route_explicit_linear(_NL_VALUES, comp_nl, per_comp_lp, per_comp_marg)
+        joint._route_explicit_linear(_NL_VALUES, comp_nl, per_comp_marg)
 
         marg_dist_manual, y_joint_manual, _, _ = joint._build_joint_marginalized_linear(
             comp_nl, per_comp_marg, data, linear_priors

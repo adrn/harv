@@ -825,14 +825,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[FourierGaiaAstrometry-n8-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierGaiaAstrometry-n8-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[FourierAstrometry-n8-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierAstrometry-n8-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierGaiaAstrometry', n_obs=8, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierAstrometry', n_obs=8, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-n8-M1000000-b100000-memory",
+            "param": "FourierAstrometry-n8-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "FourierGaiaAstrometry",
+                "parameterization": "FourierAstrometry",
                 "n_obs": 8,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -891,14 +891,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[FourierGaiaAstrometry-n16-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierGaiaAstrometry-n16-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[FourierAstrometry-n16-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierAstrometry-n16-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierGaiaAstrometry', n_obs=16, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierAstrometry', n_obs=16, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-n16-M1000000-b100000-memory",
+            "param": "FourierAstrometry-n16-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "FourierGaiaAstrometry",
+                "parameterization": "FourierAstrometry",
                 "n_obs": 16,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -957,14 +957,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[FourierGaiaAstrometry-n32-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierGaiaAstrometry-n32-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[FourierAstrometry-n32-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierAstrometry-n32-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierGaiaAstrometry', n_obs=32, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierAstrometry', n_obs=32, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-n32-M1000000-b100000-memory",
+            "param": "FourierAstrometry-n32-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "FourierGaiaAstrometry",
+                "parameterization": "FourierAstrometry",
                 "n_obs": 32,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -1023,14 +1023,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[FourierGaiaAstrometry-n64-M10000-b10000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierGaiaAstrometry-n64-M10000-b10000-memory]",
+            "name": "test_run_with_samples[FourierAstrometry-n64-M10000-b10000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierAstrometry-n64-M10000-b10000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierGaiaAstrometry', n_obs=64, n_prior_samples=10000, batch_size=10000, backend='memory', curve='n_prior_samples')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierAstrometry', n_obs=64, n_prior_samples=10000, batch_size=10000, backend='memory', curve='n_prior_samples')]"
             },
-            "param": "FourierGaiaAstrometry-n64-M10000-b10000-memory",
+            "param": "FourierAstrometry-n64-M10000-b10000-memory",
             "extra_info": {
-                "parameterization": "FourierGaiaAstrometry",
+                "parameterization": "FourierAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 10000,
                 "batch_size": 10000,
@@ -1089,14 +1089,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[FourierGaiaAstrometry-n64-M100000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierGaiaAstrometry-n64-M100000-b100000-memory]",
+            "name": "test_run_with_samples[FourierAstrometry-n64-M100000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierAstrometry-n64-M100000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierGaiaAstrometry', n_obs=64, n_prior_samples=100000, batch_size=100000, backend='memory', curve='n_prior_samples')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierAstrometry', n_obs=64, n_prior_samples=100000, batch_size=100000, backend='memory', curve='n_prior_samples')]"
             },
-            "param": "FourierGaiaAstrometry-n64-M100000-b100000-memory",
+            "param": "FourierAstrometry-n64-M100000-b100000-memory",
             "extra_info": {
-                "parameterization": "FourierGaiaAstrometry",
+                "parameterization": "FourierAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 100000,
                 "batch_size": 100000,
@@ -1155,14 +1155,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[FourierGaiaAstrometry-n64-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierGaiaAstrometry-n64-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[FourierAstrometry-n64-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierAstrometry-n64-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierGaiaAstrometry', n_obs=64, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierAstrometry', n_obs=64, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-n64-M1000000-b100000-memory",
+            "param": "FourierAstrometry-n64-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "FourierGaiaAstrometry",
+                "parameterization": "FourierAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -1221,14 +1221,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[FourierGaiaAstrometry-n64-M10000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierGaiaAstrometry-n64-M10000000-b100000-memory]",
+            "name": "test_run_with_samples[FourierAstrometry-n64-M10000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierAstrometry-n64-M10000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierGaiaAstrometry', n_obs=64, n_prior_samples=10000000, batch_size=100000, backend='memory', curve='n_prior_samples')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierAstrometry', n_obs=64, n_prior_samples=10000000, batch_size=100000, backend='memory', curve='n_prior_samples')]"
             },
-            "param": "FourierGaiaAstrometry-n64-M10000000-b100000-memory",
+            "param": "FourierAstrometry-n64-M10000000-b100000-memory",
             "extra_info": {
-                "parameterization": "FourierGaiaAstrometry",
+                "parameterization": "FourierAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 10000000,
                 "batch_size": 100000,
@@ -1287,14 +1287,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[FourierGaiaAstrometry-n128-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierGaiaAstrometry-n128-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[FourierAstrometry-n128-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierAstrometry-n128-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierGaiaAstrometry', n_obs=128, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierAstrometry', n_obs=128, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-n128-M1000000-b100000-memory",
+            "param": "FourierAstrometry-n128-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "FourierGaiaAstrometry",
+                "parameterization": "FourierAstrometry",
                 "n_obs": 128,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -1353,14 +1353,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[FourierGaiaAstrometry-n256-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierGaiaAstrometry-n256-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[FourierAstrometry-n256-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[FourierAstrometry-n256-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierGaiaAstrometry', n_obs=256, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='FourierAstrometry', n_obs=256, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-n256-M1000000-b100000-memory",
+            "param": "FourierAstrometry-n256-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "FourierGaiaAstrometry",
+                "parameterization": "FourierAstrometry",
                 "n_obs": 256,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -2013,14 +2013,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n8-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n8-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n8-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n8-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=8, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=8, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "StandardGaiaAstrometry-n8-M1000000-b100000-memory",
+            "param": "StandardAstrometry-n8-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 8,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -2079,14 +2079,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n16-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n16-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n16-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n16-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=16, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=16, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "StandardGaiaAstrometry-n16-M1000000-b100000-memory",
+            "param": "StandardAstrometry-n16-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 16,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -2145,14 +2145,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n32-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n32-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n32-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n32-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=32, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=32, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "StandardGaiaAstrometry-n32-M1000000-b100000-memory",
+            "param": "StandardAstrometry-n32-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 32,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -2211,14 +2211,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n64-M10000-b10000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n64-M10000-b10000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n64-M10000-b10000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n64-M10000-b10000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=64, n_prior_samples=10000, batch_size=10000, backend='memory', curve='n_prior_samples')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=64, n_prior_samples=10000, batch_size=10000, backend='memory', curve='n_prior_samples')]"
             },
-            "param": "StandardGaiaAstrometry-n64-M10000-b10000-memory",
+            "param": "StandardAstrometry-n64-M10000-b10000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 10000,
                 "batch_size": 10000,
@@ -2277,14 +2277,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n64-M100000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n64-M100000-b100000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n64-M100000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n64-M100000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=64, n_prior_samples=100000, batch_size=100000, backend='memory', curve='n_prior_samples')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=64, n_prior_samples=100000, batch_size=100000, backend='memory', curve='n_prior_samples')]"
             },
-            "param": "StandardGaiaAstrometry-n64-M100000-b100000-memory",
+            "param": "StandardAstrometry-n64-M100000-b100000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 100000,
                 "batch_size": 100000,
@@ -2343,14 +2343,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n64-M1000000-b10000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n64-M1000000-b10000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n64-M1000000-b10000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n64-M1000000-b10000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=64, n_prior_samples=1000000, batch_size=10000, backend='memory', curve='batch_size')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=64, n_prior_samples=1000000, batch_size=10000, backend='memory', curve='batch_size')]"
             },
-            "param": "StandardGaiaAstrometry-n64-M1000000-b10000-memory",
+            "param": "StandardAstrometry-n64-M1000000-b10000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 1000000,
                 "batch_size": 10000,
@@ -2409,14 +2409,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n64-M1000000-b100000-hdf5]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n64-M1000000-b100000-hdf5]",
+            "name": "test_run_with_samples[StandardAstrometry-n64-M1000000-b100000-hdf5]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n64-M1000000-b100000-hdf5]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=64, n_prior_samples=1000000, batch_size=100000, backend='hdf5', curve='backend')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=64, n_prior_samples=1000000, batch_size=100000, backend='hdf5', curve='backend')]"
             },
-            "param": "StandardGaiaAstrometry-n64-M1000000-b100000-hdf5",
+            "param": "StandardAstrometry-n64-M1000000-b100000-hdf5",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -2475,14 +2475,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n64-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n64-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n64-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n64-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=64, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=64, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "StandardGaiaAstrometry-n64-M1000000-b100000-memory",
+            "param": "StandardAstrometry-n64-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -2541,14 +2541,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n64-M1000000-b1000000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n64-M1000000-b1000000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n64-M1000000-b1000000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n64-M1000000-b1000000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=64, n_prior_samples=1000000, batch_size=1000000, backend='memory', curve='batch_size')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=64, n_prior_samples=1000000, batch_size=1000000, backend='memory', curve='batch_size')]"
             },
-            "param": "StandardGaiaAstrometry-n64-M1000000-b1000000-memory",
+            "param": "StandardAstrometry-n64-M1000000-b1000000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 1000000,
                 "batch_size": 1000000,
@@ -2607,14 +2607,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n64-M10000000-b10000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n64-M10000000-b10000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n64-M10000000-b10000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n64-M10000000-b10000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=64, n_prior_samples=10000000, batch_size=10000, backend='memory', curve='batch_size')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=64, n_prior_samples=10000000, batch_size=10000, backend='memory', curve='batch_size')]"
             },
-            "param": "StandardGaiaAstrometry-n64-M10000000-b10000-memory",
+            "param": "StandardAstrometry-n64-M10000000-b10000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 10000000,
                 "batch_size": 10000,
@@ -2673,14 +2673,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n64-M10000000-b100000-hdf5]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n64-M10000000-b100000-hdf5]",
+            "name": "test_run_with_samples[StandardAstrometry-n64-M10000000-b100000-hdf5]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n64-M10000000-b100000-hdf5]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=64, n_prior_samples=10000000, batch_size=100000, backend='hdf5', curve='backend')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=64, n_prior_samples=10000000, batch_size=100000, backend='hdf5', curve='backend')]"
             },
-            "param": "StandardGaiaAstrometry-n64-M10000000-b100000-hdf5",
+            "param": "StandardAstrometry-n64-M10000000-b100000-hdf5",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 10000000,
                 "batch_size": 100000,
@@ -2739,14 +2739,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n64-M10000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n64-M10000000-b100000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n64-M10000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n64-M10000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=64, n_prior_samples=10000000, batch_size=100000, backend='memory', curve='n_prior_samples')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=64, n_prior_samples=10000000, batch_size=100000, backend='memory', curve='n_prior_samples')]"
             },
-            "param": "StandardGaiaAstrometry-n64-M10000000-b100000-memory",
+            "param": "StandardAstrometry-n64-M10000000-b100000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 10000000,
                 "batch_size": 100000,
@@ -2805,14 +2805,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n64-M10000000-b1000000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n64-M10000000-b1000000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n64-M10000000-b1000000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n64-M10000000-b1000000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=64, n_prior_samples=10000000, batch_size=1000000, backend='memory', curve='batch_size')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=64, n_prior_samples=10000000, batch_size=1000000, backend='memory', curve='batch_size')]"
             },
-            "param": "StandardGaiaAstrometry-n64-M10000000-b1000000-memory",
+            "param": "StandardAstrometry-n64-M10000000-b1000000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 10000000,
                 "batch_size": 1000000,
@@ -2871,14 +2871,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n128-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n128-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n128-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n128-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=128, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=128, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "StandardGaiaAstrometry-n128-M1000000-b100000-memory",
+            "param": "StandardAstrometry-n128-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 128,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -2937,14 +2937,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[StandardGaiaAstrometry-n256-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardGaiaAstrometry-n256-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[StandardAstrometry-n256-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[StandardAstrometry-n256-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardGaiaAstrometry', n_obs=256, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='StandardAstrometry', n_obs=256, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "StandardGaiaAstrometry-n256-M1000000-b100000-memory",
+            "param": "StandardAstrometry-n256-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "StandardGaiaAstrometry",
+                "parameterization": "StandardAstrometry",
                 "n_obs": 256,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -3993,14 +3993,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[ThieleInnesGaiaAstrometry-n8-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesGaiaAstrometry-n8-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[ThieleInnesAstrometry-n8-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesAstrometry-n8-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesGaiaAstrometry', n_obs=8, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesAstrometry', n_obs=8, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "ThieleInnesGaiaAstrometry-n8-M1000000-b100000-memory",
+            "param": "ThieleInnesAstrometry-n8-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "ThieleInnesGaiaAstrometry",
+                "parameterization": "ThieleInnesAstrometry",
                 "n_obs": 8,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -4059,14 +4059,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[ThieleInnesGaiaAstrometry-n16-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesGaiaAstrometry-n16-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[ThieleInnesAstrometry-n16-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesAstrometry-n16-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesGaiaAstrometry', n_obs=16, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesAstrometry', n_obs=16, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "ThieleInnesGaiaAstrometry-n16-M1000000-b100000-memory",
+            "param": "ThieleInnesAstrometry-n16-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "ThieleInnesGaiaAstrometry",
+                "parameterization": "ThieleInnesAstrometry",
                 "n_obs": 16,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -4125,14 +4125,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[ThieleInnesGaiaAstrometry-n32-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesGaiaAstrometry-n32-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[ThieleInnesAstrometry-n32-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesAstrometry-n32-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesGaiaAstrometry', n_obs=32, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesAstrometry', n_obs=32, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "ThieleInnesGaiaAstrometry-n32-M1000000-b100000-memory",
+            "param": "ThieleInnesAstrometry-n32-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "ThieleInnesGaiaAstrometry",
+                "parameterization": "ThieleInnesAstrometry",
                 "n_obs": 32,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -4191,14 +4191,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[ThieleInnesGaiaAstrometry-n64-M10000-b10000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesGaiaAstrometry-n64-M10000-b10000-memory]",
+            "name": "test_run_with_samples[ThieleInnesAstrometry-n64-M10000-b10000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesAstrometry-n64-M10000-b10000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesGaiaAstrometry', n_obs=64, n_prior_samples=10000, batch_size=10000, backend='memory', curve='n_prior_samples')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesAstrometry', n_obs=64, n_prior_samples=10000, batch_size=10000, backend='memory', curve='n_prior_samples')]"
             },
-            "param": "ThieleInnesGaiaAstrometry-n64-M10000-b10000-memory",
+            "param": "ThieleInnesAstrometry-n64-M10000-b10000-memory",
             "extra_info": {
-                "parameterization": "ThieleInnesGaiaAstrometry",
+                "parameterization": "ThieleInnesAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 10000,
                 "batch_size": 10000,
@@ -4257,14 +4257,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[ThieleInnesGaiaAstrometry-n64-M100000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesGaiaAstrometry-n64-M100000-b100000-memory]",
+            "name": "test_run_with_samples[ThieleInnesAstrometry-n64-M100000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesAstrometry-n64-M100000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesGaiaAstrometry', n_obs=64, n_prior_samples=100000, batch_size=100000, backend='memory', curve='n_prior_samples')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesAstrometry', n_obs=64, n_prior_samples=100000, batch_size=100000, backend='memory', curve='n_prior_samples')]"
             },
-            "param": "ThieleInnesGaiaAstrometry-n64-M100000-b100000-memory",
+            "param": "ThieleInnesAstrometry-n64-M100000-b100000-memory",
             "extra_info": {
-                "parameterization": "ThieleInnesGaiaAstrometry",
+                "parameterization": "ThieleInnesAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 100000,
                 "batch_size": 100000,
@@ -4323,14 +4323,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[ThieleInnesGaiaAstrometry-n64-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesGaiaAstrometry-n64-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[ThieleInnesAstrometry-n64-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesAstrometry-n64-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesGaiaAstrometry', n_obs=64, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesAstrometry', n_obs=64, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "ThieleInnesGaiaAstrometry-n64-M1000000-b100000-memory",
+            "param": "ThieleInnesAstrometry-n64-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "ThieleInnesGaiaAstrometry",
+                "parameterization": "ThieleInnesAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -4389,14 +4389,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[ThieleInnesGaiaAstrometry-n64-M10000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesGaiaAstrometry-n64-M10000000-b100000-memory]",
+            "name": "test_run_with_samples[ThieleInnesAstrometry-n64-M10000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesAstrometry-n64-M10000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesGaiaAstrometry', n_obs=64, n_prior_samples=10000000, batch_size=100000, backend='memory', curve='n_prior_samples')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesAstrometry', n_obs=64, n_prior_samples=10000000, batch_size=100000, backend='memory', curve='n_prior_samples')]"
             },
-            "param": "ThieleInnesGaiaAstrometry-n64-M10000000-b100000-memory",
+            "param": "ThieleInnesAstrometry-n64-M10000000-b100000-memory",
             "extra_info": {
-                "parameterization": "ThieleInnesGaiaAstrometry",
+                "parameterization": "ThieleInnesAstrometry",
                 "n_obs": 64,
                 "n_prior_samples": 10000000,
                 "batch_size": 100000,
@@ -4455,14 +4455,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[ThieleInnesGaiaAstrometry-n128-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesGaiaAstrometry-n128-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[ThieleInnesAstrometry-n128-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesAstrometry-n128-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesGaiaAstrometry', n_obs=128, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesAstrometry', n_obs=128, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "ThieleInnesGaiaAstrometry-n128-M1000000-b100000-memory",
+            "param": "ThieleInnesAstrometry-n128-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "ThieleInnesGaiaAstrometry",
+                "parameterization": "ThieleInnesAstrometry",
                 "n_obs": 128,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,
@@ -4521,14 +4521,14 @@
         },
         {
             "group": null,
-            "name": "test_run_with_samples[ThieleInnesGaiaAstrometry-n256-M1000000-b100000-memory]",
-            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesGaiaAstrometry-n256-M1000000-b100000-memory]",
+            "name": "test_run_with_samples[ThieleInnesAstrometry-n256-M1000000-b100000-memory]",
+            "fullname": "benchmarks/test_rejection_scaling.py::test_run_with_samples[ThieleInnesAstrometry-n256-M1000000-b100000-memory]",
             "params": {
-                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesGaiaAstrometry', n_obs=256, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
+                "cell": "UNSERIALIZABLE[Cell(parameterization='ThieleInnesAstrometry', n_obs=256, n_prior_samples=1000000, batch_size=100000, backend='memory', curve='n_obs')]"
             },
-            "param": "ThieleInnesGaiaAstrometry-n256-M1000000-b100000-memory",
+            "param": "ThieleInnesAstrometry-n256-M1000000-b100000-memory",
             "extra_info": {
-                "parameterization": "ThieleInnesGaiaAstrometry",
+                "parameterization": "ThieleInnesAstrometry",
                 "n_obs": 256,
                 "n_prior_samples": 1000000,
                 "batch_size": 100000,

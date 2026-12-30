@@ -1,9 +1,12 @@
 """Rejection sampler for orbital parameter inference."""
 
 import functools
+import itertools
 import numbers
 import os
 import warnings
+from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple, cast, final
 
@@ -22,14 +25,17 @@ from unxt.quantity import ustrip
 from harv.data.containers import InputData
 from harv.distributions import JointPrior, QuantityDistribution
 from harv.models._helpers import (
+    _DRAW_CHUNK,
+    _LIKELIHOOD_CHUNK,
     LinearRole,
     _evaluate_nonlinear_log_prior,
     _nonlinear_unit,
     _unwrap_dist,
+    _vmap_corrected,
     classify_linear_prior,
     pinned_linear_names,
 )
-from harv.models.component import AbstractComponentModel
+from harv.models.component import BLOCK_CORRELATION_WARNING, AbstractComponentModel
 from harv.models.joint import JointModel
 from harv.models.priors import HarvPrior
 from harv.models.ties import TiedPrior
@@ -112,7 +118,9 @@ def _wrap_unit_values(
 ) -> dict[str, Any]:
     """Wrap QuantityDistribution-sampled base params in Q objects.
 
-    Extension params (jitter, etc.) are left as raw scalars.
+    Extension params (jitter, etc.) are left as raw scalars, except a
+    KeplerianCompanion's orbit parameters, which ``base_names`` includes: pass
+    :func:`_unit_priors` so their (extension) priors are seen.
     TODO: why are the extension params left as raw scalars?
     """
     result = dict(values)
@@ -121,6 +129,101 @@ def _wrap_unit_values(
         if unit is not None and name in base_names:
             result[name] = Q(result[name], unit)
     return result
+
+
+def _unit_priors(
+    prior: HarvPrior, model: AbstractComponentModel | JointModel
+) -> dict[str, Any]:
+    """Nonlinear priors by model key, extensions included, for ``_wrap_unit_values``."""
+    extension, _ = _nonlinear_extension_priors_from_model(prior, model)
+    return {**extension, **prior.nonlinear_priors}
+
+
+def _with_linear_units(
+    model: AbstractComponentModel | JointModel, result: dict[str, Any], data: Any
+) -> dict[str, AbstractQuantity]:
+    """Attach units to vmapped ``sample_conditional_linear`` draws, flattened.
+
+    A joint model's per-component sub-dicts are flattened to bare names, except
+    names that several components declare (e.g. ``rv_semiamp`` in an SB2), which
+    become ``"<component>.<name>"`` so that none overwrites another. Shared
+    parameters are already at the top level, under their bare names.
+    """
+    if not isinstance(model, JointModel):
+        units = model._linear_param_units(data)
+        return {name: Q(arr, units.get(name, "")) for name, arr in result.items()}
+    name_counts = Counter(
+        name for comp in model.components.values() for name in comp._all_linear_names()
+    )
+    shared_units = model._shared_linear_units(data)
+    final: dict[str, AbstractQuantity] = {}
+    for key, value in result.items():
+        if isinstance(value, dict):
+            units = model.components[key]._linear_param_units(data[key])
+            for name, arr in value.items():
+                final_name = f"{key}.{name}" if name_counts[name] > 1 else name
+                final[final_name] = Q(arr, units.get(name, ""))
+        else:
+            final[key] = Q(value, shared_units.get(key, ""))
+    return final
+
+
+# ponytail: checks at most this many posterior samples (one jit + vmap); use all of
+# them if a correlated minority ever matters.
+_N_CORRELATION_CHECK = 256
+
+
+def _warn_block_correlation(
+    model: AbstractComponentModel | JointModel,
+    samples: dict[str, jax.Array],
+    data: Any,
+    wrap: Any,
+    linear_priors: dict[str, Any] | None,
+    marginalized_names: tuple[str, ...] | None,
+) -> None:
+    """Warn once when corrected linear blocks are correlated in the posterior.
+
+    With several exactly-corrected blocks (e.g. a ``KeplerianCompanion``'s and the
+    model's own Thiele-Innes constants) the prior correction is factorized, which is
+    approximate when the blocks are correlated (spec §`KeplerianCompanion`).
+    ``wrap`` maps one raw sample to the values ``log_prob`` takes. A no-op for fewer
+    than two blocks in one component (on the joint path, one component declares all).
+    """
+    components = (
+        tuple(model.components.values()) if isinstance(model, JointModel) else (model,)
+    )
+    if (
+        max(len(c._correction_hooks()) for c in components) < 2
+        or not samples
+        or next(iter(samples.values())).shape[0] == 0
+    ):
+        return
+    # Evenly spaced, not the first rows: MCMC chains are concatenated.
+    n = next(iter(samples.values())).shape[0]
+    rows = np.linspace(0, n - 1, min(n, _N_CORRELATION_CHECK)).astype(int)
+    subset = {k: v[rows] for k, v in samples.items()}
+    rho = eqx.filter_jit(
+        jax.vmap(
+            lambda s: model.corrected_block_correlation(
+                wrap(s),
+                data,
+                linear_priors=linear_priors or {},
+                marginalized_names=marginalized_names,
+            )
+        )
+    )(subset)
+    rho_max = float(jnp.max(rho))
+    if rho_max > BLOCK_CORRELATION_WARNING:
+        warnings.warn(
+            f"Corrected linear blocks (e.g. a KeplerianCompanion's Thiele-Innes "
+            f"constants and the model's) reach a posterior correlation of "
+            f"{rho_max:.2f} (> {BLOCK_CORRELATION_WARNING}), so their factorized "
+            "exact-prior correction is approximate here. For along-scan "
+            "astrometry, AugmentedThieleInnesAstrometry needs no correction and "
+            "is exact; see spec §KeplerianCompanion.",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 @functools.cache
@@ -369,6 +472,70 @@ def _gather(
     )
 
 
+def _fold_sums_impl(
+    ln_likelihoods: jax.Array, sums: tuple[jax.Array, ...], ignore_non_finite: bool
+) -> tuple[jax.Array, tuple[jax.Array, ...]]:
+    """Fold a chunk into ``(ln_s1, ln_s2, max ln L)``; also return its cleaned ln L.
+
+    Examples
+    --------
+    >>> import jax.numpy as jnp
+    >>> from harv.samplers.rejection import _fold_sums
+    >>> empty = (jnp.asarray(-jnp.inf),) * 3
+    >>> ll, sums = _fold_sums(jnp.array([0.0, jnp.nan]), empty, True)
+    >>> ll.tolist(), [float(v) for v in sums]
+    ([0.0, -inf], [0.0, 0.0, 0.0])
+    """
+    ll = ln_likelihoods
+    if ignore_non_finite:
+        ll = jnp.where(jnp.isfinite(ll), ll, -jnp.inf)
+    ln_s1, ln_s2, max_ll = sums
+    return ll, (
+        jnp.logaddexp(ln_s1, logsumexp(ll)),
+        jnp.logaddexp(ln_s2, logsumexp(2.0 * ll)),
+        # jnp.maximum, not max(): a NaN propagates, as jnp.max over the library would.
+        jnp.maximum(max_ll, jnp.max(ll)),
+    )
+
+
+_fold_sums = jax.jit(_fold_sums_impl, static_argnames=("ignore_non_finite",))
+
+
+def _fold_top_k_impl(
+    columns: tuple[jax.Array, ...],
+    ln_likelihoods: jax.Array,
+    kept: tuple[tuple[jax.Array, ...], jax.Array] | None,
+    sums: tuple[jax.Array, ...],
+    top_k: int,
+    ignore_non_finite: bool,
+) -> tuple[tuple[tuple[jax.Array, ...], jax.Array], tuple[jax.Array, ...]]:
+    """Fold a chunk into the kept top-k rows and the evidence sums, in one dispatch.
+
+    Op by op this is several dispatches per parameter per chunk, which on a GPU
+    took as long as the likelihood itself.
+    """
+    ll, sums = _fold_sums_impl(ln_likelihoods, sums, ignore_non_finite)
+
+    def cut(cols: tuple[jax.Array, ...], ll: jax.Array) -> Any:
+        if ll.shape[0] <= top_k:
+            return cols, ll  # nothing can be dropped yet
+        idx = _top_k_indices_impl(ll, top_k)
+        return tuple(v[idx] for v in cols), ll[idx]
+
+    # Cut the chunk to its own top-k first, so a whole chunk is never copied.
+    columns, ll = cut(columns, ll)
+    if kept is not None:  # kept rows first: they win ties
+        columns = tuple(
+            jnp.concatenate([old, new])
+            for old, new in zip(kept[0], columns, strict=True)
+        )
+        columns, ll = cut(columns, jnp.concatenate([kept[1], ll]))
+    return (columns, ll), sums
+
+
+_fold_top_k = jax.jit(_fold_top_k_impl, static_argnames=("top_k", "ignore_non_finite"))
+
+
 class _LibraryStream(NamedTuple):
     """Running reduction of a prior library that arrives in chunks.
 
@@ -383,9 +550,10 @@ class _LibraryStream(NamedTuple):
     always passes (``u < 1``). After the last chunk the kept rows are exactly
     the rows the test accepts against the overall max, in arrival order.
 
-    ``add`` returns a new stream; nothing is mutated. It runs eagerly, between
-    chunks. Each eager op compiles once per input shape, which decides where the
-    kept rows live. The top-k rows stay on device, at fixed shapes once
+    ``add`` returns a new stream; nothing is mutated. Its device work is one
+    jitted fold (:func:`_fold_top_k` or :func:`_fold_sums`) plus, for rejection,
+    the candidate gathers. Each compiles once per input shape, which decides
+    where the kept rows live. The top-k rows stay on device, at fixed shapes once
     ``top_k`` rows are in. The rejection candidates change count every chunk,
     so they live on the host as NumPy arrays, one set per chunk in
     ``candidates``. Adding a chunk appends to that tuple, so earlier chunks are
@@ -424,42 +592,66 @@ class _LibraryStream(NamedTuple):
         uniforms: jax.Array | None = None,
     ) -> "_LibraryStream":
         """Fold in one chunk, with its rejection uniforms (``None`` for top-k)."""
-        ll = ln_likelihoods
-        if self.ignore_non_finite:
-            ll = jnp.where(jnp.isfinite(ll), ll, -jnp.inf)
-        # jnp.maximum, not max(): a NaN propagates, as jnp.max over the library would.
-        max_ll = jnp.maximum(self.max_ln_likelihood, jnp.max(ll))
+        # Fixing the dtype of the initial Python floats saves a second compile.
+        dtype = ln_likelihoods.dtype
+        sums = tuple(
+            jnp.asarray(v, dtype)
+            for v in (self.ln_s1, self.ln_s2, self.max_ln_likelihood)
+        )
         if self.top_k is None:
+            ll, sums = _fold_sums(ln_likelihoods, sums, self.ignore_non_finite)
             merged = self._merge_candidates(
-                rows, ll, cast("jax.Array", uniforms), max_ll
+                rows, ll, cast("jax.Array", uniforms), sums[2]
             )
         else:
-            merged = self._merge_top_k(rows, ll)
+            # Tuples, not dicts: jit returns dicts with sorted keys, and the key
+            # order is the parameters' declaration order.
+            kept = None
+            if self.rows is not None:
+                kept = (tuple(self.rows[k] for k in rows), self.ln_likelihoods)
+            (columns, ll), sums = _fold_top_k(
+                tuple(rows.values()),
+                ln_likelihoods,
+                kept,
+                sums,
+                self.top_k,
+                self.ignore_non_finite,
+            )
+            merged = self._replace(
+                rows=dict(zip(rows, columns, strict=True)), ln_likelihoods=ll
+            )
         return merged._replace(
-            ln_s1=jnp.logaddexp(self.ln_s1, logsumexp(ll)),
-            ln_s2=jnp.logaddexp(self.ln_s2, logsumexp(2.0 * ll)),
-            max_ln_likelihood=max_ll,
-            n=self.n + int(ll.shape[0]),
+            ln_s1=sums[0],
+            ln_s2=sums[1],
+            max_ln_likelihood=sums[2],
+            n=self.n + int(ln_likelihoods.shape[0]),
         )
 
-    def _merge_top_k(
-        self, rows: dict[str, jax.Array], ll: jax.Array
+    def fold(
+        self,
+        chunks: Iterable[tuple[int, dict[str, jax.Array], jax.Array]],
+        rej_key: jax.Array,
+        n_requested_samples: int | None = None,
     ) -> "_LibraryStream":
-        # Cut the chunk to its own top-k first, so a whole chunk is never copied.
-        rows, ll = self._top_k(rows, ll)
-        if self.rows is not None:  # kept rows first: they win ties
-            rows = {k: jnp.concatenate([self.rows[k], v]) for k, v in rows.items()}
-            rows, ll = self._top_k(rows, jnp.concatenate([self.ln_likelihoods, ll]))
-        return self._replace(rows=rows, ln_likelihoods=ll)
+        """Add ``(index, rows, ln L)`` chunks until enough rows are accepted.
 
-    def _top_k(
-        self, rows: dict[str, jax.Array], ll: jax.Array
-    ) -> tuple[dict[str, jax.Array], jax.Array]:
-        k = cast("int", self.top_k)
-        if ll.shape[0] <= k:
-            return rows, ll  # nothing can be dropped yet
-        idx = _top_k_indices(ll, k)
-        return {name: v[idx] for name, v in rows.items()}, ll[idx]
+        A chunk's rejection uniforms come from ``fold_in(rej_key, index)``. Pass
+        ``chunks`` as a generator expression: it holds no chunk while the next is
+        computed, and :meth:`ready` waits for each, so one is live at a time.
+        """
+        stream = self
+        for i, rows, ll in chunks:
+            uniforms = None
+            if self.top_k is None:
+                uniforms = jr.uniform(jr.fold_in(rej_key, i), ll.shape)
+            stream = stream.add(rows, ll, uniforms).ready()
+            del rows, ll, uniforms
+            if (
+                n_requested_samples is not None
+                and stream.n_accepted >= n_requested_samples
+            ):
+                break
+        return stream
 
     def _merge_candidates(
         self,
@@ -523,37 +715,27 @@ class _LibraryStream(NamedTuple):
                 self.ln_likelihoods
             )
         chunks = self.candidates
-        sizes = np.array([ll.size for _, ll, _ in chunks])
+        ll = np.concatenate([c[1] for c in chunks])
         idx = None
         if max_posterior_samples is not None:
             idx = _subsample_indices(
-                cast("jax.Array", key), int(sizes.sum()), max_posterior_samples
+                cast("jax.Array", key), ll.size, max_posterior_samples
             )
-        if idx is None:
-            parts: list[Any] = [slice(None)] * len(chunks)
-            order = None
-        else:
-            # Each pick's chunk and offset in it. side="right" skips empty
-            # chunks, whose start equals the next chunk's.
-            idx = np.asarray(idx)
-            starts = np.concatenate([[0], np.cumsum(sizes)[:-1]])
-            which = np.searchsorted(starts, idx, side="right") - 1
-            grouped = np.argsort(which, kind="stable")  # picks, chunk by chunk
-            bounds = np.searchsorted(which[grouped], np.arange(1, len(chunks)))
-            parts = [
-                p - s
-                for p, s in zip(np.split(idx[grouped], bounds), starts, strict=True)
-            ]
-            order = np.argsort(grouped)  # back to the order of the picks
+        pick = slice(None) if idx is None else np.asarray(idx)
+        # One column at a time, so only one is ever held twice on the host.
+        rows = {
+            k: jnp.asarray(np.concatenate([c[0][k] for c in chunks])[pick])
+            for k in chunks[0][0]
+        }
+        return rows, jnp.asarray(ll[pick])
 
-        def join(column: Any) -> jax.Array:
-            out = np.concatenate(
-                [column(c)[p] for c, p in zip(chunks, parts, strict=True)]
-            )
-            return jnp.asarray(out if order is None else out[order])
+    @property
+    def n_accepted(self) -> int:
+        """Rows that pass the rejection test against the running max so far.
 
-        names = chunks[0][0]
-        return {k: join(lambda c, k=k: c[0][k]) for k in names}, join(lambda c: c[1])
+        A host-side count: the candidates are already host arrays.
+        """
+        return sum(ll.size for _, ll, _ in self.candidates)
 
     def ready(self) -> "_LibraryStream":
         """Wait for the device work behind this stream, then return it.
@@ -582,13 +764,71 @@ class _LibraryStream(NamedTuple):
         )
 
 
+def _doubling_chunk_sizes(n_total: int, batch_size: int, cap: int | None) -> list[int]:
+    """Chunk sizes for ``n_requested_samples`` (spec §Iterative rejection).
+
+    Chunk ``i`` has ``min(batch_size * 2**i, cap, remaining)`` rows. With
+    ``cap=None`` the cap is ``2**20`` rounded down to a multiple of
+    ``batch_size`` (at least ``batch_size``).
+
+    Examples
+    --------
+    >>> from harv.samplers.rejection import _doubling_chunk_sizes
+    >>> _doubling_chunk_sizes(2000, 100, 400)
+    [100, 200, 400, 400, 400, 400, 100]
+    >>> _doubling_chunk_sizes(5, 100, None)
+    [5]
+    >>> _doubling_chunk_sizes(10**7, 100_000, None)[:6]
+    [100000, 200000, 400000, 800000, 1000000, 1000000]
+    """
+    if cap is None:
+        cap = max(batch_size, (1 << 20) // batch_size * batch_size)
+    sizes: list[int] = []
+    size, remaining = batch_size, n_total
+    while remaining > 0:
+        sizes.append(min(size, cap, remaining))
+        remaining -= sizes[-1]
+        size *= 2
+    return sizes
+
+
+def _iterative_metadata(
+    n_requested_samples: int | None, n_accepted: int, n_prior: int
+) -> dict[str, int]:
+    """``n_prior_samples`` metadata for an iterative run, warning on a shortfall.
+
+    Empty without ``n_requested_samples`` (spec §Iterative rejection).
+
+    Examples
+    --------
+    >>> from harv.samplers.rejection import _iterative_metadata
+    >>> _iterative_metadata(None, 3, 100), _iterative_metadata(3, 3, 100)
+    ({}, {'n_prior_samples': 100})
+    """
+    if n_requested_samples is None:
+        return {}
+    if n_accepted < n_requested_samples:
+        msg = (
+            f"n_requested_samples={n_requested_samples}, but only {n_accepted} of "
+            f"{n_prior} prior draws were accepted. Draw a larger prior library "
+            "(n_prior_samples), or draw the posterior with "
+            "NumpyroSampler(prior, model).run(data, init_samples=samples), using "
+            "these as a warm start."
+        )
+        warnings.warn(msg, UserWarning, skip_file_prefixes=_CALLER_FRAME_SKIP)
+    return {"n_prior_samples": n_prior}
+
+
 def _validate_selection_policy(
-    max_posterior_samples: int | None, top_k: int | None
+    max_posterior_samples: int | None,
+    top_k: int | None,
+    n_requested_samples: int | None = None,
 ) -> None:
     """Reject conflicting output-shape policies at the entry point.
 
     ``max_posterior_samples`` caps a data-dependent rejection result; ``top_k``
-    fixes the output length exactly.  Combining them is always a mistake, and
+    fixes the output length exactly; ``n_requested_samples`` grows the library
+    until that many are accepted.  Combining any two is always a mistake, and
     it is worth catching before the likelihood evaluation rather than after.
 
     Parameters
@@ -597,24 +837,43 @@ def _validate_selection_policy(
         The rejection-path cap.
     top_k : int | None
         The top-K-by-weight output length.
+    n_requested_samples : int | None
+        The iterative-rejection target.
 
     Raises
     ------
     ValueError
-        If both are set, or if ``top_k`` is not positive.
+        If more than one is set, or if ``top_k`` or ``n_requested_samples``
+        is not positive.
+
+    Examples
+    --------
+    >>> from harv.samplers.rejection import _validate_selection_policy
+    >>> _validate_selection_policy(None, None, 10)
+    >>> _validate_selection_policy(None, None, 0)
+    Traceback (most recent call last):
+    ...
+    ValueError: n_requested_samples must be a positive integer, got 0.
     """
-    if top_k is None:
-        return
-    if max_posterior_samples is not None:
+    given = {
+        "max_posterior_samples": max_posterior_samples,
+        "top_k": top_k,
+        "n_requested_samples": n_requested_samples,
+    }
+    if sum(v is not None for v in given.values()) > 1:
         msg = (
-            "max_posterior_samples and top_k are mutually exclusive: the first "
-            "caps a data-dependent rejection result, the second fixes the "
-            "output length exactly. Pass only one."
+            "max_posterior_samples, top_k and n_requested_samples are mutually "
+            "exclusive: the first caps a data-dependent rejection result, the "
+            "second fixes the output length exactly, the third grows the "
+            "library until that many are accepted. Pass only one; got "
+            + ", ".join(f"{k}={v}" for k, v in given.items() if v is not None)
+            + "."
         )
         raise ValueError(msg)
-    if top_k < 1:
-        msg = f"top_k must be a positive integer, got {top_k}."
-        raise ValueError(msg)
+    for name, value in (("top_k", top_k), ("n_requested_samples", n_requested_samples)):
+        if value is not None and value < 1:
+            msg = f"{name} must be a positive integer, got {value}."
+            raise ValueError(msg)
 
 
 def _describe_prior(d: Any) -> tuple[str, str]:
@@ -686,7 +945,8 @@ class RejectionSampler(AbstractSampler):
         library drawn, though a chunked library is a different draw than an
         unchunked one with the same key. Must be a positive multiple of
         ``batch_size``. Default ``None``: no limit, the whole library at once.
-        :meth:`run_with_samples` ignores it. See ``docs/spec.md`` §``run``.
+        :meth:`run_with_samples` ignores it. With ``n_requested_samples`` it
+        is only the chunk cap. See ``docs/spec.md`` §``run``.
 
     Examples
     --------
@@ -910,6 +1170,7 @@ class RejectionSampler(AbstractSampler):
         *,
         key: jax.Array,
         n_prior_samples: int,
+        n_requested_samples: int | None = None,
         max_posterior_samples: int | None = None,
         top_k: int | None = None,
         ignore_non_finite: bool = False,
@@ -923,12 +1184,23 @@ class RejectionSampler(AbstractSampler):
         data
             Observed data: an :class:`~harv.data.AbstractData` subclass
             (e.g. :class:`~harv.data.RVData`,
-            :class:`~harv.data.GaiaAstrometryData`) for single-component
+            :class:`~harv.data.AlongScanAstrometryData`) for single-component
             models, or an :class:`~harv.data.AbstractDatasetContainer`
             (e.g. :class:`~harv.data.SystemData`,
             :class:`~harv.data.SourceData`) for :class:`~harv.JointModel`.
         n_prior_samples
-            Number of samples to draw from the prior.
+            Number of samples to draw from the prior; with
+            ``n_requested_samples``, the most the run may draw.
+        n_requested_samples
+            If set, draw the prior library in chunks whose sizes double
+            (``batch_size``, ``2 * batch_size``, ..., capped at
+            ``max_samples_in_memory`` or about ``2**20``) and stop once this
+            many samples are accepted, returning exactly this many. The rows
+            are an exact rejection sample of the library drawn, whose size is
+            recorded in ``metadata["n_prior_samples"]``. If ``n_prior_samples``
+            draws accept fewer, returns them all with a ``UserWarning``.
+            Mutually exclusive with ``top_k`` and ``max_posterior_samples``.
+            See ``docs/spec.md`` §Iterative rejection.
         max_posterior_samples
             Maximum number of posterior samples to return. If None, returns all
             accepted samples. Mutually exclusive with ``top_k``.
@@ -981,12 +1253,42 @@ class RejectionSampler(AbstractSampler):
         Raises
         ------
         ValueError
-            If both ``max_posterior_samples`` and ``top_k`` are set, if
-            ``top_k`` is not positive, or if it exceeds
+            If more than one of ``max_posterior_samples``, ``top_k`` and
+            ``n_requested_samples`` is set, if ``top_k`` or
+            ``n_requested_samples`` is not positive, or if ``top_k`` exceeds
             ``max_samples_in_memory``.
+
+        Examples
+        --------
+        Stop once 50 samples are accepted, drawing at most 10**6:
+
+        >>> import jax
+        >>> import jax.numpy as jnp
+        >>> from unxt import Q
+        >>> from harv import RejectionSampler, RVData, RVModel, StandardRV
+        >>> data = RVData(
+        ...     time=Q(jnp.linspace(0, 100, 5), "day"),
+        ...     rv=Q(jnp.zeros(5), "km/s"),
+        ...     rv_err=Q(jnp.full(5, 1.0), "km/s"),
+        ... )
+        >>> prior = StandardRV().default_prior(
+        ...     period_min=Q(2.0, "day"),
+        ...     period_max=Q(1000.0, "day"),
+        ...     sigma_K0=Q(30.0, "km/s"),
+        ...     sigma_v0=Q(50.0, "km/s"),
+        ... )
+        >>> sampler = RejectionSampler(prior, RVModel(), batch_size=1000)
+        >>> samples = sampler.run(
+        ...     data,
+        ...     key=jax.random.key(0),
+        ...     n_prior_samples=10**6,
+        ...     n_requested_samples=50,
+        ... )
+        >>> samples.n_samples, samples.metadata["n_prior_samples"] < 10**6
+        (50, True)
         """
         _validate_data(data, self.model)
-        _validate_selection_policy(max_posterior_samples, top_k)
+        _validate_selection_policy(max_posterior_samples, top_k, n_requested_samples)
         cap = self.max_samples_in_memory
         if top_k is not None and cap is not None and top_k > cap:
             msg = (
@@ -1013,33 +1315,44 @@ class RejectionSampler(AbstractSampler):
         )
 
         evidence_stats = None
-        if cap is None or n_prior_samples <= cap:
+        if n_requested_samples is None and (cap is None or n_prior_samples <= cap):
             prior_samples, ln_likelihoods = self._sample_prior_and_evaluate_batched(
                 prepared.model, sample_key, n_prior_samples, *rest
             )
         else:
-            # Chunked (spec §run). The chunk index is folded into sample_key and
-            # rej_key, never key: fold_in(key, 2) and (key, 3) are taken below.
-            # Full chunks share one compiled shape. The last is drawn at its own
-            # size, which _sample_prior_and_evaluate_batched pads to a multiple
-            # of batch_size and slices back (not masks: padded rows set to -inf
-            # could tie with real -inf rows in top_k): one more compile, and
-            # fewer than batch_size wasted draws. A sharded chunk is not
+            # Chunked (spec §run), or doubling chunks that stop early (spec
+            # §Iterative rejection). The chunk index is folded into sample_key
+            # and rej_key, never key: fold_in(key, 2) and (key, 3) are taken
+            # below. Equal chunks share one compiled shape. The last is drawn at
+            # its own size, which _sample_prior_and_evaluate_batched pads to a
+            # multiple of batch_size and slices back (not masks: padded rows set
+            # to -inf could tie with real -inf rows in top_k): one more compile,
+            # and fewer than batch_size wasted draws. A sharded chunk is not
             # gathered; the stream copies out only the rows it keeps, and
             # _finalize_posterior gathers those.
+            if n_requested_samples is None:
+                cap = cast("int", cap)
+                n_full, rem = divmod(n_prior_samples, cap)
+                sizes = [cap] * n_full + ([rem] if rem else [])
+            else:
+                sizes = _doubling_chunk_sizes(n_prior_samples, self.batch_size, cap)
             stream = _LibraryStream(top_k=top_k, ignore_non_finite=ignore_non_finite)
-            for i in range(-(-n_prior_samples // cap)):
-                n_i = min(cap, n_prior_samples - i * cap)
-                rows, ll = self._sample_prior_and_evaluate_batched(
-                    prepared.model, jr.fold_in(sample_key, i), n_i, *rest
-                )
-                uniforms = None
-                if top_k is None:
-                    uniforms = jr.uniform(jr.fold_in(rej_key, i), (n_i,))
-                stream = stream.add(rows, ll, uniforms)
-                del rows, ll, uniforms
-                stream = stream.ready()  # one chunk live at a time
-            prior_samples, ln_likelihoods = stream.selected(max_posterior_samples, key)
+            stream = stream.fold(
+                (
+                    (
+                        i,
+                        *self._sample_prior_and_evaluate_batched(
+                            prepared.model, jr.fold_in(sample_key, i), n_i, *rest
+                        ),
+                    )
+                    for i, n_i in enumerate(sizes)
+                ),
+                rej_key,
+                n_requested_samples,
+            )
+            prior_samples, ln_likelihoods = stream.selected(
+                n_requested_samples or max_posterior_samples, key
+            )
             evidence_stats = stream.evidence_stats()
             rej_key = None  # the stream has already accepted the rows
 
@@ -1056,6 +1369,7 @@ class RejectionSampler(AbstractSampler):
             return_logprobs=return_logprobs,
             return_evidence_stats=return_evidence_stats,
             evidence_stats=evidence_stats,
+            n_requested_samples=n_requested_samples,
         )
 
     def _finalize_posterior(
@@ -1073,6 +1387,7 @@ class RejectionSampler(AbstractSampler):
         return_logprobs: bool,
         return_evidence_stats: bool,
         evidence_stats: dict[str, Any] | None = None,
+        n_requested_samples: int | None = None,
     ) -> Samples:
         """Shared downstream: select -> linear -> Samples assembly.
 
@@ -1096,6 +1411,10 @@ class RejectionSampler(AbstractSampler):
         ``ln_likelihoods``. On the rejection path those rows are already the
         accepted set, which ``rej_key=None`` says: only the
         ``max_posterior_samples`` subsample is left to do.
+
+        With ``n_requested_samples`` the rows are already the final ones; it
+        only records ``metadata["n_prior_samples"]`` and warns if fewer than
+        requested were accepted (spec §Iterative rejection).
         """
         prior_samples, ln_likelihoods = _gather(prior_samples, ln_likelihoods)
         model = prepared.model
@@ -1131,6 +1450,17 @@ class RejectionSampler(AbstractSampler):
             data,
             effective_linear_prior,
             n_samples=n_accepted,
+        )
+
+        base_names = model._base_nonlinear_names()
+        unit_priors = _unit_priors(self.prior, model)
+        _warn_block_correlation(
+            model,
+            accepted_nonlinear,
+            data,
+            lambda s: _wrap_unit_values(s, unit_priors, base_names),
+            effective_linear_prior,
+            effective_marginalized_names,
         )
 
         # Build nonlinear dict as Quantities with units from the prior.
@@ -1185,6 +1515,11 @@ class RejectionSampler(AbstractSampler):
         # recovered -- and the weights are what make the output usable.
         if return_evidence_stats or top_k is not None:
             metadata.update(evidence_meta)
+        metadata.update(
+            _iterative_metadata(
+                n_requested_samples, n_accepted, int(evidence_meta["n_prior_samples"])
+            )
+        )
 
         if top_k is not None:
             # Fraction of total posterior mass the returned top_k capture:
@@ -1316,6 +1651,7 @@ class RejectionSampler(AbstractSampler):
         prior_samples: "Samples | str | os.PathLike[str]",
         *,
         key: jax.Array,
+        n_requested_samples: int | None = None,
         max_posterior_samples: int | None = None,
         top_k: int | None = None,
         ignore_non_finite: bool = False,
@@ -1341,6 +1677,12 @@ class RejectionSampler(AbstractSampler):
             ``prior.sample(...)``) or an ``str`` / ``os.PathLike`` path to an
             HDF5 file. The HDF5 path is streamed batch by batch, so the file
             may be much larger than RAM.
+        n_requested_samples
+            See :meth:`run`; the library's length is the cap. An in-memory
+            library is evaluated in doubling chunks, in library order; an HDF5
+            cache checks after every ``batch_size`` batch it reads. Either way
+            the rest of the library is never evaluated once this many are
+            accepted.
         max_posterior_samples
             See :meth:`run`.
         top_k
@@ -1374,12 +1716,38 @@ class RejectionSampler(AbstractSampler):
         Raises
         ------
         ValueError
-            If both ``max_posterior_samples`` and ``top_k`` are set, if
-            ``top_k`` is not positive, if ``prior_samples`` is empty, or if the
-            model has nothing to sample (use :meth:`run`).
+            If more than one of ``max_posterior_samples``, ``top_k`` and
+            ``n_requested_samples`` is set, if ``top_k`` or
+            ``n_requested_samples`` is not positive, if ``prior_samples`` is
+            empty, or if the model has nothing to sample (use :meth:`run`).
+
+        Examples
+        --------
+        >>> import jax
+        >>> import jax.numpy as jnp
+        >>> from unxt import Q
+        >>> from harv import RejectionSampler, RVData, RVModel, StandardRV
+        >>> data = RVData(
+        ...     time=Q(jnp.linspace(0, 100, 5), "day"),
+        ...     rv=Q(jnp.zeros(5), "km/s"),
+        ...     rv_err=Q(jnp.full(5, 1.0), "km/s"),
+        ... )
+        >>> prior = StandardRV().default_prior(
+        ...     period_min=Q(2.0, "day"),
+        ...     period_max=Q(1000.0, "day"),
+        ...     sigma_K0=Q(30.0, "km/s"),
+        ...     sigma_v0=Q(50.0, "km/s"),
+        ... )
+        >>> library = prior.sample(100_000, key=jax.random.key(1), model=RVModel())
+        >>> sampler = RejectionSampler(prior, RVModel(), batch_size=1000)
+        >>> samples = sampler.run_with_samples(
+        ...     data, library, key=jax.random.key(0), n_requested_samples=50
+        ... )
+        >>> samples.n_samples, samples.metadata["n_prior_samples"] < 100_000
+        (50, True)
         """
         _validate_data(data, self.model)
-        _validate_selection_policy(max_posterior_samples, top_k)
+        _validate_selection_policy(max_posterior_samples, top_k, n_requested_samples)
 
         prepared = _prepare_sampler_model(
             self.prior,
@@ -1402,9 +1770,34 @@ class RejectionSampler(AbstractSampler):
         if isinstance(prior_samples, Samples):
             if prior_samples.n_samples <= 0:
                 raise ValueError("prior_samples must contain at least one sample.")
-            flat_samples, ln_likelihoods = self._evaluate_in_memory(
-                prepared, prior_samples, data
-            )
+            flat = self._flatten_prior_samples(prior_samples, prepared)
+            if n_requested_samples is None:
+                flat_samples, ln_likelihoods = self._evaluate_flat(prepared, flat, data)
+            else:
+                # Doubling chunks in library order (spec §Iterative rejection).
+                sizes = _doubling_chunk_sizes(
+                    prior_samples.n_samples,
+                    self.batch_size,
+                    self.max_samples_in_memory,
+                )
+                edges = itertools.pairwise(itertools.accumulate(sizes, initial=0))
+                stream = _LibraryStream(top_k=None, ignore_non_finite=ignore_non_finite)
+                stream = stream.fold(
+                    (
+                        (
+                            i,
+                            *self._evaluate_flat(
+                                prepared, {k: v[a:b] for k, v in flat.items()}, data
+                            ),
+                        )
+                        for i, (a, b) in enumerate(edges)
+                    ),
+                    rej_key,
+                    n_requested_samples,
+                )
+                flat_samples, ln_likelihoods = stream.selected(n_requested_samples, key)
+                evidence_stats = stream.evidence_stats()
+                rej_key = None
         else:
             stream = self._evaluate_from_hdf5(
                 prepared,
@@ -1417,8 +1810,11 @@ class RejectionSampler(AbstractSampler):
                 randomize_prior_order=randomize_prior_order,
                 top_k=top_k,
                 ignore_non_finite=ignore_non_finite,
+                n_requested_samples=n_requested_samples,
             )
-            flat_samples, ln_likelihoods = stream.selected(max_posterior_samples, key)
+            flat_samples, ln_likelihoods = stream.selected(
+                n_requested_samples or max_posterior_samples, key
+            )
             evidence_stats = stream.evidence_stats()
             rej_key = None  # the stream has already accepted the rows
 
@@ -1435,6 +1831,7 @@ class RejectionSampler(AbstractSampler):
             return_logprobs=return_logprobs,
             return_evidence_stats=return_evidence_stats,
             evidence_stats=evidence_stats,
+            n_requested_samples=n_requested_samples,
         )
 
     def _expected_prior_keys(
@@ -1521,15 +1918,18 @@ class RejectionSampler(AbstractSampler):
             padded[k] = jnp.concatenate([v, jnp.broadcast_to(v[-1:], (pad,))])
         return padded, n_total
 
-    def _evaluate_in_memory(
+    def _evaluate_flat(
         self,
         prepared: _PreparedSamplerModel,
-        prior_samples: Samples,
+        flat: dict[str, jax.Array],
         data: Any,
     ) -> tuple[dict[str, jax.Array], jax.Array]:
-        """In-memory branch of :meth:`run_with_samples`."""
-        flat = self._flatten_prior_samples(prior_samples, prepared)
-        n_prior_samples = prior_samples.n_samples
+        """Evaluate flat in-memory prior rows (the :meth:`run_with_samples` branch).
+
+        ``flat`` is never empty: :meth:`run_with_samples` rejects a model with
+        nothing to sample.
+        """
+        n_prior_samples = int(next(iter(flat.values())).shape[0])
         padded, _ = self._pad_to_batch_multiple(flat, n_prior_samples)
 
         ln_likelihoods = self._evaluate_log_likelihoods_batched(
@@ -1553,6 +1953,7 @@ class RejectionSampler(AbstractSampler):
         randomize_prior_order: bool,
         top_k: int | None,
         ignore_non_finite: bool,
+        n_requested_samples: int | None = None,
     ) -> _LibraryStream:
         """Disk-streaming branch of :meth:`run_with_samples`.
 
@@ -1567,7 +1968,9 @@ class RejectionSampler(AbstractSampler):
         ``top_k`` rows, or the accepted rows for rejection, with the evidence
         statistics of every row read.  The rejection uniforms of the batch at
         file position ``b`` come from ``fold_in(rej_key, b)``, so which rows
-        are accepted does not depend on the read order.
+        are accepted does not depend on the read order. With
+        ``n_requested_samples``, reading stops after the first batch that
+        brings the accepted count to it (spec §Iterative rejection).
         """
         expected_nl, expected_lin = self._expected_prior_keys(prepared)
         expected_keys = tuple(dict.fromkeys([*expected_nl, *expected_lin]))
@@ -1603,15 +2006,12 @@ class RejectionSampler(AbstractSampler):
             else:
                 batch_order = np.arange(n_batches)
 
-            stream = _LibraryStream(top_k=top_k, ignore_non_finite=ignore_non_finite)
-
-            for i in batch_order:
-                start = int(i) * self.batch_size
+            def evaluate(i: int) -> tuple[int, dict[str, jax.Array], jax.Array]:
+                start = i * self.batch_size
                 stop = min(start + self.batch_size, n_prior_samples)
                 actual = stop - start
-
                 # Pad the final batch to ``batch_size`` so the JIT cache is
-                # reused (single static shape).
+                # reused (single static shape), and drop the padding after.
                 batch = {
                     k: _read_padded(
                         (nonlinear_group if k in available_nl else linear_group)[k],
@@ -1621,24 +2021,19 @@ class RejectionSampler(AbstractSampler):
                     )
                     for k in expected_keys
                 }
-
                 ln_lik = self._evaluate_log_likelihoods_one_batch(
                     prepared.model,
                     batch,
                     prepared.effective_linear_prior or {},
                     prepared.effective_marginalized_names,
                     data,
-                )[:actual]  # drop the padding
-                uniforms = None
-                if top_k is None:
-                    uniforms = jr.uniform(jr.fold_in(rej_key, int(i)), (actual,))
-                stream = stream.add(
-                    {k: v[:actual] for k, v in batch.items()}, ln_lik, uniforms
                 )
-                del batch, ln_lik, uniforms
-                stream = stream.ready()  # reads must not run ahead of the device
+                return i, {k: v[:actual] for k, v in batch.items()}, ln_lik[:actual]
 
-        return stream
+            stream = _LibraryStream(top_k=top_k, ignore_non_finite=ignore_non_finite)
+            return stream.fold(
+                (evaluate(int(i)) for i in batch_order), rej_key, n_requested_samples
+            )
 
     @eqx.filter_jit
     def _sample_prior_and_evaluate_batched(
@@ -1775,17 +2170,21 @@ class RejectionSampler(AbstractSampler):
         """
         prior = self.prior
         base_names = model._base_nonlinear_names()
+        unit_priors = _unit_priors(prior, model)
 
         def evaluate(batch: dict[str, jax.Array], data: Any) -> jax.Array:
-            wrapped = _wrap_unit_values(batch, prior.nonlinear_priors, base_names)
-            return jax.vmap(
+            wrapped = _wrap_unit_values(batch, unit_priors, base_names)
+            return _vmap_corrected(
+                model,
                 lambda s: model.log_prob(
                     s,
                     data,
                     linear_priors=eff_linear or None,
                     marginalized_names=marginalize_names,
-                )
-            )(wrapped)
+                ),
+                wrapped,
+                _LIKELIHOOD_CHUNK,
+            )
 
         mesh = _device_mesh(self.batch_size)
         if mesh is None:
@@ -1861,11 +2260,12 @@ class RejectionSampler(AbstractSampler):
         """
         prior = self.prior
         base_names = model._base_nonlinear_names()
+        unit_priors = _unit_priors(prior, model)
         model_keys = tuple(nonlinear_samples.keys())
 
         def _sample_one(key: jax.Array, sample: dict[str, jax.Array]) -> dict[str, Any]:
             raw = {k: sample[k] for k in model_keys}
-            wrapped = _wrap_unit_values(raw, prior.nonlinear_priors, base_names)
+            wrapped = _wrap_unit_values(raw, unit_priors, base_names)
             return model.sample_conditional_linear(
                 wrapped,
                 data,
@@ -1874,7 +2274,9 @@ class RejectionSampler(AbstractSampler):
                 marginalized_names=marginalized_names,
             )
 
-        return jax.vmap(_sample_one)(keys, nonlinear_samples)
+        return _vmap_corrected(
+            model, lambda a: _sample_one(*a), (keys, nonlinear_samples), _DRAW_CHUNK
+        )
 
     def _sample_linear_parameters(
         self,
@@ -1917,37 +2319,4 @@ class RejectionSampler(AbstractSampler):
             linear_priors,
         )
 
-        # Attach units from the model's linear_param_units
-        if isinstance(model, JointModel):
-            # Detect which per-component param names appear in more than one
-            # component.  Colliding names (e.g. both "rv_semiamp" in an SB2)
-            # are namespaced as "comp_name.param_name" to avoid silent overwrites.
-            name_counts: dict[str, int] = {}
-            for comp in model.components.values():
-                for name in comp._all_linear_names():
-                    name_counts[name] = name_counts.get(name, 0) + 1
-
-            # Shared linear params that appear at the top level (not in
-            # per-component sub-dicts) should use bare names.
-            final: dict[str, AbstractQuantity] = {}
-            first_comp_name = next(iter(model.components))
-            first_comp = model.components[first_comp_name]
-            shared_units = first_comp._linear_param_units(data[first_comp_name])
-
-            for k, value in result.items():
-                if isinstance(value, dict):
-                    # Per-component sub-dict.
-                    comp_name = k
-                    comp = model.components[comp_name]
-                    units = comp._linear_param_units(data[comp_name])
-                    for nm, arr in value.items():
-                        final_name = (
-                            f"{comp_name}.{nm}" if name_counts.get(nm, 1) > 1 else nm
-                        )
-                        final[final_name] = Q(arr, units.get(nm, ""))
-                else:
-                    # Shared top-level param (joint path).
-                    final[k] = Q(value, shared_units.get(k, ""))
-            return final
-        units = model._linear_param_units(data)
-        return {name: Q(arr, units.get(name, "")) for name, arr in result.items()}
+        return _with_linear_units(model, result, data)

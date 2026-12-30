@@ -319,3 +319,16 @@ class TestErrors:
     def test_top_k_above_the_cap(self):
         with pytest.raises(ValueError, match="exceeds max_samples_in_memory"):
             _sampler(500).run(_data(), key=jr.key(0), n_prior_samples=400, top_k=501)
+
+
+def test_top_k_stream_keeps_the_column_order() -> None:
+    """The jitted fold must not sort the columns: jit sorts the keys of a dict."""
+    stream = _LibraryStream(top_k=2, ignore_non_finite=False)
+    for start in (0.0, 3.0):
+        ll = jnp.arange(start, start + 3.0)
+        stream = stream.add({"period": ll, "eccentricity": -ll}, ll)
+    rows, ll = stream.selected()
+    assert list(rows) == ["period", "eccentricity"]
+    assert rows["period"].tolist() == [5.0, 4.0]
+    assert rows["eccentricity"].tolist() == [-5.0, -4.0]
+    assert ll.tolist() == [5.0, 4.0]

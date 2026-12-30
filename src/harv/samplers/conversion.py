@@ -3,8 +3,11 @@
 This first implementation supports single-component RV and Gaia astrometry
 parameterizations only:
 
-- RV: ``StandardRV <-> SqrtEccRV``
-- Gaia astrometry: ``StandardGaiaAstrometry <-> ThieleInnesGaiaAstrometry``
+- RV: ``StandardRV <-> SqrtEccRV``, and ``ThieleInnesRV <-> StandardRV``
+- Gaia astrometry: ``StandardAstrometry <-> ThieleInnesAstrometry``, and
+  ``AugmentedThieleInnesAstrometry -> ThieleInnesAstrometry`` (and on to
+  ``StandardAstrometry``); not back, since nothing sets ``ti_u_mixture`` and
+  ``ti_w_mixture``
 
 Parameters not declared by the source parameterization (for example, extension
 parameters such as jitter or polynomial-trend coefficients) are preserved
@@ -26,13 +29,20 @@ from harv.kepler.orbits import (
 )
 from harv.models.parameterizations.base import AbstractParameterization
 from harv.models.parameterizations.gaia import (
-    StandardGaiaAstrometry,
-    ThieleInnesGaiaAstrometry,
+    _Z_NAMES,
+    AugmentedThieleInnesAstrometry,
+    StandardAstrometry,
+    ThieleInnesAstrometry,
+    _ti_from_z,
 )
-from harv.models.parameterizations.rv import SqrtEccRV, StandardRV
+from harv.models.parameterizations.rv import SqrtEccRV, StandardRV, ThieleInnesRV
 
 _RV = (StandardRV, SqrtEccRV)
-_GAIA = (StandardGaiaAstrometry, ThieleInnesGaiaAstrometry)
+_GAIA = (
+    StandardAstrometry,
+    ThieleInnesAstrometry,
+    AugmentedThieleInnesAstrometry,
+)
 
 
 def convert_parameterization(
@@ -93,10 +103,29 @@ def convert_parameterization(
     extra_nl = {k: v for k, v in nonlinear.items() if k not in nonlinear_names}
     extra_lin = {k: v for k, v in linear.items() if k not in linear_names}
 
+    augmented = AugmentedThieleInnesAstrometry
+    if isinstance(source, augmented) and not isinstance(target, augmented):
+        # z -> (A, B, F, G) is linear; the mixture variables have no counterpart.
+        mixture = ("ti_u_mixture", "ti_w_mixture")
+        nonlinear = {k: v for k, v in nonlinear.items() if k not in mixture}
+        linear = {
+            **{k: v for k, v in linear.items() if k not in _Z_NAMES},
+            **_ti_from_z(linear),
+        }
+        source = ThieleInnesAstrometry()
+    elif isinstance(target, augmented) and not isinstance(source, augmented):
+        msg = (
+            "Cannot convert to AugmentedThieleInnesAstrometry: nothing sets "
+            "its ti_u_mixture and ti_w_mixture."
+        )
+        raise NotImplementedError(msg)
+
     if type(source) is type(target):
         base_nl, base_lin = dict(nonlinear), dict(linear)
     elif isinstance(source, _RV) and isinstance(target, _RV):
         base_nl, base_lin = _convert_rv(nonlinear, linear, source, target)
+    elif {type(source), type(target)} == {ThieleInnesRV, StandardRV}:
+        base_nl, base_lin = _convert_thiele_innes_rv(nonlinear, linear, target)
     elif isinstance(source, _GAIA) and isinstance(target, _GAIA):
         base_nl, base_lin = _convert_gaia(nonlinear, linear, source, target)
     else:
@@ -159,6 +188,33 @@ def _convert_rv(
     return new_nonlinear, new_linear
 
 
+def _convert_thiele_innes_rv(
+    nonlinear: dict[str, Q],
+    linear: dict[str, Q],
+    target: AbstractParameterization,
+) -> tuple[dict[str, Q], dict[str, Q]]:
+    """Convert between ``ThieleInnesRV`` and ``StandardRV`` via ``(K, omega)``.
+
+    ``period``, ``eccentricity``, ``phase_peri`` and ``v_sys`` are shared.
+    ``K = hypot(rv_kcosw, rv_ksinw) >= 0`` and ``omega`` is wrapped into
+    ``[0, 2*pi)``; back, ``rv_kcosw = K cos(omega)``, ``rv_ksinw = K sin(omega)``.
+    """
+    shared_nl = {k: nonlinear[k] for k in ("period", "eccentricity", "phase_peri")}
+    if isinstance(target, StandardRV):
+        kcosw, ksinw = linear["rv_kcosw"], linear["rv_ksinw"]
+        arg_peri = jnp.mod(jnp.atan2(ksinw, kcosw), Q(2 * jnp.pi, "rad"))
+        new_nonlinear = {**shared_nl, "arg_peri": cast("Q", arg_peri)}
+        new_linear = {"rv_semiamp": cast("Q", jnp.hypot(kcosw, ksinw))}
+    else:
+        rv_semiamp, arg_peri = linear["rv_semiamp"], nonlinear["arg_peri"]
+        new_nonlinear = shared_nl
+        new_linear = {
+            "rv_kcosw": cast("Q", rv_semiamp * jnp.cos(arg_peri)),
+            "rv_ksinw": cast("Q", rv_semiamp * jnp.sin(arg_peri)),
+        }
+    return new_nonlinear, {**new_linear, "v_sys": linear["v_sys"]}
+
+
 def _convert_gaia(
     nonlinear: dict[str, Q],
     linear: dict[str, Q],
@@ -174,7 +230,7 @@ def _convert_gaia(
     shared_linear = {k: linear[k] for k in ("ra0", "dec0", "pmra", "pmdec", "parallax")}
 
     # source -> canonical Campbell elements
-    if isinstance(source, StandardGaiaAstrometry):
+    if isinstance(source, StandardAstrometry):
         semi_major_axis = linear["semi_major_axis"]
         arg_peri = nonlinear["arg_peri"]
         lon_asc_node = nonlinear["lon_asc_node"]
@@ -189,7 +245,7 @@ def _convert_gaia(
         cos_i = campbell["cos_i"]
 
     # canonical -> target, built in the target's declared parameter order
-    if isinstance(target, StandardGaiaAstrometry):
+    if isinstance(target, StandardAstrometry):
         new_nonlinear = {
             "period": nonlinear["period"],
             "eccentricity": nonlinear["eccentricity"],

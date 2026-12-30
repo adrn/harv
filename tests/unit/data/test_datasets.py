@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import pytest
 from unxt import Q
 
-from harv.data import GaiaAstrometryData, RVData
+from harv.data import AlongScanAstrometryData, RVData
 
 
 def _make_rv_data(time: list[float], unit: str = "day") -> RVData:
@@ -15,9 +15,9 @@ def _make_rv_data(time: list[float], unit: str = "day") -> RVData:
     )
 
 
-def _make_astrometry_data(time: list[float]) -> GaiaAstrometryData:
+def _make_astrometry_data(time: list[float]) -> AlongScanAstrometryData:
     n = len(time)
-    return GaiaAstrometryData(
+    return AlongScanAstrometryData(
         time=Q(jnp.array(time), "day"),
         al_position=Q(jnp.zeros(n), "mas"),
         al_position_err=Q(jnp.ones(n), "mas"),

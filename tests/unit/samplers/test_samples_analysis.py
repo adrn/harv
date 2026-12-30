@@ -5,6 +5,7 @@ mass-function / physical-orbit-size helpers and the optional per-sample
 log-probability storage.
 """
 
+import h5py
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -69,7 +70,7 @@ def _astro_samples(n=60, seed=1):
     return Samples(
         nonlinear=nonlinear,
         linear=linear,
-        model_type="GaiaAstrometryModel",
+        model_type="AlongScanAstrometryModel",
         metadata={"time_ref": 0.0, "time_ref_unit": "day"},
     )
 
@@ -197,6 +198,32 @@ class TestLogProbStorage:
         assert not any(
             isinstance(v, np.generic | np.ndarray) for v in loaded.metadata.values()
         )
+
+    # Back-compat (2026-12 rename): drop this test with ``_LEGACY_MODEL_TYPES`` in
+    # harv/samplers/samples.py.
+    def test_hdf5_legacy_gaia_model_type_reads_as_along_scan(self, tmp_path):
+        """A file saved before the rename loads with the new model_type.
+
+        Warm starts match ``model_type`` against ``type(component).__name__``,
+        and stacking requires equal ``model_type``, so the old name must not
+        survive the read.
+        """
+        path = tmp_path / "samples_legacy.h5"
+        _astro_samples(n=10).to_hdf5(path)
+        with h5py.File(path, "r+") as f:
+            f["metadata"].attrs["model_type"] = "GaiaAstrometryModel"
+
+        loaded = Samples.from_hdf5(path)
+        assert loaded.model_type == hm.AlongScanAstrometryModel.__name__
+
+    # Back-compat (2026-12 rename): drop this test with ``_LEGACY_MODEL_TYPES``.
+    def test_legacy_gaia_model_type_maps_when_built_in_memory(self):
+        """Samples built in user code with the old name get the new one too."""
+        s = _astro_samples(n=3)
+        built = Samples(
+            nonlinear=s.nonlinear, linear=s.linear, model_type="GaiaAstrometryModel"
+        )
+        assert built.model_type == hm.AlongScanAstrometryModel.__name__
 
 
 # ---------------------------------------------------------------------------

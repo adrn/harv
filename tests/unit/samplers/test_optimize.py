@@ -20,7 +20,7 @@ from unxt import Q
 
 import harv.models as hm
 import harv.samplers.numpyro as hn
-from harv.data import GaiaAstrometryData, RVData, SourceData
+from harv.data import AlongScanAstrometryData, RVData, SourceData
 from harv.distributions import QD
 from harv.kepler.orbits import (
     astrometric_orbit_at_times,
@@ -34,10 +34,10 @@ from harv.kepler.orbits import (
     astrometric_orbit_at_times as _astrom,
 )
 from harv.models._helpers import _evaluate_nonlinear_log_prior
-from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.extensions import Jitter
 from harv.models.joint import JointModel
-from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
+from harv.models.parameterizations.gaia import ThieleInnesAstrometry
 from harv.models.priors import HarvPrior
 from harv.models.rv import RVModel
 from harv.samplers.numpyro import NumpyroSampler
@@ -399,14 +399,14 @@ def test_missing_parallax_is_redrawn_until_finite():
     samples, a first draw with no negative parallax has odds of 2**-16.
     """
     n_obs, n = 20, 16
-    data = GaiaAstrometryData(
+    data = AlongScanAstrometryData(
         time=Q(jnp.linspace(0.0, 1000.0, n_obs), "day"),
         al_position=Q(jnp.zeros(n_obs), "mas"),
         al_position_err=Q(jnp.full(n_obs, 0.1), "mas"),
         scan_angle=Q(jnp.linspace(0.0, 6.0, n_obs), "rad"),
         parallax_factor=jnp.sin(jnp.linspace(0.0, 12.0, n_obs)),
     )
-    prior = hm.StandardGaiaAstrometry().default_prior(
+    prior = hm.StandardAstrometry().default_prior(
         period_min=Q(100.0, "day"),
         period_max=Q(1000.0, "day"),
         sigma_a0=Q(1.0, "AU"),
@@ -425,9 +425,9 @@ def test_missing_parallax_is_redrawn_until_finite():
     samples = Samples(
         nonlinear={k: Q(jnp.full(n, v.value), v.unit) for k, v in values.items()},
         linear={},
-        model_type="GaiaAstrometryModel",
+        model_type="AlongScanAstrometryModel",
     )
-    refined = NumpyroSampler(prior, GaiaAstrometryModel()).optimize(
+    refined = NumpyroSampler(prior, AlongScanAstrometryModel()).optimize(
         samples, data, key=jax.random.key(0), max_passes=1
     )
     assert bool(jnp.isfinite(refined.ln_posterior).all())
@@ -497,13 +497,38 @@ class TestBfgsRestarts:
             return jnp.where(u[0] > 1.5, jnp.nan, -u[0])  # downhill, then NaN
 
         u, change = hn._bfgs_restarts(loss, jnp.zeros(1), 5, 1e-4)
-        np.testing.assert_allclose(u, [1.0])
+        assert 1.0 <= u[0] <= 1.5  # the first pass, or a finite step past it
         assert not change < 1e-4
 
     @pytest.mark.usefixtures("step_by_one")
     def test_uphill_pass_never_replaces_the_start(self):
-        u, _ = hn._bfgs_restarts(jnp.sum, jnp.zeros(2), 3, 1e-4)
+        def bowl(u: jax.Array) -> jax.Array:
+            return jnp.sum(u**2)
+
+        u, _ = hn._bfgs_restarts(bowl, jnp.zeros(2), 3, 1e-4)
         np.testing.assert_allclose(u, [0.0, 0.0])
+
+    def test_pass_is_scored_at_the_point_it_returns(self):
+        """jax's BFGS can report the loss of a point other than the one it returns.
+
+        A log-scale coordinate, flat below the mode and overflowing above it, plus
+        a stiff direction: from some of these starts a pass ends where the loss is
+        inf (or no better) while it reports a good one. Every start must recover.
+        """
+
+        def loss(u: jax.Array) -> jax.Array:
+            return 0.5 * jnp.exp(2 * u[0]) - u[0] + 5e3 * (u[1] - 1.0) ** 2
+
+        starts = jnp.stack([jnp.linspace(-20.0, -5.0, 61), jnp.full(61, 1.01)], 1)
+
+        @jax.jit
+        @jax.vmap
+        def run(u: jax.Array) -> tuple[jax.Array, jax.Array]:
+            return hn._bfgs_restarts(loss, u, 10, 1e-4)
+
+        u, change = run(starts)
+        np.testing.assert_allclose(u, np.tile([0.0, 1.0], (61, 1)), atol=1e-3)
+        assert np.all(change < 1e-4)
 
 
 def test_latent_shapes():
@@ -526,7 +551,7 @@ def joint_sampler_and_data():
     """Combined RV + astrometry JointModel sampler + data."""
     n_ast = 8
     times_ast = Q(jnp.linspace(0.0, 1000.0, n_ast), "day")
-    astro_data = GaiaAstrometryData(
+    astro_data = AlongScanAstrometryData(
         time=times_ast,
         al_position=Q(jnp.zeros(n_ast), "mas"),
         al_position_err=Q(jnp.ones(n_ast) * 0.1, "mas"),
@@ -560,8 +585,8 @@ def joint_sampler_and_data():
         "lon_asc_node": QD(ndist.Uniform(0.0, 2.0 * jnp.pi), "rad"),
     }
     prior = HarvPrior(nonlinear_priors=nonlinear, linear_priors=linear)
-    joint = JointModel.for_rv_and_gaia(
-        components={"astro": GaiaAstrometryModel(), "rv": RVModel()}
+    joint = JointModel.for_rv_and_astrometry(
+        components={"astro": AlongScanAstrometryModel(), "rv": RVModel()}
     )
     return NumpyroSampler(prior, joint), SourceData(astro=astro_data, rv=rv_data)
 
@@ -662,7 +687,7 @@ def ti_data_and_truth():
     noise = rng.normal(0.0, 0.05, size=n)
     al = Q(jnp.asarray(al_truth + noise), "mas")
     al_err = Q(jnp.ones(n) * 0.05, "mas")
-    data = GaiaAstrometryData(
+    data = AlongScanAstrometryData(
         time=times,
         al_position=al,
         al_position_err=al_err,
@@ -712,8 +737,8 @@ def ti_sampler(ti_data_and_truth):
             "ti_G": QD(ndist.Normal(0.0, 10.0), "mas"),
         },
     )
-    model = GaiaAstrometryModel(
-        parameterization=ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
+    model = AlongScanAstrometryModel(
+        parameterization=ThieleInnesAstrometry(orientation_prior="gaussian")
     )
     return NumpyroSampler(prior, model)
 
@@ -741,7 +766,7 @@ def ti_off_mode_samples(ti_data_and_truth) -> Samples:
     return Samples(
         nonlinear=nonlinear,
         linear=linear,
-        model_type="GaiaAstrometryModel",
+        model_type="AlongScanAstrometryModel",
         metadata={"time_ref": 0.0},
     )
 
@@ -758,7 +783,7 @@ def ti_case(ti_sampler, ti_data_and_truth, ti_off_mode_samples):
 class TestNumpyroSamplerOptimizeThieleInnes:
     """Regression tests for the TI parameterization + sub-orbit coverage case.
 
-    The Gaia BH3 case study uses ThieleInnesGaiaAstrometry with sub-orbit data
+    The Gaia BH3 case study uses ThieleInnesAstrometry with sub-orbit data
     coverage. The conditional posterior over (ti_A, ti_B, ti_F, ti_G) is highly
     correlated; a random draw can be far from the conditional mean along the
     degenerate direction, and the nonlinear TI -> Campbell conversion amplifies
@@ -879,7 +904,7 @@ def bh3_like_data_and_truth():
     noise = rng.normal(0.0, sigma_al, size=n)
     al = Q(jnp.asarray(al_truth + noise), "mas")
     al_err = Q(jnp.ones(n) * sigma_al, "mas")
-    data = GaiaAstrometryData(
+    data = AlongScanAstrometryData(
         time=times,
         al_position=al,
         al_position_err=al_err,
@@ -933,8 +958,8 @@ def bh3_ti_sampler(bh3_like_data_and_truth):
             "ti_G": QD(ndist.Normal(0.0, 100.0), "mas"),
         },
     )
-    model = GaiaAstrometryModel(
-        parameterization=ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
+    model = AlongScanAstrometryModel(
+        parameterization=ThieleInnesAstrometry(orientation_prior="gaussian")
     )
     return NumpyroSampler(prior, model)
 
@@ -960,7 +985,7 @@ def bh3_warm_start(bh3_like_data_and_truth) -> Samples:
             "ti_F": Q(jnp.array([float(t["ti_F"].value) * 1.05]), "mas"),
             "ti_G": Q(jnp.array([float(t["ti_G"].value) * 1.05]), "mas"),
         },
-        model_type="GaiaAstrometryModel",
+        model_type="AlongScanAstrometryModel",
         metadata={"time_ref": 0.0},
     )
 
@@ -1016,7 +1041,7 @@ class TestNumpyroSamplerOptimizeThieleInnesSubOrbit:
         dt_yr = data.time.value / 365.25
         pf = data.parallax_factor
 
-        param = ThieleInnesGaiaAstrometry(apply_jacobian_correction=False)
+        param = ThieleInnesAstrometry(orientation_prior="gaussian")
         X = param.design_matrix(
             sin_f, cos_f, dt_yr, sin_psi, cos_psi, pf, {"eccentricity": ecc}
         )

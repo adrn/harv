@@ -4,6 +4,7 @@ This module provides utilities for generating synthetic RV measurements
 for single-lined (SB1) and double-lined (SB2) spectroscopic binaries.
 """
 
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -17,7 +18,18 @@ from harv.kepler.orbits import rv_at_times
 __all__ = ("simulate_rv_multi_survey_data", "simulate_rv_sb1_data")
 
 
-def simulate_rv_sb1_data(
+def _suffixed_params(
+    companions: Mapping[str, Mapping[str, Any]] | None,
+) -> dict[str, Any]:
+    """Every companion's elements as ``"<element>_<name>"``."""
+    return {
+        f"{element}_{name}": value
+        for name, orbit in (companions or {}).items()
+        for element, value in orbit.items()
+    }
+
+
+def simulate_rv_sb1_data(  # noqa: C901
     seed: int = 42,
     n_obs: int = 50,
     baseline: ScalarQTime | None = None,
@@ -35,6 +47,8 @@ def simulate_rv_sb1_data(
     time_ref: ScalarQTime | None = None,
     # Instrument
     instrument: str = "default",
+    # More orbits
+    companions: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[RVData, dict[str, Any]]:
     """Simulate radial velocity data for a single-lined binary (SB1).
 
@@ -70,6 +84,11 @@ def simulate_rv_sb1_data(
         Reference time. If None, randomly chosen.
     instrument
         Instrument name for the observations. Default: "default".
+    companions
+        More orbits to add, by name: each a dict with every one of ``period``,
+        ``eccentricity``, ``time_peri``, ``arg_peri`` and ``rv_semiamp``
+        (nothing is drawn at random). ``true_params`` gains them with the
+        suffix ``_<name>``.
 
     Returns
     -------
@@ -139,6 +158,8 @@ def simulate_rv_sb1_data(
     rv_true = rv_at_times(
         times, period, eccentricity, time_peri, arg_peri, rv_semiamp, v_sys
     )
+    for orbit in (companions or {}).values():
+        rv_true = rv_true + rv_at_times(times, **orbit, v_sys=Q(0.0, v_sys.unit))
 
     # Add noise
     noise: AbstractQuantity = Q.from_(rng.normal(size=n_obs), "")
@@ -152,6 +173,7 @@ def simulate_rv_sb1_data(
         "arg_peri": arg_peri,
         "rv_semiamp": rv_semiamp,
         "v_sys": v_sys,
+        **_suffixed_params(companions),
     }
 
     data = RVData(
@@ -178,6 +200,7 @@ def simulate_rv_multi_survey_data(  # noqa: C901
     v_sys: ScalarQSpeed | None = None,
     rv_err: ScalarQSpeed | None = None,
     time_ref: ScalarQTime | None = None,
+    companions: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[SourceData, dict[str, Any]]:
     """Simulate multi-survey RV data with per-instrument zero-point offsets.
 
@@ -216,6 +239,11 @@ def simulate_rv_multi_survey_data(  # noqa: C901
         Randomly drawn if None.
     time_ref
         Reference epoch. Randomly drawn if None.
+    companions
+        More orbits to add, by name: each a dict with every one of ``period``,
+        ``eccentricity``, ``time_peri``, ``arg_peri`` and ``rv_semiamp``
+        (nothing is drawn at random). ``true_params`` gains them with the
+        suffix ``_<name>``.
 
     Returns
     -------
@@ -273,6 +301,7 @@ def simulate_rv_multi_survey_data(  # noqa: C901
         "arg_peri": arg_peri,
         "rv_semiamp": rv_semiamp,
         "v_sys": v_sys,
+        **_suffixed_params(companions),
     }
 
     for i, (name, offset) in enumerate(instruments.items()):
@@ -297,6 +326,8 @@ def simulate_rv_multi_survey_data(  # noqa: C901
             )
             + eff_offset
         )
+        for orbit in (companions or {}).values():
+            rv_true = rv_true + rv_at_times(times, **orbit, v_sys=Q(0.0, v_sys.unit))
 
         n_obs = n_obs_per_instrument
         noise: AbstractQuantity = Q.from_(inst_rng.normal(size=n_obs), "")

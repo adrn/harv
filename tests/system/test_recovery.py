@@ -38,7 +38,7 @@ from unxt import Q, ustrip
 import harv.models as hm
 from harv.data import RVData
 from harv.distributions import QD
-from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.extensions import MultiSurveyOffset
 from harv.models.rv import RVModel
 from harv.samplers.rejection import RejectionSampler
@@ -329,7 +329,7 @@ def astro_model_and_truth():
         "parallax": dist.Normal(0.0, 1000.0),
         "semi_major_axis": dist.Normal(0.0, 1000.0),
     }
-    model = GaiaAstrometryModel()
+    model = AlongScanAstrometryModel()
     return model, data, lp, true
 
 
@@ -386,7 +386,7 @@ class TestAstrometryLikelihoodSanity:
         log_lik_true = float(model.log_prob(nl_true, data, linear_priors=lp))
 
         # Sample 1000 random nonlinear parameter sets from the prior
-        prior = hm.StandardGaiaAstrometry().default_prior(
+        prior = hm.StandardAstrometry().default_prior(
             period_min=Q(100.0, "day"),
             period_max=Q(1000.0, "day"),
             sigma_a0=Q(1e3, "AU"),

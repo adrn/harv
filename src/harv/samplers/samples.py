@@ -5,11 +5,12 @@ rejection sampling with dict-like access, unit handling, and analysis tools.
 """
 
 import dataclasses
+import re
 import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, final, overload
+from typing import Any, cast, final, overload
 
 import equinox as eqx
 import h5py
@@ -22,12 +23,17 @@ from harv._optional_deps import get_arviz
 from harv.data.containers import AbstractDatasetContainer
 from harv.data.datasets import AbstractData
 from harv.kepler import masses
+from harv.kepler.orbits import campbell_from_thiele_innes
 from harv.models.parameterizations.base import AbstractParameterization
 from harv.models.parameterizations.gaia import (
-    StandardGaiaAstrometry,
-    ThieleInnesGaiaAstrometry,
+    _Z_NAMES,
+    AugmentedThieleInnesAstrometry,
+    StandardAstrometry,
+    ThieleInnesAstrometry,
+    _ti_from_z,
 )
-from harv.models.parameterizations.rv import SqrtEccRV
+from harv.models.parameterizations.rv import SqrtEccRV, StandardRV, ThieleInnesRV
+from harv.models.ties import _BACKGROUND
 from harv.samplers.conversion import convert_parameterization
 
 __all__ = ("SampleColumns", "Samples", "pad_and_stack_samples")
@@ -35,6 +41,13 @@ __all__ = ("SampleColumns", "Samples", "pad_and_stack_samples")
 # Column names reserved for the per-sample log-probabilities in
 # :meth:`Samples.to_columns`; no parameter may use them.
 _LOGPROB_COLUMNS = ("ln_likelihood", "ln_prior")
+
+# Back-compat (2026-12 rename): Samples saved or built before GaiaAstrometryModel
+# became AlongScanAstrometryModel carry the old class name in ``model_type``. The
+# ``model_type`` field converter maps it to the new name, so warm starts (matched on
+# the class name) and stacking with new Samples keep working. Drop this and the
+# converter together with the GaiaAstrometryModel alias.
+_LEGACY_MODEL_TYPES = {"GaiaAstrometryModel": "AlongScanAstrometryModel"}
 
 # Default minimum evidence effective sample size (ln_Z_int_ess) below which a
 # rejection run is reported as under-resolved: the marginal-likelihood integral
@@ -55,9 +68,35 @@ _EVIDENCE_KEYS = ("ln_Z_int", "ln_Z_int_ess", "max_ln_likelihood", "n_prior_samp
 
 # What SqrtEccRV.phase_peri reads; time_peri is derivable from these or phase_peri.
 _SQRT_ECC_PHASE_KEYS = ("sqrte_cosw", "sqrte_sinw", "mean_longitude")
-# What binary_mass_function and semi_major_axis_AU read.
-_BMF_INPUTS = ("period", "rv_semiamp", "eccentricity")
-_SMA_AU_INPUTS = ("semi_major_axis", "parallax")
+# The linear parameters that give an RV semi-amplitude, or an angular orbit size.
+_TI_NAMES = ("ti_A", "ti_B", "ti_F", "ti_G")
+_RV_AMPLITUDES = (("rv_semiamp",), ("rv_kcosw", "rv_ksinw"))
+_ORBIT_SIZES = (("semi_major_axis",), _TI_NAMES, _Z_NAMES)
+# What Samples._derived_keys can list; a file or a user may also store them.
+_DERIVED_NAMES = (
+    "log10_period",
+    "time_peri",
+    "inclination",
+    "binary_mass_function",
+    "semi_major_axis_AU",
+)
+# Every parameter that belongs to one orbit rather than to the source: what
+# Samples.companion renames or drops, stored derived columns included.
+# ln_interim_period_prior (harv.periodogram.LN_INTERIM_PERIOD_PRIOR_KEY) is a density
+# of the model's period.
+_ORBIT_PARAMS = frozenset(
+    p.name
+    for param in (
+        StandardRV(),
+        SqrtEccRV(),
+        ThieleInnesRV(),
+        StandardAstrometry(),
+        ThieleInnesAstrometry(),
+        AugmentedThieleInnesAstrometry(),
+    )
+    for p in param.params()
+    if p.name not in _BACKGROUND
+) | {"ln_interim_period_prior", *_DERIVED_NAMES}
 
 
 def _has_time_peri_inputs(nonlinear: dict[str, Any]) -> bool:
@@ -225,9 +264,10 @@ def _assemble_sample_params(
     """Build ``(nonlinear_values, linear_values)`` from ``samples``, as models expect.
 
     Matches the convention used by the sampler's ``log_prob`` calls:
-    dimensioned base nonlinear parameters stay as Quantities, dimensionless
-    base parameters and all extension parameters are unit-stripped, and every
-    linear parameter is unit-stripped to the model's linear-parameter units
+    dimensioned base nonlinear parameters (a KeplerianCompanion's orbit included)
+    stay as Quantities, dimensionless base parameters and all extension parameters are
+    unit-stripped, and every linear parameter is unit-stripped to the model's
+    linear-parameter units
     (see :meth:`~harv.models.component.AbstractComponentModel._linear_param_units`).
 
     Parameters
@@ -246,9 +286,7 @@ def _assemble_sample_params(
         dict value is a scalar — suitable for the plot functions, which always
         plot one sample at a time.
     """
-    base_nl_units = {
-        p.name: p.unit for p in model.parameterization.params() if not p.linear
-    }
+    base_nl_units = model._base_nonlinear_units()
     nonlinear_names = set(model._all_nonlinear_names())
     linear_units = model._linear_param_units(data)
     linear_names = set(linear_units)
@@ -408,8 +446,8 @@ class Samples(eqx.Module):
         (e.g. ``"km/s"`` for RV).
     model_type
         Informational label identifying the model that produced these samples (e.g.
-        ``"RVModel"``, ``"GaiaAstrometryModel"``, ``"JointModel"``). Stored in HDF5 for
-        round-tripping.
+        ``"RVModel"``, ``"AlongScanAstrometryModel"``, ``"JointModel"``). Stored in
+        HDF5 for round-tripping.
     metadata
         Additional metadata (``time_ref``, ``num_chains``, acceptance rate, etc.).
     linear_extension_names
@@ -450,7 +488,9 @@ class Samples(eqx.Module):
     linear: dict[str, Q]
 
     # Static fields -- not JAX leaves
-    model_type: str = eqx.field(static=True, default="")
+    model_type: str = eqx.field(
+        static=True, default="", converter=lambda s: _LEGACY_MODEL_TYPES.get(s, s)
+    )
     metadata: dict[str, Any] = eqx.field(static=True, default_factory=dict)
     # Names of linear params introduced by extensions (offsets, trends, etc.).
     linear_extension_names: tuple[str, ...] = eqx.field(static=True, default=())
@@ -605,7 +645,13 @@ class Samples(eqx.Module):
 
     def keys(self) -> list[str]:
         """All available parameter names (nonlinear + linear + derived)."""
-        base_keys = list(self.nonlinear.keys()) + list(self.linear.keys())
+        keys = [*self.nonlinear, *self.linear, *self._derived_keys()]
+        for name in self.companion_names:
+            keys += [f"{k}_{name}" for k in self.companion(name)._derived_keys()]
+        return list(dict.fromkeys(keys))  # an extra column may have a derived name
+
+    def _derived_keys(self) -> list[str]:
+        """The derived keys that can be computed for the model's own orbit."""
         # A derived key is listed only when it can be computed: joint samples
         # with per-component periods have no bare "period", and the mass keys
         # need their inputs bare with no namespaced copies (see _derivable).
@@ -614,13 +660,100 @@ class Samples(eqx.Module):
         # periastron phase, so time_peri is only derivable when one exists.
         if _has_time_peri_inputs(self.nonlinear):
             derived_keys.append("time_peri")
-        if "cos_i" in self.nonlinear:
+        size = self._amplitude_names(_ORBIT_SIZES)
+        if "cos_i" in self.nonlinear or (len(size) == 4 and self._derivable(*size)):
             derived_keys.append("inclination")
-        if self._derivable(*_BMF_INPUTS):
+        if self._derivable(*self._bmf_inputs()):
             derived_keys.append("binary_mass_function")
-        if self._derivable(*_SMA_AU_INPUTS):
+        if self._derivable(*size, "parallax"):
             derived_keys.append("semi_major_axis_AU")
-        return base_keys + derived_keys
+        return derived_keys
+
+    @property
+    def companion_names(self) -> tuple[str, ...]:
+        """Names of the extra companions in these samples (``()`` for one orbit).
+
+        See :class:`~harv.models.extensions.KeplerianCompanion` and :meth:`companion`.
+        """
+        bare = [k.rpartition(".")[2] for k in self.nonlinear]
+        found = (re.fullmatch(r"period_([A-Za-z0-9]+)", k) for k in bare)
+        names = dict.fromkeys(m[1] for m in found if m)
+        return tuple(n for n in names if f"phase_peri_{n}" in bare)
+
+    def companion(self, name: str) -> "Samples":
+        """The samples of one extra companion, as if it were the only one.
+
+        A :class:`~harv.models.extensions.KeplerianCompanion` names its parameters
+        ``"<param>_<name>"`` (e.g. ``"period_b"``). This view gives them their bare
+        names, keeps the source's own parameters (``parallax``, ``v_sys``, ...) and
+        the extensions', and drops every other orbit's. Methods that read one orbit
+        (:meth:`companion_mass`, :meth:`thiele_innes_to_campbell`,
+        :meth:`phase_coverage`, ...) then apply to the companion. ``ln_likelihood``,
+        ``ln_prior`` and ``metadata`` are the full model's. :meth:`chi2` needs the
+        full samples and model, not this view.
+
+        Parameters
+        ----------
+        name
+            The companion's name, one of :attr:`companion_names`.
+
+        Returns
+        -------
+            One-orbit samples, with ``model_type`` ``"<model>.<name>"``.
+
+        Raises
+        ------
+        KeyError
+            If there is no companion called ``name``.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from unxt import Q
+        >>> from harv.samplers import Samples
+        >>> samples = Samples(
+        ...     nonlinear={
+        ...         "period": Q(np.array([10.0]), "day"),
+        ...         "phase_peri": Q(np.array([0.1]), ""),
+        ...         "period_b": Q(np.array([200.0]), "day"),
+        ...         "phase_peri_b": Q(np.array([0.5]), ""),
+        ...     },
+        ...     linear={"v_sys": Q(np.array([5.0]), "km/s")},
+        ...     model_type="RVModel",
+        ... )
+        >>> samples.companion_names
+        ('b',)
+        >>> b = samples.companion("b")
+        >>> sorted(b.nonlinear), sorted(b.linear)
+        (['period', 'phase_peri'], ['v_sys'])
+        >>> float(b["time_peri"].value[0]), float(samples["time_peri_b"].value[0])
+        (100.0, 100.0)
+        """
+        names = self.companion_names
+        if name not in names:
+            msg = f"no companion named {name!r} in these samples; they have {names}"
+            raise KeyError(msg)
+
+        def rename(key: str) -> str | None:
+            """The key in the view; ``None`` for another orbit's parameter."""
+            component, dot, param = key.rpartition(".")
+            stem, _, suffix = param.rpartition("_")
+            if suffix in names and stem in _ORBIT_PARAMS:
+                return component + dot + stem if suffix == name else None
+            return None if param in _ORBIT_PARAMS else key
+
+        def pick(params: dict[str, Any]) -> dict[str, Any]:
+            return {new: v for k, v in params.items() if (new := rename(k)) is not None}
+
+        return dataclasses.replace(
+            self,
+            nonlinear=pick(self.nonlinear),
+            linear=pick(self.linear),
+            model_type=f"{self.model_type}.{name}",
+            linear_extension_names=tuple(
+                n for n in self.linear_extension_names if rename(n) == n
+            ),
+        )
 
     def component(self, name: str) -> "Samples":
         """The samples of one component of a joint model (e.g. one star of an SB2).
@@ -818,6 +951,10 @@ class Samples(eqx.Module):
             if "cos_i" in self.nonlinear:
                 cos_i = ustrip("", self.nonlinear["cos_i"])
                 return Q(jnp.arccos(cos_i), "rad")
+            size = self._amplitude_names(_ORBIT_SIZES)
+            if len(size) == 4 and self._derivable(*size):
+                cos_i = ustrip("", self._campbell_orbit()["cos_i"])
+                return Q(jnp.arccos(jnp.clip(cos_i, -1.0, 1.0)), "rad")
             msg = "Inclination only available for astrometry/combined data"
             raise KeyError(msg)
 
@@ -831,6 +968,11 @@ class Samples(eqx.Module):
 
         if key == "semi_major_axis_AU":
             return self.semi_major_axis_AU()
+
+        for name in self.companion_names:
+            stem = key.removesuffix(f"_{name}")
+            if stem != key and stem in (view := self.companion(name))._derived_keys():
+                return view[stem]
 
         msg = f"Parameter '{key}' not found"
         raise KeyError(msg)
@@ -847,7 +989,7 @@ class Samples(eqx.Module):
             f"parameters={len(self.keys())})"
         )
 
-    def wrap_angles(self) -> "Samples":  # noqa: C901 -- two-step angle wrapping
+    def wrap_angles(self) -> "Samples":
         """Wrap negative ``rv_semiamp`` / ``semi_major_axis`` to positive.
 
         Negative ``rv_semiamp`` (``K``) or ``semi_major_axis`` (``a``) describes
@@ -886,6 +1028,9 @@ class Samples(eqx.Module):
         (-sqrte_cosw, -sqrte_sinw, mean_longitude + pi, -K)``, with
         ``mean_longitude`` wrapped to ``[0, 2*pi)``.
 
+        Each extra companion's orbit (``rv_semiamp_b``, ``arg_peri_b``, ...) is
+        wrapped the same way, on its own.
+
         No-op when neither ``arg_peri`` nor the ``SqrtEccRV`` angles are in
         ``nonlinear``, when neither ``rv_semiamp`` nor ``semi_major_axis`` is in
         ``linear``, or when no entries are negative.
@@ -916,13 +1061,20 @@ class Samples(eqx.Module):
         >>> bool((wrapped["rv_semiamp"].value >= 0).all())
         True
         """
+        wrapped = self
+        for suffix in ("", *(f"_{n}" for n in self.companion_names)):
+            wrapped = wrapped._wrap_orbit(suffix)
+        return wrapped
+
+    def _wrap_orbit(self, suffix: str) -> "Samples":  # noqa: C901 -- two steps
+        """``wrap_angles`` for the one orbit whose parameters end in ``suffix``."""
         # `arg_peri` must exist; otherwise there's no shift to apply.  We
         # support the typical case of a single shared `arg_peri` (either bare
         # or under a single component's namespace).  Per-component arg_peri is
         # not the default for any joint factory, so out-of-scope here.
-        omega_keys = _find_namespaced_keys(self.nonlinear, "arg_peri")
+        omega_keys = _find_namespaced_keys(self.nonlinear, "arg_peri" + suffix)
         if not omega_keys:
-            return self._wrap_sqrt_ecc_angles()
+            return self if suffix else self._wrap_sqrt_ecc_angles()
         if len(omega_keys) > 1:
             msg = (
                 "wrap_angles does not yet support multiple per-component "
@@ -935,8 +1087,8 @@ class Samples(eqx.Module):
         # Discover every rv_semiamp- and semi_major_axis-suffixed key.  This
         # matches both bare names (single-component) and dot-namespaced names
         # like "primary.rv_semiamp" (joint / SB2).
-        K_keys = _find_namespaced_keys(self.linear, "rv_semiamp")
-        a_keys = _find_namespaced_keys(self.linear, "semi_major_axis")
+        K_keys = _find_namespaced_keys(self.linear, "rv_semiamp" + suffix)
+        a_keys = _find_namespaced_keys(self.linear, "semi_major_axis" + suffix)
 
         # Trigger for the `arg_peri` shift: prefer `rv_semiamp` (RV pins the
         # sign convention).  For astrometry-only fits there is no `rv_semiamp`,
@@ -963,7 +1115,7 @@ class Samples(eqx.Module):
         node_flip = None
         node_key = None
         if a_keys:
-            node_keys = _find_namespaced_keys(self.nonlinear, "lon_asc_node")
+            node_keys = _find_namespaced_keys(self.nonlinear, "lon_asc_node" + suffix)
             if len(node_keys) > 1:
                 msg = (
                     "wrap_angles does not yet support multiple per-component "
@@ -1056,13 +1208,15 @@ class Samples(eqx.Module):
         -------
             ``2 * n_samples`` samples, each original followed by its mirror. A
             padding mask for batched samples doubles to match with
-            ``np.repeat(mask, 2, axis=-1)``.
+            ``np.repeat(mask, 2, axis=-1)``. Every extra companion that has both
+            angles has a mirror of its own, so with ``k`` such orbits in all there
+            are ``2**k * n_samples`` samples, one for each combination.
 
         Raises
         ------
         ValueError
-            Unless there is exactly one ``arg_peri`` and one ``lon_asc_node`` (e.g.
-            RV-only samples have no astrometric mirror).
+            If no orbit has both an ``arg_peri`` and a ``lon_asc_node`` (e.g. RV-only
+            samples have no astrometric mirror), or one has several of either.
 
         Examples
         --------
@@ -1073,7 +1227,7 @@ class Samples(eqx.Module):
         ...         "arg_peri": Q([1.0], "rad"), "lon_asc_node": Q([4.0], "rad")
         ...     },
         ...     linear={"semi_major_axis": Q([0.3], "mas")},
-        ...     model_type="GaiaAstrometryModel",
+        ...     model_type="AlongScanAstrometryModel",
         ... )
         >>> both = s.with_astrometric_mirror()
         >>> both.n_samples
@@ -1081,14 +1235,28 @@ class Samples(eqx.Module):
         >>> [round(float(v), 3) for v in both["lon_asc_node"].value]
         [4.0, 0.858]
         """
-        flip = []
-        for name in ("arg_peri", "lon_asc_node"):
-            keys = _find_namespaced_keys(self.nonlinear, name)
-            if len(keys) != 1:
-                msg = f"with_astrometric_mirror needs exactly one {name!r}; got {keys}."
-                raise ValueError(msg)
-            flip.append(keys[0])
-        negate = _find_namespaced_keys(self.linear, "rv_semiamp")
+        found = {
+            suffix: [
+                _find_namespaced_keys(self.nonlinear, name + suffix)
+                for name in ("arg_peri", "lon_asc_node")
+            ]
+            for suffix in ("", *(f"_{n}" for n in self.companion_names))
+        }
+        orbits = {s: keys for s, keys in found.items() if all(keys)}
+        if not orbits or any(len(k) > 1 for keys in orbits.values() for k in keys):
+            msg = (
+                "with_astrometric_mirror needs exactly one 'arg_peri' and one "
+                f"'lon_asc_node' for an orbit; got {found}."
+            )
+            raise ValueError(msg)
+        mirrored = self
+        for suffix, ((omega,), (node,)) in orbits.items():
+            mirrored = mirrored._mirror_orbit(suffix, (omega, node))
+        return mirrored
+
+    def _mirror_orbit(self, suffix: str, flip: tuple[str, str]) -> "Samples":
+        """Each sample followed by its copy with one orbit mirrored."""
+        negate = _find_namespaced_keys(self.linear, "rv_semiamp" + suffix)
 
         def mirrored(values: dict[str, Q]) -> dict[str, Q]:
             out = {}
@@ -1121,6 +1289,9 @@ class Samples(eqx.Module):
         See :func:`~harv.kepler.orbits.campbell_from_thiele_innes` for the mathematical
         details of the conversion.
 
+        Samples from :class:`AugmentedThieleInnesAstrometry` (``ti_z_*``
+        amplitudes) convert too, dropping ``ti_u_mixture`` and ``ti_w_mixture``.
+
         Returns
         -------
         Samples
@@ -1128,6 +1299,11 @@ class Samples(eqx.Module):
             ``lon_asc_node``, ``cos_i`` (replacing the four TI constants).
 
         """
+        if any(n in self.linear for n in _Z_NAMES):
+            return self.convert_parameterization(
+                source=AugmentedThieleInnesAstrometry(),
+                target=StandardAstrometry(),
+            )
         ti_names = ("ti_A", "ti_B", "ti_F", "ti_G")
         if not any(n in self.linear for n in ti_names):
             return self
@@ -1138,8 +1314,8 @@ class Samples(eqx.Module):
             raise RuntimeError(msg)
 
         return self.convert_parameterization(
-            source=ThieleInnesGaiaAstrometry(),
-            target=StandardGaiaAstrometry(),
+            source=ThieleInnesAstrometry(),
+            target=StandardAstrometry(),
         )
 
     def convert_parameterization(
@@ -1330,6 +1506,23 @@ class Samples(eqx.Module):
         return {*names} <= {*self.nonlinear, *self.linear} and not self._namespaced(
             names
         )
+
+    def _amplitude_names(self, forms: tuple[tuple[str, ...], ...]) -> tuple[str, ...]:
+        """The first of ``forms`` these samples carry, bare or namespaced.
+
+        ``forms[0]`` when they carry none, for the error messages.
+        """
+        present = {k.rpartition(".")[2] for k in self.linear}
+        return next((f for f in forms if present.issuperset(f)), forms[0])
+
+    def _bmf_inputs(self) -> tuple[str, ...]:
+        """What :meth:`binary_mass_function` reads."""
+        return ("period", *self._amplitude_names(_RV_AMPLITUDES), "eccentricity")
+
+    def _campbell_orbit(self) -> dict[str, Q]:
+        """Campbell elements of the bare Thiele-Innes constants or ``ti_z_*``."""
+        ti = self.linear if "ti_A" in self.linear else _ti_from_z(self.linear)
+        return campbell_from_thiele_innes(*(ti[n] for n in _TI_NAMES))
 
     def _require_single_component(
         self, method: str, names: tuple[str, ...] | None = None
@@ -1667,7 +1860,7 @@ class Samples(eqx.Module):
             The data the samples were fit to.
         model
             The component model used for the fit (``RVModel`` or
-            ``GaiaAstrometryModel``); provides the prediction and noise model.
+            ``AlongScanAstrometryModel``); provides the prediction and noise model.
 
         Returns
         -------
@@ -1741,22 +1934,28 @@ class Samples(eqx.Module):
         Raises
         ------
         KeyError
-            If the samples lack ``rv_semiamp``, ``period``, or ``eccentricity``
-            (not an RV fit, or ``SqrtEccRV``).
+            If the samples lack an RV amplitude (``rv_semiamp``, or ``rv_kcosw`` and
+            ``rv_ksinw``), ``period``, or ``eccentricity`` (not an RV fit, or
+            ``SqrtEccRV``).
         NotImplementedError
             If an input is namespaced, e.g. an SB2's ``primary.rv_semiamp``.
         """
-        self._require_single_component("binary_mass_function", _BMF_INPUTS)
-        if not self._derivable(*_BMF_INPUTS):
+        inputs = self._bmf_inputs()
+        self._require_single_component("binary_mass_function", inputs)
+        if not self._derivable(*inputs):
             msg = (
                 "binary_mass_function() requires RV samples with 'rv_semiamp', "
                 "'period', and 'eccentricity'; convert SqrtEccRV samples with "
                 "convert_parameterization() first."
             )
             raise KeyError(msg)
+        if "rv_semiamp" in self.linear:
+            rv_semiamp = self.linear["rv_semiamp"]
+        else:
+            rv_semiamp = jnp.hypot(self.linear["rv_kcosw"], self.linear["rv_ksinw"])
         return masses.binary_mass_function(
             self.nonlinear["period"],
-            self.linear["rv_semiamp"],
+            cast("Q", rv_semiamp),
             self.nonlinear["eccentricity"],
         )
 
@@ -1772,19 +1971,24 @@ class Samples(eqx.Module):
         Raises
         ------
         KeyError
-            If the samples lack ``semi_major_axis`` or ``parallax``.
+            If the samples lack ``parallax`` or an orbit size (``semi_major_axis``
+            or Thiele-Innes constants).
         NotImplementedError
             If an input is a namespaced (joint-model) parameter.
         """
-        self._require_single_component("semi_major_axis_AU", _SMA_AU_INPUTS)
-        if "semi_major_axis" not in self.linear or "parallax" not in self.linear:
+        inputs = (*self._amplitude_names(_ORBIT_SIZES), "parallax")
+        self._require_single_component("semi_major_axis_AU", inputs)
+        if not self._derivable(*inputs):
             msg = (
                 "semi_major_axis_AU() requires astrometry samples with "
-                "'semi_major_axis' and 'parallax'."
+                "'semi_major_axis' (or Thiele-Innes constants) and 'parallax'."
             )
             raise KeyError(msg)
+        orbit = (
+            self.linear if "semi_major_axis" in self.linear else self._campbell_orbit()
+        )
         return masses.semi_major_axis_physical(
-            self.linear["semi_major_axis"], self.linear["parallax"]
+            orbit["semi_major_axis"], self.linear["parallax"]
         )
 
     def companion_mass(self, m_primary: Q, *, sin_i: float | None = None) -> Q:
@@ -1797,10 +2001,14 @@ class Samples(eqx.Module):
         :func:`~harv.kepler.masses.binary_mass_function`; ``sin_i`` defaults to 1
         (the *minimum* companion mass).
 
+        This is the mass of the companion on the model's own orbit; for an extra one
+        use ``samples.companion(name).companion_mass(...)``.
+
         Parameters
         ----------
         m_primary
-            Primary mass (a ``Q``).
+            Primary mass (a ``Q``). With several companions, the mass of everything
+            inside this orbit.
         sin_i
             Sine of the inclination, for RV samples only. Default 1 (edge-on).
 
@@ -1815,18 +2023,19 @@ class Samples(eqx.Module):
         NotImplementedError
             If neither set of inputs is usable because some are namespaced.
         """
-        if self._derivable("period", *_SMA_AU_INPUTS):
+        size = (*self._amplitude_names(_ORBIT_SIZES), "parallax")
+        if self._derivable("period", *size):
             mass_function = masses.astrometric_mass_function(
                 self.semi_major_axis_AU(), self.nonlinear["period"]
             )
             return masses.companion_mass_from_mass_function(
                 mass_function, m_primary, 1.0
             )
-        if self._derivable(*_BMF_INPUTS):
+        if self._derivable(*self._bmf_inputs()):
             return masses.companion_mass_from_mass_function(
                 self.binary_mass_function(), m_primary, 1.0 if sin_i is None else sin_i
             )
-        self._require_single_component("companion_mass", _BMF_INPUTS + _SMA_AU_INPUTS)
+        self._require_single_component("companion_mass", self._bmf_inputs() + size)
         msg = (
             "companion_mass() needs either astrometry ('semi_major_axis', "
             "'parallax', 'period') or RV ('rv_semiamp', 'period', 'eccentricity') "

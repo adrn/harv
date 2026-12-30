@@ -2,8 +2,10 @@
 
 __all__ = (
     "get_time_grid",
+    "plot_astrometry",
     "plot_gaia_astrometry",
     "plot_gaia_sky_orbit",
+    "plot_sky_orbit",
     "plot_rv",
 )
 
@@ -19,8 +21,10 @@ from unxt.quantity import AllowValue
 
 from harv._optional_deps import get_mpl
 from harv.custom_types import BatchQTime, NQAny, NTime, ScalarQTime
-from harv.data import GaiaAstrometryData, RVData, SourceData, SystemData
+from harv.data import AlongScanAstrometryData, RVData, SourceData, SystemData
 from harv.models.extensions.multi_survey import MultiSurveyOffset
+from harv.models.extensions.multi_survey_jitter import MultiSurveyJitter
+from harv.models.parameterizations.gaia import _Z_NAMES
 from harv.samplers import Samples
 
 # Default styles:
@@ -200,7 +204,7 @@ def get_time_grid(
 
 
 def _default_gaia_model(model: Any) -> Any:
-    """Fall back to a bare ``GaiaAstrometryModel()`` when the caller passes none.
+    """Fall back to a bare ``AlongScanAstrometryModel()`` when the caller passes none.
 
     Imported lazily to keep :mod:`harv.plot` importable without pulling in the
     models layer (and to avoid the import cycle through
@@ -208,9 +212,9 @@ def _default_gaia_model(model: Any) -> Any:
     """
     if model is not None:
         return model
-    from harv.models.astrometry import GaiaAstrometryModel  # noqa: PLC0415
+    from harv.models.astrometry import AlongScanAstrometryModel  # noqa: PLC0415
 
-    return GaiaAstrometryModel()
+    return AlongScanAstrometryModel()
 
 
 # Posterior draws evaluated per vectorized chunk in plot_rv: bounds peak memory
@@ -300,9 +304,7 @@ def _component_sample_params(
     component).  Returns sample ``i`` (scalars), in the form ``comp_model.predict``
     / ``comp_model.predict_at_times`` expects.
     """
-    base_nl_units = {
-        p.name: p.unit for p in comp_model.parameterization.params() if not p.linear
-    }
+    base_nl_units = comp_model._base_nonlinear_units()
     linear_units = comp_model._linear_param_units(data)
 
     def _lookup(samples_dict: dict[str, Any], name: str) -> Any:
@@ -349,6 +351,42 @@ def _strip_multi_survey_offsets(model: Any) -> Any:
     return eqx.tree_at(lambda m: m.extensions, model, new_exts)
 
 
+def _restrict_multi_survey_jitter(model: Any, instr_name: str, n_obs: int) -> Any:
+    """Return a copy of *model* whose MultiSurveyJitter fits one dataset's rows.
+
+    ``plot_rv`` evaluates the covariance one dataset at a time, but a
+    :class:`~harv.models.extensions.MultiSurveyJitter`'s ``instrument_index`` spans
+    the rows of the *stacked* data.  For a dataset named after one of the
+    extension's instruments, the index is replaced by that instrument's index
+    repeated ``n_obs`` times.  A dataset whose length already matches the index
+    (e.g. the stacked ``RVData`` itself) is left alone.
+    """
+    if not any(isinstance(e, MultiSurveyJitter) for e in model.extensions):
+        return model
+
+    new_exts = []
+    for ext in model.extensions:
+        if isinstance(ext, MultiSurveyJitter):
+            if instr_name in ext.instrument_names:
+                j = ext.instrument_names.index(instr_name)
+                ext = eqx.tree_at(  # noqa: PLW2901
+                    lambda e: e.instrument_index,
+                    ext,
+                    jnp.full((n_obs,), j, dtype=ext.instrument_index.dtype),
+                )
+            elif ext.instrument_index.shape[0] != n_obs:
+                msg = (
+                    f"Cannot plot dataset {instr_name!r} with a MultiSurveyJitter "
+                    f"over instruments {ext.instrument_names}: the name is not one "
+                    f"of them and its {n_obs} observations do not match the "
+                    f"extension's {ext.instrument_index.shape[0]}. Name the datasets "
+                    "as in the extension or pass the stacked data."
+                )
+                raise ValueError(msg)
+        new_exts.append(ext)
+    return eqx.tree_at(lambda m: m.extensions, model, tuple(new_exts))
+
+
 # These are the main public API plotting functions:
 
 
@@ -382,7 +420,9 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
       :class:`~harv.models.extensions.MonomialTrend`).
     - Error bars are widened using
       :meth:`~harv.models.component.AbstractComponentModel._full_obs_err`
-      (jitter, GP diagonal).
+      (jitter, GP diagonal).  When *data* holds one dataset per instrument, a
+      :class:`~harv.models.extensions.MultiSurveyJitter` is narrowed to each
+      dataset (matched by name), so each instrument's bars show its own jitter.
     - GP structured noise is overlaid via
       :meth:`~harv.models.extensions.GP.conditional_mean`.
 
@@ -543,8 +583,15 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
     time_unit = (
         str(_data.time.unit) if _data is not None else str(samples["period"].unit)
     )
-    rv_unit = (
-        str(_data.rv.unit) if _data is not None else str(samples["rv_semiamp"].unit)
+    # Without data, any RV amplitude gives the unit (joint names are "comp.name").
+    rv_unit = str(
+        _data.rv.unit
+        if _data is not None
+        else next(
+            q.unit
+            for name, q in samples.linear.items()
+            if name.split(".")[-1] in ("rv_semiamp", "rv_kcosw", "v_sys")
+        )
     )
 
     # Extract median period and time_ref for phase-folding and plotting
@@ -591,7 +638,11 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
     extra_err_per_dataset: dict[str, Any] = {}
     if rv_datasets:
         for ds_name, ds in rv_datasets.items():
-            comp_model = _component_model_for(ds_name)
+            # A MultiSurveyJitter indexes the stacked rows; narrow it to this
+            # dataset's rows so the covariance matches ds.
+            comp_model = _restrict_multi_survey_jitter(
+                _component_model_for(ds_name), ds_name, ds.n_obs
+            )
             if not comp_model.extensions:
                 continue
             ds_err = jnp.asarray(ustrip(rv_unit, ds.rv_err))
@@ -827,10 +878,11 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
 
         y_kepler = _on_grid(kepler_only)
         # Full design-matrix prediction (Keplerian + trend + any other
-        # design-matrix extension); nothing to add without extensions.
+        # design-matrix extension); nothing to add without extensions, or when
+        # folding, where the extensions' signal is subtracted from the data instead.
         ext_curve = (
             _on_grid(curve_model) - y_kepler
-            if curve_model.extensions
+            if curve_model.extensions and not phase_fold_median
             else jnp.zeros_like(y_kepler)
         )
         has_signal = bool(ext_curve.any())
@@ -958,9 +1010,9 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
     return ax
 
 
-def plot_gaia_sky_orbit(
+def plot_sky_orbit(
     samples: Samples,
-    data: GaiaAstrometryData | None = None,
+    data: AlongScanAstrometryData | None = None,
     model: Any = None,
     *,
     n_grid: int = 500,
@@ -973,26 +1025,26 @@ def plot_gaia_sky_orbit(
     """Plot a single astrometric orbit ellipse on the sky.
 
     Draws the photocenter orbit projected onto the sky-plane (``ΔRA`` vs ``ΔDec``)
-    for one posterior sample.  When *data* is provided, each Gaia epoch is
+    for one posterior sample.  When *data* is provided, each epoch is
     rendered as a short line segment in the scan direction at the model-
     predicted photocenter offset, with half-length equal to the along-scan
     measurement uncertainty (scaled by *errorbar_scale*).
 
     The orbit-only sky path (no PM, no parallax) is constructed by delegating
-    to :meth:`~harv.models.GaiaAstrometryModel.predict_orbit_sky`, so this
+    to :meth:`~harv.models.AlongScanAstrometryModel.predict_orbit_sky`, so this
     function automatically supports both Standard and Thiele-Innes
     parameterizations.
 
     Parameters
     ----------
     model
-        The :class:`~harv.models.GaiaAstrometryModel` whose parameterization
+        The :class:`~harv.models.AlongScanAstrometryModel` whose parameterization
         defines the orbit.
     samples
         Posterior samples containing exactly one sample.  Select beforehand
         with ``samples[i]`` or :meth:`Samples.map_sample`.
     data
-        Gaia epoch astrometry data.  When ``None``, only the orbit ellipse is
+        Along-scan epoch astrometry data.  When ``None``, only the orbit ellipse is
         drawn (no per-epoch markers).
     n_grid
         Number of phase points used to draw the smooth orbit curve.  Default 500.
@@ -1019,13 +1071,13 @@ def plot_gaia_sky_orbit(
     ValueError
         If *samples* does not contain exactly one posterior sample.
     """
-    _, plt = get_mpl("plot_gaia_sky_orbit")
+    _, plt = get_mpl("plot_sky_orbit")
 
     model = _default_gaia_model(model)
 
     if len(samples) != 1:
         msg = (
-            f"plot_gaia_sky_orbit expects exactly one posterior sample, but "
+            f"plot_sky_orbit expects exactly one posterior sample, but "
             f"got {len(samples)}. Select a single sample first, e.g. "
             "`samples[i]` or `samples.map_sample()`."
         )
@@ -1067,16 +1119,18 @@ def plot_gaia_sky_orbit(
     }
 
     # Display unit: take from the orbit-amplitude linear param if present.
-    if "semi_major_axis" in linear_unit_map:
-        sma_unit = linear_unit_map["semi_major_axis"]
-    elif "ti_A" in linear_unit_map:
-        sma_unit = linear_unit_map["ti_A"]
-    else:
+    amp = next(
+        (n for n in ("semi_major_axis", "ti_A", _Z_NAMES[0]) if n in linear_unit_map),
+        None,
+    )
+    if amp is None:
         msg = (
-            "plot_gaia_sky_orbit: samples must contain either 'semi_major_axis' "
-            "(Standard) or 'ti_A' (Thiele-Innes) linear params."
+            "plot_sky_orbit: samples must contain 'semi_major_axis' "
+            "(Standard), 'ti_A' (Thiele-Innes) or 'ti_z_plus_real' (augmented "
+            "Thiele-Innes) linear params."
         )
         raise ValueError(msg)
+    sma_unit = linear_unit_map[amp]
 
     period_q = nl["period"]  # Q[time]
     phase_peri_v = float(ustrip(AllowValue, "", samples["phase_peri"][0]))
@@ -1137,9 +1191,9 @@ def plot_gaia_sky_orbit(
     return None
 
 
-def plot_gaia_astrometry(
+def plot_astrometry(
     samples: Samples,
-    data: GaiaAstrometryData,
+    data: AlongScanAstrometryData,
     model: Any = None,
     *,
     data_plot_kwargs: dict[str, Any] | None = None,
@@ -1148,17 +1202,17 @@ def plot_gaia_astrometry(
     axes: tuple[Any, Any] | None = None,
     **kwargs: Any,
 ) -> Any:
-    """Plot the best-fit Gaia astrometry model for a single posterior sample.
+    """Plot the best-fit astrometry model for a single posterior sample.
 
     Produces a two-panel goodness-of-fit figure for one posterior sample:
 
     - **Panel 1 (left)**: on-sky photocentre orbital ellipse (delegated to
-      :func:`plot_gaia_sky_orbit`), with each Gaia epoch shown as a
+      :func:`plot_sky_orbit`), with each epoch shown as a
       scan-direction segment at the model-predicted photocentre offset.
     - **Panel 2 (right)**: along-scan position residual vs time — the observed
       ``al_position`` minus the *full* predicted model for the sample.  The
       prediction is built by delegating to the model
-      (:meth:`~harv.models.GaiaAstrometryModel.predict`), which folds in every
+      (:meth:`~harv.models.AlongScanAstrometryModel.predict`), which folds in every
       design-matrix extension (e.g.
       :class:`~harv.models.extensions.MonomialTrend` (astrometry=True),
       :class:`~harv.models.extensions.MultiSurveyOffset`).  Covariance-only
@@ -1173,19 +1227,19 @@ def plot_gaia_astrometry(
     Parameters
     ----------
     samples
-        Posterior samples from a Gaia astrometry or joint model.  Must contain
+        Posterior samples from an astrometry or joint model.  Must contain
         exactly one sample; otherwise a :class:`ValueError` is raised.
     data
         The data conditioned on by the model.  Required.
     model
-        The :class:`~harv.models.GaiaAstrometryModel` whose extensions and
+        The :class:`~harv.models.AlongScanAstrometryModel` whose extensions and
         parameterization define the prediction.  When ``None`` (default), a
-        bare ``GaiaAstrometryModel()`` is used — equivalent to the previous
+        bare ``AlongScanAstrometryModel()`` is used — equivalent to the previous
         no-extension behavior.
     data_plot_kwargs
         Style overrides for the panel-2 residual error bars.
     sky_orbit_kwargs
-        Forwarded to :func:`plot_gaia_sky_orbit` for panel 1.
+        Forwarded to :func:`plot_sky_orbit` for panel 1.
     figsize
         Figure size when *axes* is ``None``.  Default ``(10, 5)``.
     axes
@@ -1207,16 +1261,16 @@ def plot_gaia_astrometry(
 
     Examples
     --------
-    >>> fig = plot_gaia_astrometry(samples[0], data=gaia_data)  # doctest: +SKIP
-    >>> fig = plot_gaia_astrometry(  # doctest: +SKIP
+    >>> fig = plot_astrometry(samples[0], data=gaia_data)  # doctest: +SKIP
+    >>> fig = plot_astrometry(  # doctest: +SKIP
     ...     samples.map_sample(), data=gaia_data, model=sampler.model
     ... )
     """
-    _, plt = get_mpl("plot_gaia_astrometry")
+    _, plt = get_mpl("plot_astrometry")
 
     if len(samples) != 1:
         msg = (
-            f"plot_gaia_astrometry expects exactly one posterior sample, but "
+            f"plot_astrometry expects exactly one posterior sample, but "
             f"got {len(samples)}. Select a single sample first, e.g. "
             "`samples[i]` to pick one by index or `samples.map_sample()` for "
             "the maximum a posteriori sample."
@@ -1288,10 +1342,16 @@ def plot_gaia_astrometry(
     ax_resid.set_title("Along-scan residual vs time")
 
     # --- Panel 1: sky-projected orbit (delegated) ---
-    plot_gaia_sky_orbit(samples, data, model, ax=ax_sky, **sky_orbit_kwargs)
+    plot_sky_orbit(samples, data, model, ax=ax_sky, **sky_orbit_kwargs)
     ax_sky.set_title("Sky-projected orbit")
 
     if return_fig:
         fig.tight_layout()
         return fig
     return None
+
+
+# Back-compat (2026-12 rename): former names, to be deprecated in the future. Drop
+# together with the other GaiaAstrometry* aliases.
+plot_gaia_astrometry = plot_astrometry
+plot_gaia_sky_orbit = plot_sky_orbit

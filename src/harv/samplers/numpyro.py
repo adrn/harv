@@ -27,32 +27,36 @@ from unxt.quantity import ustrip
 from harv.data.containers import InputData
 from harv.distributions import QuantityDistribution
 from harv.models._helpers import (
+    _DRAW_CHUNK,
+    _LIKELIHOOD_CHUNK,
     NonlinearPriorDist,
     _evaluate_nonlinear_log_prior,
-    _explicit_scalar_dist,
     _is_callable_prior,
     _joint_site_name,
     _nonlinear_groups,
     _nonlinear_unit,
-    _split_group,
     _stack_group,
     _unwrap_dist,
+    _vmap_corrected,
     _without_validation,
 )
 from harv.models.component import (
     AbstractComponentModel,
     _apply_unit_conversions,
-    _resolve_linear_priors,
+    _is_delta,
+    _sample_explicit_linear_priors,
     _sample_nonlinear_params,
 )
 from harv.models.joint import JointModel
 from harv.models.priors import HarvPrior
-from harv.samplers._prior_resolution import explicit_linear_names
 from harv.samplers.base import AbstractSampler, _validate_data
 from harv.samplers.rejection import (
     _CALLER_FRAME_SKIP,
     _PreparedSamplerModel,
     _prepare_sampler_model,
+    _unit_priors,
+    _warn_block_correlation,
+    _with_linear_units,
     _wrap_unit_values,
 )
 from harv.samplers.samples import Samples, _find_namespaced_keys
@@ -138,29 +142,23 @@ def _build_all_priors(
     return all_priors
 
 
-def _require_latent_sites(
-    all_priors: dict[str, NonlinearPriorDist],
-    effective_linear_prior: dict[str, Any] | None,
-    effective_marginalized_names: tuple[str, ...] | None,
-    *,
-    also: str = "",
-) -> None:
-    """Raise if the marginalized model would have no sample site for MCMC to move.
+def _require_latent_sites(latent: Collection[str], *, also: str = "") -> None:
+    """Raise if the model has no sample site (*latent*) for MCMC to move.
 
-    This is the null model with every linear parameter marginalized and no jitter:
-    its likelihood is one number, which ``RejectionSampler`` evaluates exactly.
-    ``also`` appends a caller-specific remedy to the message.
+    This is the null model with every linear parameter marginalized and no jitter, or
+    any model whose unmarginalized parameters are all fixed (by ``Delta`` priors or
+    ``extra_model``): its likelihood is one number, which ``RejectionSampler``
+    evaluates exactly if a linear parameter is free. ``also`` appends a
+    caller-specific remedy to the message.
     """
-    if all_priors or explicit_linear_names(
-        effective_linear_prior or {}, effective_marginalized_names
-    ):
+    if latent:
         return
     msg = (
-        "This model has no parameters to sample: every linear parameter is "
-        "analytically marginalized and there are no nonlinear ones (e.g. the null "
-        "model without jitter). Use RejectionSampler instead, whose ln_Z_int is "
-        "then exact and whose linear draws come from the exact conditional "
-        f"posterior{also}."
+        "This model has no parameters to sample: every one is analytically "
+        "marginalized or fixed (e.g. the null model without jitter, or Delta priors). "
+        "Use RejectionSampler with at least one free linear parameter marginalized "
+        "instead: its ln_Z_int is then exact and its linear draws come from the exact "
+        f"conditional posterior{also}."
     )
     raise ValueError(msg)
 
@@ -174,7 +172,11 @@ def _warn_mixed_sign_inits(samples: Samples, indices: list[int]) -> None:
     started on both sides can sit in modes NUTS rarely crosses. The inits are
     left as given; ``init_samples=samples.wrap_angles()`` is the caller's call.
     """
-    for name in ("rv_semiamp", "semi_major_axis"):
+    for name in (
+        amplitude + suffix
+        for suffix in ("", *(f"_{n}" for n in samples.companion_names))
+        for amplitude in ("rv_semiamp", "semi_major_axis")
+    ):
         keys = _find_namespaced_keys(samples.linear, name)
         if not keys:
             continue
@@ -352,34 +354,49 @@ def _bfgs_restarts(
     """Restart BFGS from its last point until the loss changes by less than *tol*.
 
     jax's BFGS often stops early when its line search fails, and a restart
-    recovers further progress. A pass that ends at a non-finite loss is restarted
-    from the best point instead. Returns the lowest-loss point seen, *u0*
-    included, so never one worse than the start, and the last loss change, so
-    the run converged if ``last_change < tol``. The first pass is compared
-    against ``inf``, so ``max_passes=1`` never converges.
+    recovers further progress. After a failed line search it can also return a
+    point whose loss is not the one it reports (e.g. a jitter that overflows), so
+    each pass is scored by evaluating *loss* at its point. If a pass is no better
+    than the best point, that point first takes a short downhill step, because
+    restarting from the same place would fail the same way. Returns the lowest-loss
+    point seen, *u0* included, so never one worse than the start, and the last loss
+    change, so the run converged if ``last_change < tol``. The first pass is
+    compared against ``inf``, so ``max_passes=1`` never converges.
     """
 
     def keep_going(carry: tuple[Any, ...]) -> jax.Array:
         i, *_, last_change = carry
         return (i < max_passes) & ~(last_change < tol)
 
+    def downhill(u: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """The best of 20 halving gradient steps, the longest at most 1."""
+        g = jax.grad(loss)(u)
+        g = g / jnp.maximum(jnp.linalg.norm(g), 1.0)
+        steps = u - 0.5 ** jnp.arange(20)[:, None] * g
+        losses = jax.lax.map(loss, steps)
+        i = jnp.argmin(jnp.where(jnp.isnan(losses), jnp.inf, losses))
+        return steps[i], losses[i]
+
     def one_pass(carry: tuple[Any, ...]) -> tuple[Any, ...]:
-        i, u, prev_loss, best_u, best_loss, _ = carry
-        res = minimize(loss, u, method="BFGS")
-        better = res.fun < best_loss
-        best_u = jnp.where(better, res.x, best_u)
+        i, prev_loss, best_u, best_loss, _ = carry
+        x = minimize(loss, best_u, method="BFGS").x
+        fun = loss(x)
+        improved = fun < best_loss
+        step_u, step_loss = downhill(best_u)
+        new_u = jnp.where(improved, x, step_u)
+        new_loss = jnp.where(improved, fun, step_loss)
+        better = new_loss < best_loss
         return (
             i + 1,
-            jnp.where(jnp.isfinite(res.fun), res.x, best_u),
-            res.fun,
-            best_u,
-            jnp.where(better, res.fun, best_loss),
-            jnp.abs(prev_loss - res.fun),
+            fun,
+            jnp.where(better, new_u, best_u),
+            jnp.where(better, new_loss, best_loss),
+            jnp.abs(prev_loss - fun),
         )
 
     inf = jnp.asarray(jnp.inf, u0.dtype)
-    carry = (0, u0, inf, u0, loss(u0), inf)
-    _, _, _, best_u, _, last_change = jax.lax.while_loop(keep_going, one_pass, carry)
+    carry = (0, inf, u0, loss(u0), inf)
+    _, _, best_u, _, last_change = jax.lax.while_loop(keep_going, one_pass, carry)
     return best_u, last_change
 
 
@@ -393,13 +410,14 @@ def _kernel_kwargs(
     A well-constrained periodic site is a narrow streak along the radius of its
     2-D unconstrained space, diagonal off the axes, which a diagonal mass matrix
     cannot adapt to. HMC/NUTS get one dense block per such site (all other sites
-    stay diagonal), unless the user set ``dense_mass``.
+    stay diagonal), unless the user set ``dense_mass`` or an
+    ``inverse_mass_matrix``, whose layout the blocks would contradict.
     """
     kwargs = dict(kernel_kwargs or {})
     if (
         isinstance(kernel, type)
         and issubclass(kernel, _numpyro_infer.HMC)
-        and "dense_mass" not in kwargs
+        and not {"dense_mass", "inverse_mass_matrix"} & set(kwargs)
         and periodic
     ):
         kwargs["dense_mass"] = [(name,) for name in periodic]
@@ -456,61 +474,27 @@ def _build_extra_numpyro_model(
             )
         else:
             requested_marginalized_names = ()
+        # Corrected amplitudes neither marginalized nor all set by extra_model would
+        # get no prior at all here when there is no linear-prior dict (the bare
+        # likelihood); log_prob refuses the rest once priors are given.
+        component._require_amplitudes_marginalized(
+            requested_marginalized_names,
+            delta_fixed=(
+                *fixed_linear,
+                *(n for n, d in linear_priors.items() if _is_delta(d)),
+            ),
+        )
 
         explicit_names = tuple(
             name for name in free_names if name not in set(requested_marginalized_names)
         )
-        explicit_direct_prior = {
-            name: linear_priors[name]
-            for name in explicit_names
-            if name in linear_priors
-            and (
-                not callable(linear_priors[name])
-                or isinstance(
-                    linear_priors[name],
-                    (dist.Distribution, QuantityDistribution),
-                )
-            )
-        }
-        explicit_callable_prior = {
-            name: linear_priors[name]
-            for name in explicit_names
-            if name in linear_priors
-            and callable(linear_priors[name])
-            and not isinstance(
-                linear_priors[name],
-                (dist.Distribution, QuantityDistribution),
-            )
-        }
-
-        explicit_linear_values = dict(fixed_linear)
-        explicit_linear_q = {
-            name: Q(value, param_units.get(name, ""))
-            if param_units.get(name, "")
-            else value
-            for name, value in fixed_linear.items()
-        }
-
-        for name, prior_dist in explicit_direct_prior.items():
-            raw = numpyro.sample(name, _unwrap_dist(prior_dist))
-            target_unit = param_units.get(name, "")
-            if isinstance(prior_dist, QuantityDistribution) and target_unit:
-                raw = ustrip(target_unit, Q(raw, str(prior_dist.unit)))
-            explicit_linear_values[name] = raw
-            explicit_linear_q[name] = Q(raw, target_unit) if target_unit else raw
-
-        for name, prior_dist in explicit_callable_prior.items():
-            target_unit = param_units.get(name, "")
-            resolved_prior = _resolve_linear_priors(
-                {name: prior_dist},
-                nonlinear_values,
-                {name: target_unit},
-                extra_values=explicit_linear_q,
-                parameterization=component.parameterization,
-            )
-            raw = numpyro.sample(name, _explicit_scalar_dist(resolved_prior))
-            explicit_linear_values[name] = raw
-            explicit_linear_q[name] = Q(raw, target_unit) if target_unit else raw
+        explicit_linear_values = _sample_explicit_linear_priors(
+            {n: linear_priors[n] for n in explicit_names if n in linear_priors},
+            param_units,
+            nonlinear_values,
+            component,
+            fixed=fixed_linear,
+        )
 
         if marginalized and requested_marginalized_names:
             numpyro.factor(
@@ -578,7 +562,7 @@ class NumpyroSampler(AbstractSampler):
     ... )  # doctest: +SKIP
     """
 
-    def run(  # noqa: C901
+    def run(
         self,
         data: InputData,
         *,
@@ -603,7 +587,7 @@ class NumpyroSampler(AbstractSampler):
         ----------
         data
             Observed data (:class:`~harv.data.RVData`,
-            :class:`~harv.data.GaiaAstrometryData`, or
+            :class:`~harv.data.AlongScanAstrometryData`, or
             :class:`~harv.data.SystemData` for joint models).
         init_samples
             Posterior samples produced by rejection sampling, used to set the
@@ -702,13 +686,6 @@ class NumpyroSampler(AbstractSampler):
 
         prior = self.prior
         all_priors = _build_all_priors(prior, nonlinear_extension_priors)
-        if marginalized and extra_model is None:
-            _require_latent_sites(
-                all_priors,
-                effective_linear_prior,
-                effective_marginalized_names,
-                also=", or run with marginalized=False",
-            )
 
         # Build numpyro model
         if extra_model is not None:
@@ -733,6 +710,16 @@ class NumpyroSampler(AbstractSampler):
                 ),
             )
 
+        latent = _latent_sites(numpyro_model)
+        _require_latent_sites(
+            latent,
+            also=(
+                ", or run with marginalized=False"
+                if marginalized and extra_model is None
+                else ""
+            ),
+        )
+
         # Build init_params from rejection-sampler posterior. Only run warns on
         # sign twins: optimize refines each sample on its own.
         _warn_mixed_sign_inits(
@@ -749,7 +736,6 @@ class NumpyroSampler(AbstractSampler):
             extra_model=extra_model,
             extra_init_params=extra_init_params,
         )
-        latent = _latent_sites(numpyro_model)
         init_params = _site_inits(latent, init_params, extra_init_params)
         init_params = _unconstrain_init_params(
             init_params,
@@ -892,7 +878,12 @@ class NumpyroSampler(AbstractSampler):
 
         def solve(u: jax.Array) -> tuple[dict[str, jax.Array], jax.Array]:
             u_best, last_change = _bfgs_restarts(loss, u, max_passes, tol)
-            return constrain_fn(numpyro_model, (), {}, unravel(u_best)), last_change
+            # The deterministic sites too: they hold the fixed parameters, and each
+            # name of a joint prior.
+            best = constrain_fn(
+                numpyro_model, (), {}, unravel(u_best), return_deterministic=True
+            )
+            return best, last_change
 
         # ponytail: loss closes over the data, so this compiles once per optimize
         # call. Thread model and data through eqx.filter_jit, as rejection.py
@@ -1108,11 +1099,6 @@ class NumpyroSampler(AbstractSampler):
             self.prior, self.model, self.marginalized_names, verbose=self.verbose
         )
         all_priors = _build_all_priors(self.prior, prepared.nonlinear_extension_priors)
-        _require_latent_sites(
-            all_priors,
-            prepared.effective_linear_prior,
-            prepared.effective_marginalized_names,
-        )
         numpyro_model = prepared.model.numpyro_model(
             all_priors,
             # data validated at entry; correlated with the polymorphic model.
@@ -1121,6 +1107,7 @@ class NumpyroSampler(AbstractSampler):
             marginalized=True,
             marginalized_names=prepared.effective_marginalized_names,
         )
+        _require_latent_sites(_latent_sites(numpyro_model))
         init = self._build_init_params(
             prepared.model,
             samples,
@@ -1296,16 +1283,12 @@ class NumpyroSampler(AbstractSampler):
         return_logprobs: bool = False,
         use_mean: bool = False,
     ) -> Samples:
-        """Convert a numpyro posterior dict into a :class:`Samples` container."""
-        prior = self.prior
+        """Convert a numpyro posterior dict into a :class:`Samples` container.
 
-        # A MAP (``guide.median``) holds only latent sites, so a joint prior's
-        # per-name values must be split out of its stacked site here.
-        posterior = dict(posterior)
-        for names in _nonlinear_groups(prior.nonlinear_priors):
-            site = _joint_site_name(names)
-            if len(names) > 1 and site in posterior:
-                posterior.update(_split_group(names, posterior[site]))
+        *posterior* includes the deterministic sites, which hold fixed parameters and
+        each name of a joint prior.
+        """
+        prior = self.prior
 
         # Build nonlinear dict with units from the prior.
         _all_nl_priors: dict[str, Any] = dict(prior.nonlinear_priors)
@@ -1388,6 +1371,7 @@ class NumpyroSampler(AbstractSampler):
         """
         prior = self.prior
         base_names = model._base_nonlinear_names()
+        unit_priors = _unit_priors(prior, model)
 
         if isinstance(model, JointModel):
             # Build flat linear_units from all components.
@@ -1436,7 +1420,7 @@ class NumpyroSampler(AbstractSampler):
         filtered = {k: posterior[k] for k in (*nonlinear_keys, *explicit_keys)}
 
         def _one(sample: dict[str, jax.Array]) -> jax.Array:
-            wrapped = _wrap_unit_values(sample, prior.nonlinear_priors, base_names)
+            wrapped = _wrap_unit_values(sample, unit_priors, base_names)
             for pkey in explicit_keys:
                 if pkey not in wrapped:
                     bare = pkey.split(".", 1)[-1] if "." in pkey else pkey
@@ -1449,7 +1433,7 @@ class NumpyroSampler(AbstractSampler):
                 marginalized_names=effective_marginalized_names,
             )
 
-        return jax.vmap(_one)(filtered)
+        return _vmap_corrected(model, _one, filtered, _LIKELIHOOD_CHUNK)
 
     def _sample_conditional_linear(  # noqa: C901
         self,
@@ -1539,18 +1523,33 @@ class NumpyroSampler(AbstractSampler):
 
         filtered = {k: posterior[k] for k in nonlinear_keys if k in posterior}
 
-        def _sample_one(
-            key: jax.Array,
-            sample: dict[str, jax.Array],
-        ) -> dict[str, Any]:
-            wrapped = _wrap_unit_values(sample, prior.nonlinear_priors, base_names)
+        unit_priors = _unit_priors(prior, model)
+
+        def _wrap(sample: dict[str, jax.Array]) -> dict[str, Any]:
+            wrapped = _wrap_unit_values(sample, unit_priors, base_names)
             for pkey in explicit_posterior_keys:
                 if pkey in sample and pkey not in wrapped:
                     bare = pkey.split(".", 1)[-1] if "." in pkey else pkey
                     unit = linear_units.get(bare, "")
                     wrapped[pkey] = Q(sample[pkey], unit) if unit else sample[pkey]
+            return wrapped
+
+        if not use_mean:  # one warning per run, not per MAP refinement
+            _warn_block_correlation(
+                model,
+                filtered,
+                data,
+                _wrap,
+                effective_linear_prior,
+                effective_marginalized_names,
+            )
+
+        def _sample_one(
+            key: jax.Array,
+            sample: dict[str, jax.Array],
+        ) -> dict[str, Any]:
             return model.sample_conditional_linear(
-                wrapped,
+                _wrap(sample),
                 data,
                 key=key,
                 linear_priors=effective_linear_prior,
@@ -1558,40 +1557,11 @@ class NumpyroSampler(AbstractSampler):
                 use_mean=use_mean,
             )
 
-        result = jax.vmap(_sample_one)(keys, filtered)
+        result = _vmap_corrected(
+            model, lambda a: _sample_one(*a), (keys, filtered), _DRAW_CHUNK
+        )
 
-        # Attach units
-        if isinstance(model, JointModel):
-            # Detect which per-component param names appear in more than one
-            # component (for namespacing), and handle shared top-level params.
-            name_counts: dict[str, int] = {}
-            for comp in model.components.values():
-                for name in comp._all_linear_names():
-                    name_counts[name] = name_counts.get(name, 0) + 1
-
-            first_comp_name = next(iter(model.components))
-            shared_units = model.components[first_comp_name]._linear_param_units(
-                data[first_comp_name]
-            )
-
-            final: dict[str, AbstractQuantity] = {}
-            for key, value in result.items():
-                if isinstance(value, dict):
-                    # Per-component sub-dict.
-                    comp_name = key
-                    comp = model.components[comp_name]
-                    units = comp._linear_param_units(data[comp_name])
-                    for nm, arr in value.items():
-                        final_name = (
-                            f"{comp_name}.{nm}" if name_counts.get(nm, 1) > 1 else nm
-                        )
-                        final[final_name] = Q(arr, units.get(nm, ""))
-                else:
-                    # Shared top-level param (joint path).
-                    final[key] = Q(value, shared_units.get(key, ""))
-            return final
-        units = model._linear_param_units(data)
-        return {name: Q(arr, units.get(name, "")) for name, arr in result.items()}
+        return _with_linear_units(model, result, data)
 
     def _extract_linear_from_posterior(
         self,

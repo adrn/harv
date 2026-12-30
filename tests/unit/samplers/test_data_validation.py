@@ -12,7 +12,7 @@ import pytest
 from unxt import Q
 
 import harv.models as hm
-from harv.data import GaiaAstrometryData, RVData, SourceData, SystemData
+from harv.data import AlongScanAstrometryData, RVData, SourceData, SystemData
 from harv.models import JointModel, RVModel
 from harv.models.priors import HarvPrior, default_sb2_prior
 from harv.samplers import NumpyroSampler, RejectionSampler
@@ -131,7 +131,7 @@ class TestContainerTRef:
             rv_err=Q(jnp.ones(2), "km/s"),
             time_ref=Q(0.5, "day"),
         )
-        gaia = GaiaAstrometryData(
+        gaia = AlongScanAstrometryData(
             time=Q(jnp.array([0.0, 1.0, 2.0]), "day"),
             al_position=Q(jnp.array([0.1, -0.2, 0.05]), "mas"),
             al_position_err=Q(jnp.array([0.05, 0.06, 0.04]), "mas"),

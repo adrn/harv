@@ -19,12 +19,12 @@ import harv.periodogram as hp
 from harv.data import SourceData
 from harv.distributions import QD
 from harv.models import (
-    GaiaAstrometryModel,
+    AlongScanAstrometryModel,
     HarvPrior,
     JointModel,
     RVModel,
 )
-from harv.models.parameterizations.gaia import ThieleInnesGaiaAstrometry
+from harv.models.parameterizations.gaia import ThieleInnesAstrometry
 from harv.samplers import RejectionSampler
 from harv.simulate import simulate_gaia_epoch_astrometry, simulate_rv_sb1_data
 
@@ -45,7 +45,7 @@ def _fourier_rv_prior(n_terms: int = 2, p_min: Q = P_MIN, p_max: Q = P_MAX):
 
 def _fourier_gaia_prior(n_terms: int = 2, p_min: Q = Q(20.0, "day"), p_max: Q = P_MAX):
     """Explicit Fourier prior driving the Gaia periodogram."""
-    return hm.FourierGaiaAstrometry(n_terms=n_terms).default_prior(
+    return hm.FourierAstrometry(n_terms=n_terms).default_prior(
         period_min=p_min,
         period_max=p_max,
         sigma_amp=Q(20.0, "mas"),
@@ -112,7 +112,7 @@ class TestGaiaAcceptance:
             mu_delta=Q(-8.0, "mas/yr"),
             al_error=Q(0.5, "mas"),
         )
-        param = ThieleInnesGaiaAstrometry.from_data(data)
+        param = ThieleInnesAstrometry()
         scales = {
             "sigma_a0": Q(5.0, "AU"),
             "sigma_parallax": Q(50.0, "mas"),
@@ -132,12 +132,14 @@ class TestGaiaAcceptance:
             period=hp.tempered_period_prior(result, beta=1.0, floor=0.1), **scales
         )
 
-        model = GaiaAstrometryModel(parameterization=param)
+        model = AlongScanAstrometryModel(parameterization=param)
         n_prior = 100_000
-        s_base = RejectionSampler(base, model).run(
+        # Small batches: the exact prior's quadrature runs per batch, and a
+        # 100k-row batch alone took ~9 GB on CI (4 workers share 16 GB).
+        s_base = RejectionSampler(base, model, batch_size=10_000).run(
             data, n_prior_samples=n_prior, key=jax.random.key(1)
         )
-        s_tail = RejectionSampler(tailored, model).run(
+        s_tail = RejectionSampler(tailored, model, batch_size=10_000).run(
             data, n_prior_samples=n_prior, key=jax.random.key(1)
         )
 
@@ -196,8 +198,8 @@ class TestJointEndToEnd:
                 "rv.v_sys": QD(ndist.Normal(0.0, 30.0), "km/s"),
             },
         )
-        joint = JointModel.for_rv_and_gaia(
-            components={"astro": GaiaAstrometryModel(), "rv": RVModel()}
+        joint = JointModel.for_rv_and_astrometry(
+            components={"astro": AlongScanAstrometryModel(), "rv": RVModel()}
         )
         samples = RejectionSampler(prior, joint).run(
             source,

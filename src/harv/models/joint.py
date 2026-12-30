@@ -35,26 +35,67 @@ from harv.models._helpers import (
     classify_linear_prior,
     pinned_linear_names,
 )
-from harv.models.astrometry import GaiaAstrometryModel
+from harv.models.astrometry import AlongScanAstrometryModel
 from harv.models.component import (
     AbstractComponentModel,
+    _Corrector,
     _MargBuildingBlocks,
+    _corrected_draw,
+    _linear_posterior,
+    _log_prior_correction,
+    _max_block_correlation,
     _sample_nonlinear_params,
 )
 from harv.models.extensions.base import ParamInfo
+from harv.models.extensions.companion import KeplerianCompanion
 from harv.models.parameterizations import (
-    StandardGaiaAstrometry,
+    AugmentedThieleInnesAstrometry,
+    StandardAstrometry,
     StandardRV,
-    ThieleInnesGaiaAstrometry,
+    ThieleInnesAstrometry,
+    ThieleInnesRV,
 )
+from harv.models.parameterizations.base import LinearPosterior
 from harv.models.rv import RVModel
 from harv.models.ties import TiedPrior, rv_semiamp_per_semi_major_axis, tied
-from harv.stats import MarginalizedLinear
 from harv.stats.marginalized import (
-    GeneralizedMarginalizedLinear,
+    MarginalizedDist,
     ResolvedLinearPrior,
     build_marginalized,
 )
+
+
+def _common_companions(
+    components: dict[str, AbstractComponentModel],
+    rv_names: list[str],
+    astrom_names: list[str],
+) -> list[str]:
+    """Suffixes of the companions that both RV and astrometry components have.
+
+    Raises unless they are Campbell, so that their orbits can be shared and tied.
+    """
+
+    def companions(names: list[str]) -> dict[str, list[KeplerianCompanion]]:
+        found: dict[str, list[KeplerianCompanion]] = {}
+        for name in names:
+            for ext in components[name].extensions:
+                if isinstance(ext, KeplerianCompanion):
+                    found.setdefault(ext.suffix, []).append(ext)
+        return found
+
+    rv, astrom = companions(rv_names), companions(astrom_names)
+    common = [s for s in rv if s in astrom]
+    for s in common:
+        for ext in rv[s] + astrom[s]:
+            if not isinstance(ext.parameterization, StandardRV | StandardAstrometry):
+                msg = (
+                    f"for_rv_and_astrometry ties companion {ext.name!r} across RVs and "
+                    "astrometry, so it must wrap StandardRV and StandardAstrometry;"
+                    f" got {type(ext.parameterization).__name__}. To fit its "
+                    "amplitudes untied, pass shared_params."
+                )
+                raise TypeError(msg)
+    return common
 
 
 def _split_nl_values(
@@ -93,7 +134,7 @@ class JointModel(eqx.Module):
     """Composition of component models that share orbital parameters.
 
     We recommend using the :class:`~harv.models.joint.JointModel` factory methods like
-    :func:`~harv.models.joint.JointModel.for_rv_and_gaia` or
+    :func:`~harv.models.joint.JointModel.for_rv_and_astrometry` or
     :func:`~harv.models.joint.JointModel.for_sb2`.
 
     Parameters
@@ -108,7 +149,7 @@ class JointModel(eqx.Module):
         Linear parameter names shared (with one prior) across all components.
     default_linear_priors
         Model-supplied linear priors, merged under the user's ``linear_priors``
-        (the user's entries win).  :meth:`for_rv_and_gaia` uses it to tie the RV
+        (the user's entries win).  :meth:`for_rv_and_astrometry` uses it to tie the RV
         semi-amplitude to the astrometric orbit by default.
 
     """
@@ -119,31 +160,34 @@ class JointModel(eqx.Module):
     default_linear_priors: dict[str, Any] = eqx.field(default_factory=dict)
 
     @classmethod
-    def for_rv_and_gaia(
+    def for_rv_and_astrometry(
         cls,
         components: dict[str, AbstractComponentModel],
         *,
         shared_params: tuple[str, ...] | None = None,
         shared_linear_params: tuple[str, ...] | None = None,
     ) -> "JointModel":
-        """Build a JointModel for combined RV + Gaia astrometry.
+        """Build a JointModel for combined RV + along-scan astrometry.
 
         Both components must use the standard parameterizations (``StandardRV``,
-        ``StandardGaiaAstrometry``) so that they share one orbit.  With one RV and
+        ``StandardAstrometry``) so that they share one orbit.  With one RV and
         one astrometry component, the RV semi-amplitude is tied to the
         astrometric orbit by default, assuming an unseen companion:
         ``"<rv>.rv_semiamp": tied("<astrom>.semi_major_axis",
         scale=rv_semiamp_per_semi_major_axis)``.  Giving ``"<rv>.rv_semiamp"`` a
         prior of its own fits ``K`` freely instead (spec §Tied linear parameters).
+        Every :class:`~harv.models.extensions.KeplerianCompanion` found in both an RV
+        and an astrometry component is shared and tied in the same way.
 
         Parameters
         ----------
         components
-            RV and Gaia astrometry component models
+            RV and astrometry component models
             (e.g. ``{"rv": ..., "astro": ...}``).
         shared_params
             Override the default shared orbital parameters. Defaults to
-            ``("period", "eccentricity", "phase_peri", "arg_peri")``.
+            ``("period", "eccentricity", "phase_peri", "arg_peri")``, and the same
+            with its suffix for each companion in both kinds of component.
         shared_linear_params
             Linear parameter names shared across components. Defaults to
             ``()`` (no shared linear params for heterogeneous joint models).
@@ -156,7 +200,8 @@ class JointModel(eqx.Module):
         ------
         TypeError
             If a component is not an ``RVModel`` with ``StandardRV`` or a
-            ``GaiaAstrometryModel`` with ``StandardGaiaAstrometry``.
+            ``AlongScanAstrometryModel`` with ``StandardAstrometry``, or, without
+            ``shared_params``, if a companion in both does not use those.
         """
         rv_names, astrom_names = [], []
         for name, comp in components.items():
@@ -164,18 +209,22 @@ class JointModel(eqx.Module):
                 comp.parameterization, StandardRV
             ):
                 rv_names.append(name)
-            elif isinstance(comp, GaiaAstrometryModel) and isinstance(
-                comp.parameterization, StandardGaiaAstrometry
+            elif isinstance(comp, AlongScanAstrometryModel) and isinstance(
+                comp.parameterization, StandardAstrometry
             ):
                 astrom_names.append(name)
             else:
                 msg = (
-                    "for_rv_and_gaia needs RVModel(StandardRV) and "
-                    "GaiaAstrometryModel(StandardGaiaAstrometry) components so that "
+                    "for_rv_and_astrometry needs RVModel(StandardRV) and "
+                    "AlongScanAstrometryModel(StandardAstrometry) components "
+                    "so that "
                     f"they share one orbit; {name!r} is "
                     f"{type(comp).__name__}({type(comp.parameterization).__name__})."
                 )
-                if isinstance(comp.parameterization, ThieleInnesGaiaAstrometry):
+                if isinstance(
+                    comp.parameterization,
+                    (ThieleInnesAstrometry, AugmentedThieleInnesAstrometry),
+                ):
                     msg += (
                         " To start from a Thiele-Innes fit, convert its samples "
                         "with Samples.thiele_innes_to_campbell() first."
@@ -183,21 +232,33 @@ class JointModel(eqx.Module):
                 raise TypeError(msg)
 
         orbit = ("period", "eccentricity", "phase_peri", "arg_peri")
+        # The model's own orbit, then every companion's that both kinds of data see.
         if shared_params is None:
-            shared_params = orbit
+            suffixes = ["", *_common_companions(components, rv_names, astrom_names)]
+            shared_params = tuple(n + s for s in suffixes for n in orbit)
+        else:  # only a Campbell orbit has the arg_peri that a tie needs shared
+            suffixes = [
+                n.removeprefix("arg_peri")
+                for n in shared_params
+                if n.startswith("arg_peri")
+            ]
 
         # The unseen-companion tie needs one shared orbit (spec §Tied linear
         # parameters), so it is only a default when the orbit is shared.
         default_linear_priors: dict[str, Any] = {}
-        if (
-            len(rv_names) == 1
-            and len(astrom_names) == 1
-            and set(orbit) <= set(shared_params)
-        ):
-            default_linear_priors[f"{rv_names[0]}.rv_semiamp"] = tied(
-                f"{astrom_names[0]}.semi_major_axis",
-                scale=rv_semiamp_per_semi_major_axis,
-            )
+        if len(rv_names) == 1 and len(astrom_names) == 1:
+            for s in suffixes:
+                both = (
+                    f"rv_semiamp{s}" in components[rv_names[0]]._all_linear_names()
+                    and f"semi_major_axis{s}"
+                    in components[astrom_names[0]]._all_linear_names()
+                )
+                if both and {n + s for n in orbit} <= set(shared_params):
+                    default_linear_priors[f"{rv_names[0]}.rv_semiamp{s}"] = tied(
+                        f"{astrom_names[0]}.semi_major_axis{s}",
+                        scale=rv_semiamp_per_semi_major_axis,
+                        suffix=s,
+                    )
 
         if shared_linear_params is None:
             shared_linear_params = ()
@@ -207,6 +268,10 @@ class JointModel(eqx.Module):
             shared_linear_params=shared_linear_params,
             default_linear_priors=default_linear_priors,
         )
+
+    # Back-compat (2026-12 rename): former name, to be deprecated in the future. Drop
+    # together with the GaiaAstrometry* aliases.
+    for_rv_and_gaia = for_rv_and_astrometry
 
     @classmethod
     def for_sb2(  # noqa: C901
@@ -418,38 +483,96 @@ class JointModel(eqx.Module):
             for comp_name, comp in self.components.items()
         }
 
+    def _correcting_hooks(self) -> list[tuple[str, Any]]:
+        """``(component, hook)`` for every distinct corrected block on the joint path.
+
+        A hook is a parameterization or extension that applies a linear prior
+        correction (e.g. ``ThieleInnesAstrometry``'s exact prior, or a
+        ``KeplerianCompanion``'s). A block whose names are all shared linear
+        parameters is one block, however many components declare it. The blocks
+        must all be declared by one component (``NotImplementedError`` otherwise),
+        in any order; within it their corrections are factorized (spec
+        §`KeplerianCompanion`).
+        """
+        shared = set(self.shared_linear_params)
+        blocks: dict[tuple[str, ...], dict[str, Any]] = {}
+        for name, comp in self.components.items():
+            for hook in comp._correction_hooks():
+                block = tuple(
+                    n if n in shared else f"{name}.{n}"
+                    for n in hook._required_marginalized()[0]
+                )
+                blocks.setdefault(block, {})[name] = hook
+        if not blocks:
+            return []
+        for name in self.components:
+            if all(name in hooks for hooks in blocks.values()):
+                return [(name, hooks[name]) for hooks in blocks.values()]
+        owners = sorted(set().union(*blocks.values()))
+        msg = (
+            f"Components {owners} each apply a linear prior correction (e.g. "
+            "ThieleInnesAstrometry's exact prior or a KeplerianCompanion's). "
+            "On the joint marginalization path (shared or tied linear parameters) "
+            "at most one component may apply one there. Share the corrected "
+            "constants between the components (shared_linear_params), or pass "
+            'orientation_prior="gaussian" to all but one of them.'
+        )
+        raise NotImplementedError(msg)
+
+    def _correctors(
+        self,
+        marg_dist: MarginalizedDist,
+        cond: Any,
+        global_cols: list[tuple[str, str | None]],
+    ) -> list[_Corrector]:
+        """Each corrected block's hook with its component's view of the posterior."""
+        return [
+            _Corrector(
+                hook, self._correcting_posterior(name, marg_dist, cond, global_cols)
+            )
+            for name, hook in self._correcting_hooks()
+        ]
+
+    def _correcting_posterior(
+        self,
+        comp_name: str,
+        marg_dist: MarginalizedDist,
+        cond: Any,
+        global_cols: list[tuple[str, str | None]],
+    ) -> LinearPosterior:
+        """``comp_name``'s view of the joint posterior, for its correction hooks.
+
+        Spans every joint column, with the other components' columns renamed
+        ``"comp.name"`` so the hooks see only this component's (and the shared)
+        names.
+        """
+        names = tuple(
+            nm if owner in (comp_name, None) else f"{owner}.{nm}"
+            for nm, owner in global_cols
+        )
+        return _linear_posterior(marg_dist, cond, names)
+
     def _joint_log_prob(
         self,
-        marg_dist: MarginalizedLinear | GeneralizedMarginalizedLinear,
+        marg_dist: MarginalizedDist,
         y_joint: jax.Array,
         global_cols: list[tuple[str, str | None]],
     ) -> jax.Array:
-        """Joint marginal log-likelihood plus each component's prior correction.
+        """Joint marginal log-likelihood plus the prior correction, if any.
 
         Mirrors the per-component path, which adds
-        ``parameterization.linear_log_prior_correction`` at the conditional-mean
-        linear values (e.g. the Thiele-Innes Jacobian).  The conditional mean is
-        only solved for when some component's parameterization overrides it.
+        ``parameterization.linear_log_prior_correction`` given the conditional
+        posterior (e.g. ``ThieleInnesAstrometry``'s exact prior); here it gets
+        the joint posterior (:meth:`_correcting_posterior`). The conditional is only
+        solved for when a component applies a correction.
         """
         ln_lik = marg_dist.log_prob(y_joint)
-        correcting = {
-            name: comp.parameterization
-            for name, comp in self.components.items()
-            if comp.parameterization.applies_linear_prior_correction
-        }
-        if not correcting:
+        if not self._correcting_hooks():
             return ln_lik
-        cond_mean = marg_dist.conditional(y_joint).mean
-        for comp_name, parameterization in correcting.items():
-            linear_map = {
-                nm: cond_mean[j]
-                for j, (nm, owner) in enumerate(global_cols)
-                if owner in (comp_name, None)
-            }
-            correction = parameterization.linear_log_prior_correction(linear_map)
-            if correction is not None:
-                ln_lik = ln_lik + correction
-        return ln_lik
+        correction = _log_prior_correction(
+            self._correctors(marg_dist, marg_dist.conditional(y_joint), global_cols)
+        )
+        return ln_lik if correction is None else ln_lik + correction
 
     def _qualified_linear(self, key: str, role: str) -> tuple[str, str]:
         """Split ``"comp.param"`` into a known (component, linear param) pair."""
@@ -485,12 +608,14 @@ class JointModel(eqx.Module):
                     "parameter, and a tie would unshare it for one component."
                 )
                 raise ValueError(msg)
-            target_param = self.components[target[0]].parameterization
-            if target_param.applies_linear_prior_correction:
+            if self.components[target[0]]._correction_hooks():
                 msg = (
-                    f"Cannot tie {key!r}: {target[0]}'s parameterization applies a "
-                    "linear prior correction (e.g. the Thiele-Innes Jacobian), which "
-                    "assumes its linear parameters are independent."
+                    f"Cannot tie {key!r}: {target[0]} applies a "
+                    "linear prior correction (e.g. ThieleInnesAstrometry's exact "
+                    "prior), which needs independent reference priors on its linear "
+                    "parameters. Use the standard parameterizations, also for its "
+                    "KeplerianCompanion extensions, or untie it with a prior of its "
+                    "own."
                 )
                 raise NotImplementedError(msg)
             ties[target] = (prior, self._qualified_linear(prior.source, "Tie source"))
@@ -529,13 +654,51 @@ class JointModel(eqx.Module):
         target_unit = self.components[target[0]]._linear_param_units(data[target[0]])[
             target[1]
         ]
-        return ustrip(unit(target_unit) / unit(units[source[1]]), tie.scale(values))
+        return ustrip(unit(target_unit) / unit(units[source[1]]), tie.ratio(values))
+
+    def _apply_default_ties(
+        self, comp_nl: dict[str, dict[str, Any]], data: AbstractDatasetContainer
+    ) -> None:
+        """Explicit evaluation (no linear_priors): set each default tie's target.
+
+        A tie in :attr:`default_linear_priors` (e.g. :meth:`for_rv_and_astrometry`'s
+        ``K = c a``) is part of the model, so explicit evaluation derives the
+        target from its source's given value, as the marginalized path folds it
+        into the source's column (spec §Tied linear parameters).
+        """
+        ties = self._ties(self.default_linear_priors or None)
+        for (t_comp, t_name), (tie, (s_comp, s_name)) in ties.items():
+            if s_name not in comp_nl[s_comp]:
+                msg = (
+                    f"{t_comp}.{t_name} is tied to {s_comp}.{s_name}; explicit "
+                    f"evaluation needs a value for {s_comp}.{s_name}."
+                )
+                raise ValueError(msg)
+            scale = self._tie_scale(
+                tie, (t_comp, t_name), (s_comp, s_name), comp_nl, data
+            )
+            comp_nl[t_comp][t_name] = scale * comp_nl[s_comp][s_name]
+
+    def _shared_linear_units(self, data: Any) -> dict[str, str]:
+        """Unit of each linear parameter, from the first component declaring it.
+
+        Not simply the first component's: a ``KeplerianCompanion`` may be shared by
+        some components only.
+        """
+        units: dict[str, str] = {}
+        for name, comp in self.components.items():
+            units = {**comp._linear_param_units(data[name]), **units}
+        return units
 
     def _base_nonlinear_names(self) -> frozenset[str]:
         """Base (non-extension) nonlinear parameter names across all components."""
         names: set[str] = set()
-        for comp in self.components.values():
-            names.update(comp._base_nonlinear_names())
+        for comp_name, comp in self.components.items():
+            own = comp._base_nonlinear_names()
+            names.update(own)
+            # Component-specific keys too, e.g. "astro.period_b" for a companion
+            # only one component sees.
+            names.update(f"{comp_name}.{n}" for n in own)
         return frozenset(names)
 
     def _per_component_nonlinear_names(self) -> dict[str, tuple[str, ...]]:
@@ -594,10 +757,14 @@ class JointModel(eqx.Module):
         shared = self._shared_param_names()
         per_comp = self._per_component_nonlinear_names()
 
-        # Shared nonlinear in a stable order (first component's ordering)
-        first_comp = next(iter(self.components.values()))
+        # Shared nonlinear in a stable order (first component declaring each)
         shared_names = tuple(
-            n for n in first_comp._all_nonlinear_names() if n in shared
+            dict.fromkeys(
+                n
+                for comp in self.components.values()
+                for n in comp._all_nonlinear_names()
+                if n in shared
+            )
         )
 
         # Component-specific nonlinear, namespaced
@@ -669,7 +836,6 @@ class JointModel(eqx.Module):
         self,
         nonlinear_values: dict[str, Any],
         comp_nl: dict[str, dict[str, Any]],
-        per_comp_lp: dict[str, dict[str, Any] | None],
         marginalized_names: dict[str, tuple[str, ...]],
     ) -> None:
         """Copy explicit-linear values from *nonlinear_values* to per-component dicts.
@@ -678,19 +844,19 @@ class JointModel(eqx.Module):
         appear as bare names in *nonlinear_values*. This method routes them to the
         correct component.
         """
+        # Every component, priors or not: without linear_priors this is explicit
+        # evaluation, which needs the given values (else predict uses 0).
         for comp_name, comp in self.components.items():
-            comp_lp = per_comp_lp[comp_name]
-            if comp_lp:
-                explicit_name_set = set(comp._all_linear_names()) - set(
-                    marginalized_names.get(comp_name, ())
-                )
-                for name in comp._all_linear_names():
-                    if name in explicit_name_set:
-                        qualified = f"{comp_name}.{name}"
-                        if qualified in nonlinear_values:
-                            comp_nl[comp_name][name] = nonlinear_values[qualified]
-                        elif name in nonlinear_values:
-                            comp_nl[comp_name][name] = nonlinear_values[name]
+            explicit_name_set = set(comp._all_linear_names()) - set(
+                marginalized_names.get(comp_name, ())
+            )
+            for name in comp._all_linear_names():
+                if name in explicit_name_set:
+                    qualified = f"{comp_name}.{name}"
+                    if qualified in nonlinear_values:
+                        comp_nl[comp_name][name] = nonlinear_values[qualified]
+                    elif name in nonlinear_values:
+                        comp_nl[comp_name][name] = nonlinear_values[name]
 
     def _resolve_component_marginalized_names(
         self,
@@ -807,12 +973,15 @@ class JointModel(eqx.Module):
         data: AbstractDatasetContainer,
         linear_priors: dict[str, Any] | None,
     ) -> tuple[
-        MarginalizedLinear | GeneralizedMarginalizedLinear,
+        MarginalizedDist,
         jax.Array,
         list[tuple[str, str | None]],
         dict[str, dict[str, Any]],
     ]:
-        """Build one ``MarginalizedLinear`` spanning all components.
+        """Build one marginalized likelihood spanning all components.
+
+        The likelihood is whatever ``build_marginalized`` returns for the joint
+        design matrix, prior and noise.
 
         Shared linear columns (from ``shared_linear_params``) appear once in
         the joint design matrix spanning all rows.  Per-component unique
@@ -846,6 +1015,19 @@ class JointModel(eqx.Module):
             ``explicit_by_comp`` is the explicit (non-marginalized) linear values
             per component, extracted from each component's building blocks.
         """
+        # ponytail: the joint conditional draw does not apply ThieleInnesRV's
+        # prior (a sampling hook per component would); its per-component path does.
+        for comp_name, comp in self.components.items():
+            if any(
+                isinstance(getattr(h, "parameterization", h), ThieleInnesRV)
+                for h in (comp.parameterization, *comp.extensions)
+            ):
+                msg = (
+                    f"Component {comp_name!r} uses ThieleInnesRV, which the joint "
+                    "marginalization path (shared or tied linear parameters) does not "
+                    "support yet; use StandardRV there."
+                )
+                raise NotImplementedError(msg)
         shared_set = set(self.shared_linear_params)
         per_comp_lp: dict[str, dict[str, Any] | None] = (
             self._per_component_linear_prior(linear_priors)
@@ -969,9 +1151,9 @@ class JointModel(eqx.Module):
                     f"Component {comp_name!r} has a Gaussian-mixture linear prior. "
                     "Mixture linear priors are not supported on the joint "
                     "marginalization path, which shared linear parameters and tied "
-                    "parameters (including for_rv_and_gaia's default RV tie) require; "
-                    "use non-mixture priors there, or untie by giving the tied "
-                    "parameter a prior of its own."
+                    "parameters (including for_rv_and_astrometry's default RV tie) "
+                    "require; use non-mixture priors there, or untie by giving the "
+                    "tied parameter a prior of its own."
                 )
                 raise NotImplementedError(msg)
             for local_j, nm in enumerate(nms):
@@ -1037,7 +1219,7 @@ class JointModel(eqx.Module):
         """Compute the joint log-likelihood.
 
         When ``shared_linear_params`` contains names that are being analytically
-        marginalized, a single joint ``MarginalizedLinear`` is built spanning all
+        marginalized, a single joint marginalized likelihood is built spanning all
         components (the *joint path*).  Otherwise the per-component log-likelihoods are
         summed as before.
 
@@ -1050,8 +1232,9 @@ class JointModel(eqx.Module):
         data
             Per-component data, indexed by component name.
         linear_priors
-            Flat merged linear-prior dict. ``None`` means treat all linear params as
-            marginalizable.
+            Flat merged linear-prior dict. ``None`` is explicit evaluation at the
+            linear values in ``nonlinear_values``, with default ties applied
+            (spec §Three ``log_prob`` calling conventions).
         marginalized_names
             Optional linear parameter names to marginalize. Component-qualified names
             are accepted (e.g. ``"rv.parallax"`` or just ``"parallax"`` if unambiguous).
@@ -1061,26 +1244,40 @@ class JointModel(eqx.Module):
             Scalar log-likelihood.
         """
         linear_priors = self._merged_linear_priors(linear_priors)
-        per_comp_lp: dict[str, dict[str, Any] | None] = (
-            self._per_component_linear_prior(linear_priors)
-            if linear_priors is not None
-            else dict.fromkeys(self.component_names)
-        )
         shared_nl = self._shared_param_names()
         per_comp_nl = self._per_component_nonlinear_names()
-        per_comp_marg, any_shared_marg = self._resolve_marginalization(
-            marginalized_names, linear_priors
-        )
-
         comp_nl = _split_nl_values(
             nonlinear_values, shared_nl, self.component_names, per_comp_nl
         )
-        self._route_explicit_linear(
-            nonlinear_values, comp_nl, per_comp_lp, per_comp_marg
+        if linear_priors is None:
+            # Explicit evaluation: nothing is marginalized, every given value is
+            # routed (shared ones to each component), default ties applied. Names
+            # the caller asked to marginalize reach each component, which ignores
+            # them unless its exact prior needs priors (spec §Three log_prob
+            # calling conventions).
+            self._route_explicit_linear(nonlinear_values, comp_nl, {})
+            self._apply_default_ties(comp_nl, data)
+            asked = self._resolve_component_marginalized_names(marginalized_names)
+            return jnp.sum(
+                jnp.stack(
+                    [
+                        comp.log_prob(
+                            comp_nl[name],
+                            data[name],
+                            marginalized_names=(asked or {}).get(name, ()),
+                        )
+                        for name, comp in self.components.items()
+                    ]
+                )
+            )
+        per_comp_lp = self._per_component_linear_prior(linear_priors)
+        per_comp_marg, any_shared_marg = self._resolve_marginalization(
+            marginalized_names, linear_priors
         )
+        self._route_explicit_linear(nonlinear_values, comp_nl, per_comp_marg)
 
         if any_shared_marg:
-            # Joint path: a single MarginalizedLinear spanning all components,
+            # Joint path: a single marginalized likelihood spanning all components,
             # with shared linear columns merged.  Required when at least one
             # ``shared_linear_params`` entry is being analytically marginalized
             # so its prior is integrated *once* (not once per component).
@@ -1103,6 +1300,50 @@ class JointModel(eqx.Module):
             for name, comp in self.components.items()
         ]
         return jnp.sum(jnp.stack(ln_probs))
+
+    def corrected_block_correlation(
+        self,
+        nonlinear_values: dict[str, Any],
+        data: AbstractDatasetContainer,
+        *,
+        linear_priors: dict[str, Any],
+        marginalized_names: tuple[str, ...] | None = None,
+    ) -> jax.Array:
+        """Largest posterior correlation between two corrected linear blocks.
+
+        As :meth:`AbstractComponentModel.corrected_block_correlation`: from the joint
+        posterior when shared or tied linear parameters are marginalized, else the
+        largest of the components'.
+        """
+        priors = self._merged_linear_priors(linear_priors) or {}
+        comp_nl = _split_nl_values(
+            nonlinear_values,
+            self._shared_param_names(),
+            self.component_names,
+            self._per_component_nonlinear_names(),
+        )
+        per_comp_marg, joint_path = self._resolve_marginalization(
+            marginalized_names, priors
+        )
+        self._route_explicit_linear(nonlinear_values, comp_nl, per_comp_marg)
+        if joint_path:
+            marg_dist, y_joint, global_cols, _ = self._build_joint_marginalized_linear(
+                comp_nl, per_comp_marg, data, priors
+            )
+            return _max_block_correlation(
+                self._correctors(marg_dist, marg_dist.conditional(y_joint), global_cols)
+            )
+        per_comp_lp = self._per_component_linear_prior(priors)
+        rho = [
+            comp.corrected_block_correlation(
+                comp_nl[name],
+                data[name],
+                linear_priors=per_comp_lp[name] or {},
+                marginalized_names=per_comp_marg[name],
+            )
+            for name, comp in self.components.items()
+        ]
+        return jnp.max(jnp.stack(rho))
 
     def sample_conditional_linear(
         self,
@@ -1163,9 +1404,7 @@ class JointModel(eqx.Module):
         comp_nl = _split_nl_values(
             nonlinear_values, shared_nl, self.component_names, per_comp_nl
         )
-        self._route_explicit_linear(
-            nonlinear_values, comp_nl, per_comp_lp, per_comp_marg
-        )
+        self._route_explicit_linear(nonlinear_values, comp_nl, per_comp_marg)
 
         if any_shared_marg:
             # Joint path: sample from one big conditional posterior over all
@@ -1179,6 +1418,13 @@ class JointModel(eqx.Module):
             )
             cond = marg_dist.conditional(y_joint)
             samples_flat = cond.mean if use_mean else cond.sample(key)
+            if self._correcting_hooks():
+                samples_flat = _corrected_draw(
+                    self._correctors(marg_dist, cond, global_cols),
+                    key,
+                    samples_flat,
+                    use_mean=use_mean,
+                )
 
             out: dict[str, Any] = {}
             for (nm, owner), val in zip(global_cols, samples_flat, strict=True):
@@ -1277,6 +1523,8 @@ class JointModel(eqx.Module):
                     marginalized_names=marginalized_names,
                 )
             )
+        for comp in self.components.values():
+            comp._require_amplitudes_marginalized(())
         return _without_validation(
             self._build_full_numpyro(nonlinear_priors, data, linear_priors)
         )
@@ -1290,6 +1538,8 @@ class JointModel(eqx.Module):
         marginalized_names: tuple[str, ...] | None = None,
     ) -> Callable[[], None]:
         """Build a marginalized numpyro model for the joint model."""
+        for comp in self.components.values():
+            comp._require_linear_priors(linear_priors)
         joint = self
         shared = self._shared_param_names()
         per_comp_nl = self._per_component_nonlinear_names()
@@ -1301,6 +1551,12 @@ class JointModel(eqx.Module):
         per_comp_marginalized_names, any_shared_marg = self._resolve_marginalization(
             marginalized_names, linear_priors
         )
+        # At build time, not only when the model is traced (log_prob checks again
+        # on the set actually built).
+        for comp_name, comp in self.components.items():
+            comp._require_amplitudes_marginalized(
+                per_comp_marginalized_names[comp_name]
+            )
 
         # Identify shared linear params that are explicitly sampled (non-Gaussian
         # prior).  These must be sampled exactly *once* at the top of the model
@@ -1343,9 +1599,7 @@ class JointModel(eqx.Module):
         _shared_explicit_callable_lp: dict[str, Any] = {}
         _shared_param_units: dict[str, str] = {}
         if shared_explicit_lin and linear_priors is not None:
-            first_comp_name = next(iter(self.component_names))
-            first_comp = self.components[first_comp_name]
-            pu = first_comp._linear_param_units(data[first_comp_name])
+            pu = self._shared_linear_units(data)
             for nm in shared_explicit_lin:
                 p = linear_priors[nm]
                 _shared_param_units[nm] = pu.get(nm, "")
@@ -1353,6 +1607,8 @@ class JointModel(eqx.Module):
                     _shared_explicit_direct_lp[nm] = p
                 else:
                     _shared_explicit_callable_lp[nm] = p
+
+        base_names = joint._base_nonlinear_names()
 
         def model_fn() -> None:
             # 1. Sample nonlinear params.
@@ -1363,7 +1619,12 @@ class JointModel(eqx.Module):
             nonlinear_values = dict(values)
             for name, d in nonlinear_priors.items():
                 unit = _nonlinear_unit(d, name)
-                if unit is not None and name in shared:
+                # Extensions (e.g. a shared mu_r) take raw values.
+                if (
+                    unit is not None
+                    and name in base_names
+                    and (name in shared or "." in name)
+                ):
                     nonlinear_values[name] = Q(values[name], unit)
 
             # 2. Sample shared explicit-linear priors ONCE.  Direct priors first
@@ -1404,6 +1665,7 @@ class JointModel(eqx.Module):
                         target_u,
                         nonlinear_values,
                         extra_values=explicit_linear_q,
+                        site_name=f"{comp_name}.{name}",
                         parameterization=joint.components[comp_name].parameterization,
                     )
                     nonlinear_values[f"{comp_name}.{name}"] = raw
@@ -1414,12 +1676,12 @@ class JointModel(eqx.Module):
                 nonlinear_values, shared, joint.component_names, per_comp_nl
             )
             joint._route_explicit_linear(
-                nonlinear_values, comp_nl, per_comp_lp, per_comp_marginalized_names
+                nonlinear_values, comp_nl, per_comp_marginalized_names
             )
 
             # 5. Compute the marginalized log-likelihood.
             if any_shared_marg:
-                # Joint path: a single MarginalizedLinear spanning all
+                # Joint path: a single marginalized likelihood spanning all
                 # components — required so each shared linear prior is
                 # integrated once, not once per component.
                 marg_dist, y_joint, global_cols, _ = (
@@ -1485,7 +1747,8 @@ class JointModel(eqx.Module):
         # ``(site_name, comp_name, base_name)``:
         #
         # * Names in ``shared_linear_params`` appear ONCE with ``site_name ==
-        #   base_name``, owned by the first component that holds them.
+        #   base_name``, owned by the first component that declares them: only
+        #   that one has the unit and the nonlinear values its prior reads.
         #   Validation in ``__check_init__`` guarantees identical priors
         #   across components, so picking the first owner is well-defined.
         # * Names that are NOT shared appear once per owning component with
@@ -1505,7 +1768,8 @@ class JointModel(eqx.Module):
             for comp_name in joint.component_names:
                 for base in per_comp_lp_[comp_name]:
                     if base in shared_lin_set:
-                        if base in seen_shared:
+                        declared = base in _comp_param_units[comp_name]
+                        if base in seen_shared or not declared:
                             continue
                         seen_shared.add(base)
                         slots.append((base, comp_name, base))
@@ -1520,6 +1784,8 @@ class JointModel(eqx.Module):
             key=lambda slot: _is_callable_prior(_comp_lp[slot[1]][slot[2]]),
         )
 
+        base_names = joint._base_nonlinear_names()
+
         def model_fn() -> None:
             # Sample all nonlinear params
             values = _sample_nonlinear_params(nonlinear_priors)
@@ -1528,7 +1794,12 @@ class JointModel(eqx.Module):
             nonlinear_values: dict[str, Any] = dict(values)
             for name, d in nonlinear_priors.items():
                 unit = _nonlinear_unit(d, name)
-                if unit is not None and name in shared:
+                # Extensions (e.g. a shared mu_r) take raw values.
+                if (
+                    unit is not None
+                    and name in base_names
+                    and (name in shared or "." in name)
+                ):
                     nonlinear_values[name] = Q(values[name], unit)
 
             # Split per component

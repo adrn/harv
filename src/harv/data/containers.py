@@ -24,8 +24,10 @@ from harv.data.datasets import (
     RVData,
 )
 from harv.data.helpers import (
+    _check_shared_static,
     _synchronize_time_refs,
     build_indicator_matrix,
+    build_instrument_index,
     stack_datasets,
 )
 
@@ -100,20 +102,20 @@ class AbstractDatasetContainer(eqx.Module):
         Parameters
         ----------
         data_type
-            Concrete data class (e.g. RVData, GaiaAstrometryData) to filter by.
+            Concrete data class (e.g. RVData, AlongScanAstrometryData) to filter by.
 
         Examples
         --------
-        >>> from harv.data.datasets import RVData, GaiaAstrometryData
+        >>> from harv.data.datasets import RVData, AlongScanAstrometryData
         >>> from harv.data.containers import SourceData
         >>> source_data = SourceData(  # doctest: +SKIP
         ...     keck_rv=RVData(...),
-        ...     gaia=GaiaAstrometryData(...),
+        ...     gaia=AlongScanAstrometryData(...),
         ... )
         >>> source_data.get_datasets_by_type(RVData)  # doctest: +SKIP
         {'keck_rv': RVData(...)}
-        >>> source_data.get_datasets_by_type(GaiaAstrometryData)  # doctest: +SKIP
-        {'gaia': GaiaAstrometryData(...)}
+        >>> source_data.get_datasets_by_type(AlongScanAstrometryData)  # doctest: +SKIP
+        {'gaia': AlongScanAstrometryData(...)}
         """
         return {k: v for k, v in self._datasets.items() if isinstance(v, data_type)}
 
@@ -131,17 +133,17 @@ class AbstractDatasetContainer(eqx.Module):
         Parameters
         ----------
         data_type
-            Concrete data class (e.g. RVData, GaiaAstrometryData) to filter by before
-            stacking.
+            Concrete data class (e.g. RVData, AlongScanAstrometryData) to filter by
+            before stacking.
 
         Examples
         --------
-        >>> from harv.data.datasets import RVData, GaiaAstrometryData
+        >>> from harv.data.datasets import RVData, AlongScanAstrometryData
         >>> from harv.data.containers import SourceData
         >>> source_data = SourceData(  # doctest: +SKIP
         ...     keck_rv=RVData(...),
         ...     wiyn_rv=RVData(...),
-        ...     gaia=GaiaAstrometryData(...),
+        ...     gaia=AlongScanAstrometryData(...),
         ... )
         >>> source_data.stacked_by_type(RVData)  # doctest: +SKIP
         RVData(...)
@@ -162,8 +164,8 @@ class AbstractDatasetContainer(eqx.Module):
         Parameters
         ----------
         data_type
-            Concrete data class (e.g. RVData, GaiaAstrometryData) to filter by before
-            stacking.
+            Concrete data class (e.g. RVData, AlongScanAstrometryData) to filter by
+            before stacking.
         reference
             Name of the reference dataset to use for time coordinates and metadata. Must
             be one of the keys in the returned dict from
@@ -172,6 +174,55 @@ class AbstractDatasetContainer(eqx.Module):
         datasets = self._require_datasets_by_type(data_type)
         stacked, indicator, names = build_indicator_matrix(datasets, reference)
         return stacked, indicator, names
+
+    def instrument_index_by_type(
+        self,
+        data_type: type[_DT],
+    ) -> tuple[_DT, jax.Array, tuple[str, ...]]:
+        """Return stacked data and a per-observation instrument index for one type.
+
+        This is a convenience wrapper around get_datasets_by_type +
+        build_instrument_index for use in extensions that need to know which
+        instrument each observation came from, with no reference instrument (e.g.
+        :class:`~harv.models.extensions.MultiSurveyJitter`).
+
+        Parameters
+        ----------
+        data_type
+            Concrete data class (e.g. RVData, AlongScanAstrometryData) to filter by
+            before stacking.
+
+        Returns
+        -------
+        stacked : _DT
+            Stacked dataset containing all observations of ``data_type``.
+        instrument_index : jax.Array
+            Integer array of shape ``(n_obs_total,)``; ``instrument_index[i] == j``
+            when observation ``i`` belongs to ``instrument_names[j]``.
+        instrument_names : tuple[str, ...]
+            Names of all datasets of ``data_type``, in index order.
+
+        Examples
+        --------
+        >>> from unxt import Q
+        >>> from harv import RVData
+        >>> from harv.data.containers import SourceData
+        >>> source_data = SourceData(
+        ...     keck=RVData(time=Q([0.0, 10.0], "day"),
+        ...                 rv=Q([1.0, 2.0], "km/s"),
+        ...                 rv_err=Q([0.1, 0.1], "km/s")),
+        ...     hires=RVData(time=Q([5.0, 20.0, 30.0], "day"),
+        ...                  rv=Q([1.0, 2.0, 3.0], "km/s"),
+        ...                  rv_err=Q([0.1, 0.1, 0.1], "km/s")),
+        ... )
+        >>> stacked, index, names = source_data.instrument_index_by_type(RVData)
+        >>> names
+        ('keck', 'hires')
+        >>> index.tolist()
+        [0, 0, 1, 1, 1]
+        """
+        datasets = self._require_datasets_by_type(data_type)
+        return build_instrument_index(datasets)
 
     def plot(
         self,
@@ -299,7 +350,7 @@ class SystemData(AbstractDatasetContainer):
             if not isinstance(ds, AbstractData):
                 raise TypeError(
                     f"Component '{name}' must be an AbstractData subclass "
-                    f"(RVData, GaiaAstrometryData, ...), got {type(ds).__name__}"
+                    f"(RVData, AlongScanAstrometryData, ...), got {type(ds).__name__}"
                 )
             type_map[name] = type(ds).__name__
 
@@ -384,6 +435,8 @@ class SourceData(AbstractDatasetContainer):
                     f"Dataset '{name}' must be AbstractAstrometryData or "
                     f"RVData, got {type(ds).__name__}"
                 )
+        # One source: its along-scan datasets must share one reference point.
+        _check_shared_static(cast("dict[str, AbstractData]", datasets), "reference")
         datasets = cast(
             "dict[str, DatasetType]",
             _synchronize_time_refs(cast("dict[str, AbstractData]", datasets), time_ref),

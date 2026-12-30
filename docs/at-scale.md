@@ -23,10 +23,105 @@ where $M$ is the prior library size (number of prior samples), $N_\text{obs}$ is
 prior draw.
 $\tau_{mn}$ depends on the model, the data type, and the parameterization.
 Astrometric models carry more linear columns than radial velocity models and are
-correspondingly slower, and `ThieleInnesGaiaAstrometry` evaluates a Jacobian
-correction per sample on top of that.
+correspondingly slower, and `ThieleInnesAstrometry` integrates its exact
+orientation prior numerically (about 4·10³ quadrature nodes) per sample on top of that.
 We recommend benchmarking your own hardware and model on sources in your dataset that
 span the range of epoch counts.
+
+### Choosing an astrometric parameterization
+
+The three *Gaia* parameterizations, `StandardAstrometry`,
+`ThieleInnesAstrometry`, and `AugmentedThieleInnesAstrometry`, put the same
+prior on the orbit and give the same evidence. They differ in what is sampled, so the
+choice between them is about speed, and what matters is the time it takes to reach the
+effective sample size (ESS) you need, not the cost of one likelihood call. Which one is
+fastest depends mostly on the sampler, and which sampler to use depends on the data.
+The numbers below are times to an ESS of 256, measured on simulated DR4-like data (66
+epochs over 5.5 years), on the Gaia-4 astrometry from the DR4 pre-release, and on the
+joint Hipparcos and *Gaia* fit of HD 4747 (see the
+{doc}`HD 4747 tutorial <tutorials/astrometry/2-hipparcos-gaia-hd4747>`).
+
+The rejection sampler suits non-detections, weak signals, and orbits longer than the
+baseline. For these, either Thiele-Innes parameterization reached an ESS of 256 in
+under 2 seconds. `AugmentedThieleInnesAstrometry` has the cheapest likelihood, but
+it needs 2 to 5 times more prior samples than `ThieleInnesAstrometry` for orbits
+within the baseline, and 6 to 20 times more for partial orbits and joint Hipparcos and
+*Gaia* fits, where `ThieleInnesAstrometry` can be the faster of the two. The gap
+also grows with the signal: on the Gaia-4 astrometry from the DR4 pre-release (fit
+without a jitter term), it was roughly 60 times. How much more the numerical integral
+in `ThieleInnesAstrometry` costs than the plain linear marginalization depends on
+the CPU (between 4 and 30 times in our tests), so if speed matters for your data set,
+benchmark both on your hardware.
+
+We do not recommend `StandardAstrometry` with the rejection sampler for detected
+orbits. It samples the three orientation angles $(\omega, \Omega, \cos i)$ on top of
+the period, eccentricity, and phase, and once the data pin down the angles, the
+acceptance rate drops so far that it was 40 to 500 times slower.
+
+For detected orbits (a signal-to-noise ratio of about 10 or more), we recommend NUTS,
+started from a short rejection run (as in the
+{doc}`Gaia-4 case study <tutorials/case-studies/Gaia-4>`). This includes very strong
+signals and orbits like that of Gaia-4, for which the rejection sampler does not reach
+a useful ESS with any parameterization. With `AugmentedThieleInnesAstrometry`, NUTS
+reached an ESS of 256 in 7 to 10 seconds on all of these, including the rejection run.
+`ThieleInnesAstrometry` was 7 to 9 times slower, because NUTS needs the gradient of
+its numerical integral, and most of that time goes into the warmup.
+`StandardAstrometry` was close to the augmented parameterization on *Gaia*-only
+fits, but on the joint fit of HD 4747 it needed about 20 times more steps per draw and
+was about 6 times slower. Its angles have the $(\omega + \pi, \Omega + \pi)$ mirror
+mode and, near face-on, a ridge along which only $\omega + \Omega$ is constrained, and
+the Thiele-Innes parameterizations avoid both.
+
+`ThieleInnesAstrometry(orientation_prior="gaussian")` skips the numerical
+integration and is as fast as the plain linear marginalization, but it then uses
+independent Gaussian priors on the four Thiele-Innes constants, which is a different
+prior on the physical orbit. In the same tests, it lowered $\ln Z$ by 0.7 to 6.7 (2.2
+for HD 4747) and shifted the posteriors, most of all for partial orbits, weak signals,
+and HD 4747. The difference is largest exactly where the prior matters: weak signals,
+evidence comparisons, and short periods, where it pulls the period posterior to the
+shortest periods allowed (see the
+{doc}`astrometry parameterizations tutorial <tutorials/astrometry/1-parameterizations>`).
+It is fine for a quick look or a period search on data with a clear signal.
+
+### Marginalizing over a possible second companion
+
+Sometimes we only care about one orbit, but there may be a second companion in the data
+that would bias it if we ignored it. In that case we want to include the second orbit
+in the model and average over it, as cheaply as possible.
+
+For radial velocities, add a `KeplerianCompanion` and fix its eccentricity and phase to
+zero, so that the period is the only extra sampled parameter:
+
+```python
+import harv.models as hm
+import numpyro.distributions as dist
+from unxt import Q
+
+nuisance = hm.KeplerianCompanion(hm.ThieleInnesRV(), name="b")
+nonlinear_priors, linear_priors = nuisance.default_prior(
+    period_min=Q(300, "day"),
+    period_max=Q(3000, "day"),
+    sigma_K0=Q(10, "km/s"),
+    eccentricity=dist.Delta(0.0),
+    phase_peri=dist.Delta(0.0),
+)
+```
+
+The amplitude prior still includes $K = 0$, so this also works when there may be no
+companion at all. In a small simulated test with a clearly detected second companion, a
+circular second orbit gave 2 to 3 times more effective samples per second than a full
+Keplerian one, and with no second companion there was no gain. In both cases, the
+planet we cared about came out the same. This is an approximation: a circular orbit
+leaves out a signal of about $e K$ at half the companion's period, so use the full
+Keplerian companion if that is not small compared to your uncertainties.
+
+For *Gaia* astrometry, use `AugmentedThieleInnesAstrometry` for both orbits, and
+leave the second orbit's eccentricity and phase free. In the same kind of test, this was
+4 to 11 times faster than using `ThieleInnesAstrometry` for both.
+
+If the second companion's period is much longer than the baseline of the data, its
+signal is close to a polynomial in time. A `MonomialTrend` then adds no sampled
+parameters at all, and should be the fastest option.
 
 ### Choosing a hardware path
 
@@ -80,6 +175,18 @@ between chunks. The evidence statistics, `top_k` rows, and accepted samples are 
 for the library drawn, but a chunked library is a different random draw from an
 unchunked one with the same key. It must be a multiple of `batch_size`. An HDF5 cache
 passed to `run_with_samples` is always streamed this way.
+
+`n_requested_samples`
+: If you know how many posterior samples you want but not how many prior draws it will
+take, pass `n_requested_samples` to `run` or `run_with_samples`. The library is then
+drawn in chunks that double in size, starting at `batch_size`, and the run stops as
+soon as that many samples are accepted. `n_prior_samples` (or the length of the library
+you pass in) becomes the most it will draw, and `metadata["n_prior_samples"]` records
+how many it actually drew. A weakly constrained source stops after a chunk or two,
+while a well-constrained one uses the whole budget and warns you that it came up
+short. The returned samples are an exact rejection sample of the library that was
+drawn, so the usual caveat applies: a small library may never have sampled near the
+peak, so check the under-resolution warning.
 
 Prior library backend
 : Use an in-memory `Samples` library when it fits in RAM. `make_prior_cache` writes a

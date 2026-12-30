@@ -8,6 +8,7 @@ from unxt import Q, ustrip
 import harv.models as hm
 import harv.periodogram as hp
 from harv.data import SourceData
+from harv.models.extensions import FrameOffset
 from harv.simulate import simulate_gaia_epoch_astrometry, simulate_rv_sb1_data
 
 P_TRUE = Q(100.0, "day")
@@ -15,7 +16,7 @@ P_TRUE = Q(100.0, "day")
 
 def _gaia_prior(n_terms: int = 2):
     """Explicit Fourier prior for the Gaia periodogram."""
-    return hm.FourierGaiaAstrometry(n_terms=n_terms).default_prior(
+    return hm.FourierAstrometry(n_terms=n_terms).default_prior(
         period_min=Q(1.0, "day"),
         period_max=Q(5000.0, "day"),
         sigma_amp=Q(20.0, "mas"),
@@ -145,7 +146,7 @@ class TestJitVmap:
             grid = hp.frequency_grid(
                 time_span=Q(2000.0, "day"), period_min=Q(20.0, "day"), n_grid=64
             )
-            prior = hm.FourierGaiaAstrometry(n_terms=2).default_prior(
+            prior = hm.FourierAstrometry(n_terms=2).default_prior(
                 period_min=Q(20.0, "day"),
                 period_max=Q(2000.0, "day"),
                 sigma_a0=Q(0.1, "AU"),
@@ -169,3 +170,30 @@ class TestJitVmap:
                     rtol=1e-8,
                     atol=1e-8,
                 )
+
+
+def test_frame_offset_in_another_time_unit():
+    """The column's time unit cannot change a profile periodogram."""
+    data, _ = simulate_gaia_epoch_astrometry(
+        seed=5,
+        n_obs=40,
+        period=Q(300.0, "day"),
+        eccentricity=0.0,
+        semi_major_axis=Q(1.0, "mas"),
+        inclination=Q(50.0, "deg"),
+        parallax=Q(10.0, "mas"),
+        al_error=Q(0.1, "mas"),
+    )
+    grid = Q(jnp.linspace(1 / 500, 1 / 100, 20), "1/day")
+    day, yr = (
+        hp.periodogram(
+            data,
+            grid,
+            prior=False,
+            extensions=(FrameOffset(epoch=data.time_ref, time_unit=unit),),
+        )
+        for unit in ("day", "yr")
+    )
+    np.testing.assert_allclose(
+        day.delta_ln_likelihood, yr.delta_ln_likelihood, rtol=1e-6
+    )
