@@ -878,6 +878,31 @@ reference used to marginalize them (`ThieleInnesAstrometry`, `ThieleInnesRV`):
   untruncated Gaussian's, the conditional being that Gaussian restricted to the box;
   otherwise `truncation` is `None` and `mean` is the conditional (mixture) mean.
   Default `None`.
+- `linear_log_prior_correction_bound(posterior) -> Array | None` -- a cheap upper bound
+  on that correction, for `log_prob(upper_bound=True)` (§Three `log_prob` calling
+  conventions). `None` means that no correction applies. `+inf` means that no bound is
+  known: the default of a parameterization that applies a correction, and the result for
+  a mixture reference. NaN means that the bound could not be computed. After either of
+  the last two the correction itself must be evaluated. It raises like the correction
+  when only some of the corrected names are marginalized.
+
+  `ThieleInnesAstrometry` and `ThieleInnesRV` use one closed form. The correction is the
+  log of an average, over the physical prior, of (reference posterior / reference
+  prior), which cannot exceed the maximum of that ratio. With `N(m, S)` the corrected
+  block's Gaussian posterior in units of the reference prior (zero mean, unit variance),
+
+  ```
+  ln correction <= -½ ln det S + ½ mᵀ (I − S)⁻¹ m − ln Φ
+  ```
+
+  where `Φ` is the reference posterior's mass inside the truncation box (1 without
+  one), since a box multiplies the ratio by a probability over `Φ`. It holds for any
+  normalized prior on the block. The code factorizes `S` and `(1 + 10⁻¹²) I − S`, so that
+  a direction the data do not constrain stays factorizable (this lowers the bound by
+  `~10⁻¹²` nats for a prior no wider than the reference), and returns NaN if either is
+  not positive definite. Tests pin `bound >= correction − 10⁻⁶` over realistic and adversarial
+  posteriors. The two come closest without information in the data, where the bound
+  is 0 and the quadrature of §`ThieleInnesAstrometry` gives `−6·10⁻⁷`.
 - `sample_linear_posterior(posterior, key, conditional_draw, *, use_mean=False) ->
   Array | None` -- a draw (or the mean) of the marginalized linear parameters under
   the corrected prior, given a draw (or the mean) `conditional_draw` of the reference
@@ -1848,7 +1873,8 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   uses the same hook. `AbstractExtension` gets the same hook
   (default `None`), and `AbstractComponentModel.log_prob` adds every extension's
   correction to the parameterization's on the marginalized path; posterior draws go
-  through the matching sampling hook. `KeplerianCompanion` delegates both to the
+  through the matching sampling hook. `KeplerianCompanion` delegates both, and the
+  correction's upper bound, to the
   wrapped parameterization with the suffix stripped, so a companion gets the same
   treatment as a first companion. The marginalization checks
   (`_require_amplitudes_marginalized`) cover the companion's amplitudes too.
@@ -1866,7 +1892,8 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   reference draw). With one truncated reference parameter outside the blocks
   (`parallax` under `scale_parallax`) that conditional is truncated: the constrained
   parameter is drawn from its truncated conditional first, then the rest given it.
-  With one block nothing changes. This is exact when the blocks are uncorrelated in
+  With one block nothing changes. The blocks' upper bounds add too, and bound the
+  factorized sum. The factorization is exact when the blocks are uncorrelated in
   the posterior and approximate otherwise. Measured against the nested quadrature on
   Gaia-like along-scan data (70 epochs over 5 yr, 0.1 mas): periods 600 d and 2500 d
   give block correlations 0.3–0.4 and errors ≤ 0.002 nats; β Pic-like 3.3 yr and
@@ -2190,6 +2217,15 @@ must be JAX-traceable: no Python branching on parameter *values*. Branching on d
    or `marginalized_names=()` for the bare likelihood), as does building a
    marginalized numpyro model for it without `linear_priors`.
 
+`log_prob(..., upper_bound=False)` is a keyword of component models and `JointModel`.
+With `True` it returns an upper bound on the log-likelihood that is cheap to evaluate,
+and the exact value where nothing is expensive. `+inf` or NaN means that no bound is
+known for these values. A sampler can so ask any model for a bound without knowing what
+makes its likelihood expensive; `RejectionSampler` uses it to find the prior draws whose
+exact value can matter. What is expensive today is the linear prior correction, which
+is replaced by its `linear_log_prior_correction_bound` (§`AbstractParameterization`), so
+a model or a call without a correction returns the exact value.
+
 ### Predicting the model at arbitrary times
 
 Three related entry points, all taking `(nonlinear_values, linear_values, ...)`
@@ -2295,7 +2331,7 @@ systemic velocity.
 
 **Key methods:**
 
-- `log_prob(nonlinear_values, data, *, linear_priors=None)` -- splits flat dict into per-component
+- `log_prob(nonlinear_values, data, *, linear_priors=None, upper_bound=False)` -- splits flat dict into per-component
   dicts, routes explicit linear values, sums component log-likelihoods.
 - `sample_conditional_linear(nonlinear_values, data, *, key, linear_priors=None)` -- returns
   `dict[str, dict[str, jax.Array]]` keyed by component name.

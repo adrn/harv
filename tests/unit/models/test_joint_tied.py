@@ -500,6 +500,32 @@ def test_joint_path_applies_parameterization_prior_correction():
     assert abs(float(got - marg_dist.log_prob(y))) > 1e-6  # the correction is there
 
 
+@pytest.mark.parametrize("tie", [True, False], ids=["joint", "per_component"])
+def test_log_prob_bound_is_an_upper_bound(tie):
+    """``upper_bound`` reaches the correction on both marginalization paths."""
+    _, model, priors, values, marg, *_ = _ti_joint_setup()
+    if not tie:
+        priors, marg = {**priors, "rv.rv_semiamp": FREE_K}, (*marg, "rv.rv_semiamp")
+
+    data = _data()
+
+    def lp(period, upper_bound):
+        return model.log_prob(
+            {**values, "period": Q(period, "day")},
+            data,
+            linear_priors=priors,
+            marginalized_names=marg,
+            upper_bound=upper_bound,
+        )
+
+    periods = jnp.geomspace(10.0, 1e4, 50)
+    exact, bound = (
+        jax.jit(jax.vmap(lambda p, b=b: lp(p, b)))(periods) for b in (False, True)
+    )
+    assert jnp.all(bound >= exact - 1e-6)
+    assert jnp.max(bound - exact) > 1  # not the exact value again
+
+
 def test_joint_path_draws_use_the_exact_prior():
     """The joint conditional draw goes through the sampling hook too."""
     ti, model, priors, values, marg, marg_dist, y, cols = _ti_joint_setup()

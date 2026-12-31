@@ -13,13 +13,14 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import equinox as eqx
 import jax
+import jax.numpy as jnp
 
 from harv.models.extensions.base import ParamInfo
+from harv.stats.marginalized import ResolvedLinearPrior, _ln_correction_bound
 
 if TYPE_CHECKING:
     from harv.models.extensions.companion import KeplerianCompanion
     from harv.models.priors import HarvPrior
-    from harv.stats.marginalized import ResolvedLinearPrior
 
 
 class LinearPosterior(NamedTuple):
@@ -56,7 +57,7 @@ class LinearPosterior(NamedTuple):
     """``(k,)`` standard deviations of the reference Gaussian prior."""
     prior_loc: jax.Array | None = None
     """``(k,)`` means of the reference Gaussian prior."""
-    truncation: "ResolvedLinearPrior | None" = None
+    truncation: ResolvedLinearPrior | None = None
     """The reference prior when it is a single truncated Gaussian, else ``None``."""
 
 
@@ -168,6 +169,31 @@ class AbstractParameterization(eqx.Module):
         """
         return None
 
+    def linear_log_prior_correction_bound(
+        self,
+        posterior: LinearPosterior,  # noqa: ARG002
+    ) -> jax.Array | None:
+        """Cheap upper bound on :meth:`linear_log_prior_correction`.
+
+        ``None`` when no correction applies. ``+inf`` (no bound known, the default of
+        a parameterization with a correction) and NaN (it could not be computed) both
+        mean that the correction itself must be evaluated.
+
+        Examples
+        --------
+        >>> import jax.numpy as jnp
+        >>> from harv.models.parameterizations import ThieleInnesRV
+        >>> from harv.models.parameterizations.base import LinearPosterior
+        >>> names = ("rv_kcosw", "rv_ksinw")
+        >>> post = LinearPosterior(
+        ...     names, jnp.ones(2), jnp.eye(2), jnp.full(2, 5.0), jnp.zeros(2)
+        ... )
+        >>> bound = ThieleInnesRV().linear_log_prior_correction_bound(post)
+        >>> bool(bound > ThieleInnesRV().linear_log_prior_correction(post))
+        True
+        """
+        return jnp.asarray(jnp.inf) if self.applies_linear_prior_correction else None
+
     def sample_linear_posterior(
         self,
         posterior: LinearPosterior,  # noqa: ARG002
@@ -242,6 +268,33 @@ def _require_amplitudes_marginalized(
     names, msg = parameterization._required_marginalized()
     if not set(names) <= set(marginalized_names) and not set(names) <= set(delta_fixed):
         raise ValueError(msg)
+
+
+def _block_correction_bound(
+    parameterization: AbstractParameterization, posterior: LinearPosterior
+) -> jax.Array | None:
+    """``linear_log_prior_correction_bound`` for ``_required_marginalized``'s names.
+
+    For a correction that swaps their Gaussian reference for a normalized prior.
+    """
+    names, _ = parameterization._required_marginalized()
+    if not set(names) & set(posterior.names):
+        return None
+    _require_amplitudes_marginalized(parameterization, posterior.names)
+    if (
+        posterior.cov is None
+        or posterior.prior_scale is None
+        or posterior.prior_loc is None
+    ):
+        return jnp.asarray(jnp.inf)
+    return _ln_correction_bound(
+        posterior.mean,
+        posterior.cov,
+        posterior.prior_loc,
+        posterior.prior_scale,
+        tuple(posterior.names.index(n) for n in names),
+        posterior.truncation,
+    )
 
 
 def _require_linear_priors(

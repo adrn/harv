@@ -90,6 +90,22 @@ _LIKELIHOOD_CHUNK = 10_000
 _DRAW_CHUNK = 1_000
 
 
+def _integrates_correction(model: Any) -> bool:
+    """Whether a component or joint *model* applies any linear prior correction.
+
+    Examples
+    --------
+    >>> import harv
+    >>> from harv.models._helpers import _integrates_correction
+    >>> _integrates_correction(harv.RVModel(parameterization=harv.ThieleInnesRV()))
+    True
+    >>> _integrates_correction(harv.RVModel())
+    False
+    """
+    parts = getattr(model, "components", {"": model}).values()
+    return any(part._correction_hooks() for part in parts)
+
+
 def _vmap_corrected(
     model: Any, fn: Callable[[Any], Any], xs: Any, batch_size: int
 ) -> Any:
@@ -99,11 +115,7 @@ def _vmap_corrected(
     quadrature nodes per row, so one ``vmap`` over a large batch needs gigabytes.
     Other models keep the plain ``vmap``.
     """
-    parts = getattr(model, "components", {"": model}).values()
-    if (
-        not any(part._correction_hooks() for part in parts)
-        or len(jax.tree.leaves(xs)[0]) <= batch_size
-    ):
+    if not _integrates_correction(model) or len(jax.tree.leaves(xs)[0]) <= batch_size:
         return jax.vmap(fn)(xs)
     return jax.lax.map(fn, xs, batch_size=batch_size)
 
