@@ -49,7 +49,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import numpyro.distributions as dist
-from jax.scipy.linalg import cho_solve
+from jax.scipy.linalg import cho_solve, solve_triangular
 from jax.scipy.special import log_ndtr, logsumexp
 
 from harv.stats.numpyro_ext import MarginalizedLinear
@@ -473,6 +473,60 @@ def _ln_post_normalizer(
         "`marginalized_names`."
     )
     raise NotImplementedError(msg)
+
+
+def _ln_correction_bound(
+    mean: jax.Array,
+    cov: jax.Array,
+    loc: jax.Array,
+    scale: jax.Array,
+    block: tuple[int, ...],
+    truncation: ResolvedLinearPrior | None,
+) -> jax.Array:
+    r"""Upper bound on the log-evidence change from giving ``block`` another prior.
+
+    ``N(mean, cov)`` is the conditional posterior under the reference prior
+    ``N(loc, diag(scale^2))``, restricted to ``truncation``'s box if there is one.
+    Swapping the reference of the ``block`` parameters for a normalized prior ``p``
+    multiplies the evidence by the average over ``p`` of (reference posterior /
+    reference prior), at most that ratio's maximum. With ``N(m, S)`` the block's
+    posterior in units of the reference (zero mean, unit variance),
+
+    .. math::
+
+        B = -\tfrac12 \ln\det S + \tfrac12 m^T (I - S)^{-1} m - \ln\Phi,
+
+    where :math:`\Phi` is the posterior mass inside the box: truncation multiplies
+    the ratio by a probability over :math:`\Phi`.
+
+    NaN if ``S`` or ``I - S`` is not positive definite to working precision: the
+    bound is then unknown, so the caller must evaluate the correction itself.
+
+    Examples
+    --------
+    With no information in the data the posterior is the reference, and ``B = 0``:
+
+    >>> import jax.numpy as jnp
+    >>> from harv.stats.marginalized import _ln_correction_bound
+    >>> scale = jnp.array([2.0, 3.0])
+    >>> cov = jnp.diag(scale**2)
+    >>> b = _ln_correction_bound(jnp.zeros(2), cov, jnp.zeros(2), scale, (0, 1), None)
+    >>> bool(abs(b) < 1e-12)
+    True
+    """
+    ix = np.array(block)
+    s = scale[ix]
+    m = (mean[ix] - loc[ix]) / s
+    S = cov[np.ix_(ix, ix)] / (s[:, None] * s)
+    tril = jnp.linalg.cholesky(S)
+    # The 1e-12 keeps I - S positive definite along directions the data say nothing
+    # about. B then holds to ~1e-12 nats for a p no wider than the reference.
+    gap_tril = jnp.linalg.cholesky((1 + 1e-12) * jnp.eye(ix.size) - S)
+    z = solve_triangular(gap_tril, m, lower=True)
+    bound = 0.5 * z @ z - jnp.sum(jnp.log(jnp.diagonal(tril)))
+    if truncation is None:
+        return bound
+    return bound - _ln_post_normalizer(mean, cov, truncation)
 
 
 # -------------------------------------------------------------------------

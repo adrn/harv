@@ -24,7 +24,9 @@ prior draw.
 $\tau_{mn}$ depends on the model, the data type, and the parameterization.
 Astrometric models carry more linear columns than radial velocity models and are
 correspondingly slower, and `ThieleInnesAstrometry` integrates its exact
-orientation prior numerically (about 4·10³ quadrature nodes) per sample on top of that.
+orientation prior numerically (about 4·10³ quadrature nodes) on top of that. The
+rejection sampler skips this integral for prior samples whose likelihood is negligible
+(see `skip_negligible_samples` below), so $\tau_{mn}$ also depends on the data.
 We recommend benchmarking your own hardware and model on sources in your dataset that
 span the range of epoch counts.
 
@@ -42,16 +44,25 @@ joint Hipparcos and *Gaia* fit of HD 4747 (see the
 {doc}`HD 4747 tutorial <tutorials/astrometry/2-hipparcos-gaia-hd4747>`).
 
 The rejection sampler suits non-detections, weak signals, and orbits longer than the
-baseline. For these, either Thiele-Innes parameterization reached an ESS of 256 in
-under 2 seconds. `AugmentedThieleInnesAstrometry` has the cheapest likelihood, but
-it needs 2 to 5 times more prior samples than `ThieleInnesAstrometry` for orbits
-within the baseline, and 6 to 20 times more for partial orbits and joint Hipparcos and
-*Gaia* fits, where `ThieleInnesAstrometry` can be the faster of the two. The gap
-also grows with the signal: on the Gaia-4 astrometry from the DR4 pre-release (fit
-without a jitter term), it was roughly 60 times. How much more the numerical integral
-in `ThieleInnesAstrometry` costs than the plain linear marginalization depends on
-the CPU (between 4 and 30 times in our tests), so if speed matters for your data set,
-benchmark both on your hardware.
+baseline. `ThieleInnesAstrometry` integrates over two variables that
+`AugmentedThieleInnesAstrometry` samples, so it needs fewer prior samples: about 2 times
+fewer for non-detections and for orbits with a total signal-to-noise ratio (S/N) of 3,
+and 5 to 14 times fewer at S/N = 10 and for partial orbits (medians over five simulated
+data sets per case). Each sample costs more, and how much more depends on how many
+integrals the sampler can skip. With the default priors, which sample the parallax,
+most samples have a parallax that the data rule out, and `ThieleInnesAstrometry` cost
+1.5 to 3.5 times as much per sample. It was then 2.5 to 5 times faster to a given ESS at
+S/N = 10 and for partial orbits, and about 1.6 times slower for non-detections and
+S/N = 3, where both typically took less than 2 seconds.
+
+If you know the parallax, pass it as `scale_parallax` (see below), which was faster in
+all of these tests. For a weak signal there is then little left to skip, and
+`AugmentedThieleInnesAstrometry` was the faster one, by about 15 times for
+non-detections and S/N = 3, 6 times at S/N = 10, and 1.3 to 2 times for partial orbits.
+At S/N = 30, most samples are negligible again and `ThieleInnesAstrometry` was 2 times
+faster. We measured this on the CPU of an Apple M4 Max, where the integral costs about 30
+times as much as the rest of the likelihood. On an x86 workstation it was about 4 times,
+so if speed matters for your data set, benchmark both on your hardware.
 
 We do not recommend `StandardAstrometry` with the rejection sampler for detected
 orbits. It samples the three orientation angles $(\omega, \Omega, \cos i)$ on top of
@@ -62,8 +73,10 @@ For detected orbits (a signal-to-noise ratio of about 10 or more), we recommend 
 started from a short rejection run (as in the
 {doc}`Gaia-4 case study <tutorials/case-studies/Gaia-4>`). This includes very strong
 signals and orbits like that of Gaia-4, for which the rejection sampler does not reach
-a useful ESS with any parameterization. With `AugmentedThieleInnesAstrometry`, NUTS
-reached an ESS of 256 in 7 to 10 seconds on all of these, including the rejection run.
+a useful ESS if it samples the parallax. (With `scale_parallax`,
+`ThieleInnesAstrometry` reached an ESS of about 30 for Gaia-4 in 9 seconds.) With
+`AugmentedThieleInnesAstrometry`, NUTS reached an ESS of 256 in 7 to 10 seconds on all of
+these, including the rejection run.
 `ThieleInnesAstrometry` was 7 to 9 times slower, because NUTS needs the gradient of
 its numerical integral, and most of that time goes into the warmup.
 `StandardAstrometry` was close to the augmented parameterization on *Gaia*-only
@@ -116,8 +129,12 @@ leaves out a signal of about $e K$ at half the companion's period, so use the fu
 Keplerian companion if that is not small compared to your uncertainties.
 
 For *Gaia* astrometry, use `AugmentedThieleInnesAstrometry` for both orbits, and
-leave the second orbit's eccentricity and phase free. In the same kind of test, this was
-4 to 11 times faster than using `ThieleInnesAstrometry` for both.
+leave the second orbit's eccentricity and phase free. In the same kind of test with
+`scale_parallax` (see below), this was typically 7 times faster than using
+`ThieleInnesAstrometry` for both, and between 1.3 and 15 times over ten simulated data
+sets. With a sampled parallax and no second companion in the data,
+`ThieleInnesAstrometry` was about 4 times faster instead, but it took about 50 times
+longer than `AugmentedThieleInnesAstrometry` with `scale_parallax`.
 
 If the second companion's period is much longer than the baseline of the data, its
 signal is close to a polynomial in time. A `MonomialTrend` then adds no sampled
@@ -175,6 +192,35 @@ between chunks. The evidence statistics, `top_k` rows, and accepted samples are 
 for the library drawn, but a chunked library is a different random draw from an
 unchunked one with the same key. It must be a multiple of `batch_size`. An HDF5 cache
 passed to `run_with_samples` is always streamed this way.
+
+`skip_negligible_samples`
+: `ThieleInnesAstrometry` and `ThieleInnesRV` integrate their exact priors numerically
+for every prior sample. By default, the rejection sampler first computes a cheap upper
+bound on each likelihood, and skips the integral if the bound is at least a factor of
+$e^{-40}$ below the best likelihood found (with `top_k`, the sample must also be outside
+the `top_k` best). Skipped samples still count as prior samples, and the posterior
+samples and evidence don't change in practice. On an M4 Max CPU with one JAX device, this
+lowered the cost per prior sample from 29 to 1.7 µs for the Gaia-4 astrometry, and by 8 to
+17 times for simulated *Gaia* data with a sampled parallax. It doesn't help when few
+samples are negligible, e.g., for a non-detection with `scale_parallax`, and the bounds
+then add a few percent to the run time. The integral in `ThieleInnesRV` is much cheaper,
+so there is less to gain: with 30 epochs, clear detections ran 2.3 times faster and
+non-detections 1.4 times slower. If you use `ThieleInnesRV` and most of your sources are
+non-detections, set `skip_negligible_samples=False`. The option has no effect on NUTS, and
+we have not tested it on a GPU.
+
+`scale_parallax`
+: The default priors on the orbit size and the proper motion have widths that scale with
+the parallax. The parallax therefore has to be sampled, and most prior samples are spent
+on values that the data rule out. If you know the parallax to about 10% or better, pass
+it as `scale_parallax` to the parameterization's `default_prior`. This value only sets
+the widths, and the parallax itself is marginalized under its own broad prior. The prior
+is slightly different, because the widths are off by the fractional error of the value
+you pass, so compare it with the posterior parallax afterwards. In the simulations above
+(a 5 mas wide parallax prior, and data that measure the parallax to about 0.02 mas), the
+same number of prior samples gave 60 to 90 times more effective samples. Each sample
+costs more, so the ESS per second increased by 3 to 11 times with
+`ThieleInnesAstrometry` and by 30 to 50 times with `AugmentedThieleInnesAstrometry`.
 
 `n_requested_samples`
 : If you know how many posterior samples you want but not how many prior draws it will

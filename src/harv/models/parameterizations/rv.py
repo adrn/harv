@@ -30,6 +30,7 @@ from harv.models.extensions.base import ParamInfo
 from harv.models.parameterizations.base import (
     AbstractParameterization,
     LinearPosterior,
+    _block_correction_bound,
 )
 from harv.models.priors import HarvPrior
 from harv.models.priors._helpers import (
@@ -569,6 +570,12 @@ class ThieleInnesRV(AbstractParameterization):
         _, m, S, _, sigma_K = _amplitude_block(posterior)
         _, terms = _inv_k_terms(m, S)
         return jnp.log(2 / jnp.pi) + jnp.log(sigma_K) + logsumexp(terms)
+
+    def linear_log_prior_correction_bound(
+        self, posterior: LinearPosterior
+    ) -> jax.Array | None:
+        """Upper bound on :meth:`linear_log_prior_correction`, in closed form."""
+        return _block_correction_bound(self, posterior)
 
     def sample_linear_posterior(
         self,

@@ -5,7 +5,10 @@ import jax.numpy as jnp
 
 from harv.kepler.orbits import thiele_innes_unit
 from harv.models.extensions.base import ParamInfo
-from harv.models.parameterizations.base import LinearPosterior
+from harv.models.parameterizations.base import (
+    AbstractParameterization,
+    LinearPosterior,
+)
 from harv.models.parameterizations.gaia import (
     StandardAstrometry,
     ThieleInnesAstrometry,
@@ -286,6 +289,25 @@ class TestThieleInnesAstrometry:
         p = StandardAstrometry()
         result = p.linear_log_prior_correction(_post({}))
         assert result is None
+        assert p.linear_log_prior_correction_bound(_post({})) is None
+
+    def test_unknown_correction_is_unbounded(self):
+        """A correction with no bound of its own must always be evaluated."""
+
+        class Corrected(AbstractParameterization):
+            def params(self):
+                return (ParamInfo("a", "", linear=True),)
+
+            @property
+            def applies_linear_prior_correction(self):
+                return True
+
+            def linear_log_prior_correction(self, posterior):
+                return posterior.mean[0]
+
+        assert Corrected().linear_log_prior_correction_bound(_post({"a": 1.0})) == (
+            jnp.inf
+        )
 
     def test_exact_prior_on_by_default(self):
         """The exact physical prior is the default (spec §ThieleInnesAstrometry)."""

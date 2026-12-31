@@ -43,6 +43,7 @@ from harv.models.extensions.base import ParamInfo
 from harv.models.parameterizations.base import (
     AbstractParameterization,
     LinearPosterior,
+    _block_correction_bound,
 )
 from harv.models.priors import HarvPrior
 from harv.models.priors._helpers import (
@@ -398,8 +399,11 @@ class StandardAstrometry(AbstractParameterization):
             its fractional error.  ``None`` (the default) samples the parallax.
             It applies to the default callables only; a prior passed by name is
             used as given.  The marginalized ``HalfNormal`` parallax takes the
-            truncated-prior path, which is about 30% slower per evaluation and
-            uses one of its two exact support-constrained slots.
+            truncated-prior path and uses one of its two exact
+            support-constrained slots.  One evaluation in the rejection sampler
+            then costs about 1.3 times as much (measured on a CPU), but 2.3 times
+            with the exact prior of ``ThieleInnesAstrometry`` (63 instead of
+            28 µs).
         **kwargs
             Per-parameter prior overrides or extension priors.  Supplying a
             linear prior by name (e.g. ``parallax=QD(...)``) means its scale
@@ -816,6 +820,12 @@ class ThieleInnesAstrometry(AbstractParameterization):
         ):
             return None
         return _ti_ln_correction(_ti_problem(posterior))
+
+    def linear_log_prior_correction_bound(
+        self, posterior: LinearPosterior
+    ) -> jax.Array | None:
+        """Upper bound on :meth:`linear_log_prior_correction`, in closed form."""
+        return _block_correction_bound(self, posterior)
 
     def sample_linear_posterior(
         self,

@@ -114,6 +114,25 @@ class TestRVModelMarginalized:
         assert jnp.isfinite(ll)
 
 
+def test_upper_bound_is_exact_without_a_correction():
+    """``StandardRV`` has no prior correction, whichever way log_prob is called."""
+    data, model = _make_rv_data(), RVModel()
+    nl = {
+        "period": Q(100.0, "day"),
+        "eccentricity": 0.3,
+        "phase_peri": 0.0,
+        "arg_peri": Q(1.0, "rad"),
+    }
+    linear = {"rv_semiamp": jnp.asarray(5.0), "v_sys": jnp.asarray(0.0)}
+    for kwargs in (
+        {"linear_priors": _rv_prior()},
+        {"linear_priors": _rv_prior(), "marginalized_names": ("rv_semiamp", "v_sys")},
+        {"linear_values": linear},
+    ):
+        want = model.log_prob(nl, data, **kwargs)
+        assert model.log_prob(nl, data, **kwargs, upper_bound=True) == want
+
+
 class TestRVModelSampleConditional:
     """Test conditional linear parameter sampling."""
 

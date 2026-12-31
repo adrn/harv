@@ -156,15 +156,22 @@ def _block_index(corrector: _Corrector) -> np.ndarray | None:
     return np.array(idx) if idx else None
 
 
-def _log_prior_correction(correctors: list[_Corrector]) -> jax.Array | None:
+def _log_prior_correction(
+    correctors: list[_Corrector], *, bound: bool = False
+) -> jax.Array | None:
     """Sum of every block's correction, each from its own marginal (factorized).
 
     Exact when the blocks are uncorrelated in the posterior; otherwise an
-    approximation, monitored by :func:`_max_block_correlation`.
+    approximation, monitored by :func:`_max_block_correlation`. With ``bound``, the
+    sum of the blocks' upper bounds instead: ``+inf`` or NaN if any is unknown.
     """
     total = None
     for c in correctors:
-        corr = c.hook.linear_log_prior_correction(c.posterior)
+        corr = (
+            c.hook.linear_log_prior_correction_bound(c.posterior)
+            if bound
+            else c.hook.linear_log_prior_correction(c.posterior)
+        )
         if corr is not None:
             total = corr if total is None else total + corr
     return total
@@ -772,6 +779,7 @@ class AbstractComponentModel(eqx.Module):
         linear_priors: dict[str, Any] | None = None,
         linear_values: dict[str, jax.Array] | None = None,
         marginalized_names: tuple[str, ...] | None = None,
+        upper_bound: bool = False,
     ) -> jax.Array:
         """Compute the log-likelihood.
 
@@ -804,6 +812,10 @@ class AbstractComponentModel(eqx.Module):
             without ``marginalized_names``, triggers explicit evaluation.
         marginalized_names
             Which linear params to marginalize (manual mode).
+        upper_bound
+            Return a cheap upper bound instead of the log-likelihood (the exact value
+            where nothing is expensive); used by ``RejectionSampler``. ``+inf`` or NaN
+            means that no bound is known for these values.
 
         Returns
         -------
@@ -831,7 +843,12 @@ class AbstractComponentModel(eqx.Module):
             # corrected parameter, before its sampled value reaches the model.
             self._require_amplitudes_marginalized(marginalized_names)
             return self._log_prob_marginalized(
-                nonlinear_values, marginalized_names, linear_values, data, linear_priors
+                nonlinear_values,
+                marginalized_names,
+                linear_values,
+                data,
+                linear_priors,
+                upper_bound=upper_bound,
             )
 
         # Manual marginalization mode
@@ -852,6 +869,7 @@ class AbstractComponentModel(eqx.Module):
                 linear_values or {},
                 data,
                 linear_priors,
+                upper_bound=upper_bound,
             )
 
         # Explicit evaluation: the bare likelihood at the given linear values, no
@@ -877,6 +895,8 @@ class AbstractComponentModel(eqx.Module):
         explicit_linear: dict[str, jax.Array],
         data: AbstractData,
         linear_priors: dict[str, Any] | None,
+        *,
+        upper_bound: bool = False,
     ) -> jax.Array:
         c = self._build_marginalized_linear(
             nonlinear_values, marginalized_names, explicit_linear, data, linear_priors
@@ -893,7 +913,7 @@ class AbstractComponentModel(eqx.Module):
                 c.dist, c.dist.conditional(c.obs), c.marg_names
             )
             correction = _log_prior_correction(
-                [_Corrector(h, posterior) for h in hooks]
+                [_Corrector(h, posterior) for h in hooks], bound=upper_bound
             )
             if correction is not None:
                 return base_lp + correction

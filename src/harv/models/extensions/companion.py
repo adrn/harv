@@ -207,6 +207,14 @@ class KeplerianCompanion(AbstractExtension):
         """The wrapped parameterization's correction for this companion's block."""
         return self.parameterization.linear_log_prior_correction(self._local(posterior))
 
+    def linear_log_prior_correction_bound(
+        self, posterior: "LinearPosterior"
+    ) -> jax.Array | None:
+        """The wrapped parameterization's bound for this companion's block."""
+        return self.parameterization.linear_log_prior_correction_bound(
+            self._local(posterior)
+        )
+
     def sample_linear_posterior(
         self,
         posterior: "LinearPosterior",

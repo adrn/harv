@@ -232,7 +232,10 @@ A second, much smaller benchmark tracks the single-device cost of one realistic
 workload rather than scaling: the Gaia-4 DR4 epoch astrometry (93 epochs) with the
 priors of the Gaia-4 case study, for the Standard and Thiele-Innes
 parameterizations, plus a micro-benchmark of the Kepler solve
-(`true_anomaly_from_mean` against `jaxoplanet`'s solver). It takes under a minute:
+(`true_anomaly_from_mean` against `jaxoplanet`'s solver). The case
+`thiele_innes_unscreened` sets `skip_negligible_samples=False`, so its ratio to
+`thiele_innes` is what that option saves. It evaluates the exact prior for all
+10<sup>6</sup> draws, which takes most of the few minutes that the whole file needs:
 
 ```bash
 HARV_NO_TYPECHECK=1 JAX_PLATFORMS=cpu uv run --group bench --group dev pytest \

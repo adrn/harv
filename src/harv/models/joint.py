@@ -557,6 +557,8 @@ class JointModel(eqx.Module):
         marg_dist: MarginalizedDist,
         y_joint: jax.Array,
         global_cols: list[tuple[str, str | None]],
+        *,
+        upper_bound: bool = False,
     ) -> jax.Array:
         """Joint marginal log-likelihood plus the prior correction, if any.
 
@@ -564,13 +566,15 @@ class JointModel(eqx.Module):
         ``parameterization.linear_log_prior_correction`` given the conditional
         posterior (e.g. ``ThieleInnesAstrometry``'s exact prior); here it gets
         the joint posterior (:meth:`_correcting_posterior`). The conditional is only
-        solved for when a component applies a correction.
+        solved for when a component applies a correction. ``upper_bound`` is
+        :meth:`log_prob`'s.
         """
         ln_lik = marg_dist.log_prob(y_joint)
         if not self._correcting_hooks():
             return ln_lik
         correction = _log_prior_correction(
-            self._correctors(marg_dist, marg_dist.conditional(y_joint), global_cols)
+            self._correctors(marg_dist, marg_dist.conditional(y_joint), global_cols),
+            bound=upper_bound,
         )
         return ln_lik if correction is None else ln_lik + correction
 
@@ -1215,6 +1219,7 @@ class JointModel(eqx.Module):
         *,
         linear_priors: dict[str, Any] | None = None,
         marginalized_names: tuple[str, ...] | None = None,
+        upper_bound: bool = False,
     ) -> jax.Array:
         """Compute the joint log-likelihood.
 
@@ -1238,6 +1243,9 @@ class JointModel(eqx.Module):
         marginalized_names
             Optional linear parameter names to marginalize. Component-qualified names
             are accepted (e.g. ``"rv.parallax"`` or just ``"parallax"`` if unambiguous).
+        upper_bound
+            Return a cheap upper bound on the log-likelihood instead, as
+            :meth:`AbstractComponentModel.log_prob` does.
 
         Returns
         -------
@@ -1284,7 +1292,9 @@ class JointModel(eqx.Module):
             marg_dist, y_joint, global_cols, _ = self._build_joint_marginalized_linear(
                 comp_nl, per_comp_marg, data, linear_priors
             )
-            return self._joint_log_prob(marg_dist, y_joint, global_cols)
+            return self._joint_log_prob(
+                marg_dist, y_joint, global_cols, upper_bound=upper_bound
+            )
 
         # Per-component sum path: each component marginalizes its own linear
         # params independently and we sum the resulting log-likelihoods.  This
@@ -1296,6 +1306,7 @@ class JointModel(eqx.Module):
                 data[name],
                 linear_priors=per_comp_lp[name],
                 marginalized_names=per_comp_marg[name],
+                upper_bound=upper_bound,
             )
             for name, comp in self.components.items()
         ]

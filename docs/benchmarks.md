@@ -57,7 +57,8 @@ The spread across parameterizations is real work, not noise: the
 astrometric models carry more linear columns than the RV ones, and the
 Thiele-Innes variant additionally evaluates a prior correction per sample.
 (These numbers predate its exact prior, which costs ~25 µs more per sample
-on a CPU; rerun the benchmarks before relying on them.)
+on a CPU, or ~1 to 3 µs when the rejection sampler can skip most samples; rerun
+the benchmarks before relying on them.)
 
 ### The speedup is free
 

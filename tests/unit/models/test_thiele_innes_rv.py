@@ -33,6 +33,8 @@ from harv.samplers.numpyro import _build_extra_numpyro_model
 from harv.samplers.rejection import RejectionSampler
 from harv.simulate.rv import simulate_rv_sb1_data
 
+from .test_thiele_innes_exact import _bound_and_exact, _random_posteriors
+
 _AMPS = ("rv_kcosw", "rv_ksinw")
 SIGMA_K = 8.0  # km/s, reference scale of both amplitudes
 SIGMA_V = 20.0
@@ -188,7 +190,20 @@ class TestExactEvidence:
         post = LinearPosterior(("v_sys",), jnp.zeros(1), jnp.eye(1), jnp.ones(1))
         p = ThieleInnesRV()
         assert p.linear_log_prior_correction(post) is None
+        assert p.linear_log_prior_correction_bound(post) is None
         assert p.sample_linear_posterior(post, jr.key(0), jnp.zeros(1)) is None
+
+    def test_bound_is_never_below_exact(self):
+        """The cheap bound of the correction (spec §`AbstractParameterization`)."""
+        m, S = _random_posteriors(5000, 2)
+        m[:2], S[0] = 0.0, np.eye(2)  # no information: both are 0
+        post = LinearPosterior(_AMPS, m[0], S[0], jnp.full(2, SIGMA_K), jnp.zeros(2))
+        bound, exact = _bound_and_exact(
+            ThieleInnesRV(), post, SIGMA_K * m, SIGMA_K**2 * S
+        )
+        nan = np.isnan(bound)
+        assert nan.mean() < 0.01
+        assert np.all(nan | (bound >= exact - 1e-6))
 
     def test_needs_gaussian_posterior(self):
         post = LinearPosterior(("rv_kcosw", "rv_ksinw"), jnp.zeros(2), None, None)
@@ -474,6 +489,8 @@ class TestNeverSilentlyRayleigh:
         )
         with pytest.raises(ValueError, match="StandardRV"):
             ThieleInnesRV().linear_log_prior_correction(post)
+        with pytest.raises(ValueError, match="StandardRV"):
+            ThieleInnesRV().linear_log_prior_correction_bound(post)
 
     def test_default_prior_needs_both_overrides(self):
         with pytest.raises(TypeError, match="rv_kcosw"):

@@ -435,6 +435,26 @@ class TestFactorizedCorrection:
         assert got == pytest.approx(_brute_two_blocks(post), abs=1e-9)
         assert float(_max_block_correlation(_correctors(model, post))) == 0.0
 
+    def test_bound_is_never_below_exact(self):
+        """Each block's own bound, by the companion's suffixed names (spec)."""
+        post = _block_diagonal_posterior()
+        shift = jnp.linspace(-3, 3, 50)[:, None]
+
+        def both(mean) -> tuple:
+            p = post._replace(mean=mean)
+            hooks = _astro_model()._correction_hooks()
+            return tuple(
+                jnp.stack(
+                    [getattr(h, f"linear_log_prior_correction{s}")(p) for h in hooks]
+                )
+                for s in ("_bound", "")
+            )
+
+        bound, exact = jax.jit(jax.vmap(both))(post.mean + shift)
+        assert bound.shape == (50, 2)
+        assert jnp.all(bound >= exact - 1e-6)
+        assert not jnp.allclose(bound[:, 0], bound[:, 1])  # one per block
+
     def test_weakly_correlated_blocks_err_little(self):
         """Periods 600 d and 2500 d over 5 yr: correlation < 0.5, error < 0.01 nats.
 
@@ -534,6 +554,34 @@ class TestFactorizedCorrection:
         )
         assert float(got) == pytest.approx(float(want), rel=1e-12)
         assert float(got) != pytest.approx(float(c.dist.log_prob(c.obs)), abs=1e-3)
+
+    def test_log_prob_bound_is_an_upper_bound(self):
+        """Both blocks' bounds add, for uncorrelated and for correlated periods."""
+        data, values = _sim_astro(600.0, 0.5, 2500.0, 3.0)
+        model, priors = _astro_model(), _astro_priors()
+
+        def lp(period_b, upper_bound):
+            v = {**values, "period_b": Q(period_b, "day")}
+            return model.log_prob(
+                v, data, linear_priors=priors, upper_bound=upper_bound
+            )
+
+        periods = jnp.geomspace(100.0, 1e4, 50)
+        exact, bound = (
+            jax.jit(jax.vmap(lambda p, b=b: lp(p, b)))(periods) for b in (False, True)
+        )
+        assert jnp.all(bound >= exact - 1e-6)
+        assert jnp.max(bound - exact) > 1  # not the exact value again
+
+    @pytest.mark.parametrize("unknown", [jnp.inf, jnp.nan])
+    def test_one_unknown_bound_makes_the_sum_unknown(self, unknown):
+        def corrector(value):
+            hook = SimpleNamespace(linear_log_prior_correction_bound=lambda _: value)
+            return _Corrector(hook, _block_diagonal_posterior())
+
+        blocks = [corrector(jnp.asarray(v)) for v in (-3.0, unknown, 2.0)]
+        got = _log_prior_correction([*blocks, corrector(None)], bound=True)
+        np.testing.assert_equal(float(got), unknown)
 
     def test_log_prob_under_jit_and_vmap(self):
         data, values = _sim_astro(600.0, 0.5, 2500.0, 3.0)

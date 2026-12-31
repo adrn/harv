@@ -11,6 +11,7 @@ written in z space, and the draws against importance-reweighted reference draws 
 that dense rule.
 """
 
+import itertools
 import pickle
 from typing import ClassVar
 
@@ -22,7 +23,7 @@ import numpyro
 import numpyro.distributions as dist
 import pytest
 from jax.scipy.special import logsumexp
-from scipy import integrate
+from scipy import integrate, stats
 from unxt import Q
 
 import harv.models as hm
@@ -30,6 +31,7 @@ from harv.data import RVData, SourceData
 from harv.distributions import QuantityDistribution as QD
 from harv.kepler.orbits import thiele_innes_unit
 from harv.models.astrometry import AlongScanAstrometryModel
+from harv.models.component import _linear_posterior
 from harv.models.parameterizations import gaia as gaia_mod
 from harv.models.parameterizations.base import LinearPosterior
 from harv.models.parameterizations.gaia import (
@@ -43,7 +45,7 @@ from harv.models.rv import RVModel
 from harv.samplers.numpyro import _build_extra_numpyro_model
 from harv.samplers.rejection import RejectionSampler
 from harv.simulate.astrometry import simulate_gaia_epoch_astrometry
-from harv.stats.marginalized import ResolvedLinearPrior
+from harv.stats.marginalized import ResolvedLinearPrior, _ln_correction_bound
 
 TI = ("ti_A", "ti_B", "ti_F", "ti_G")
 SIGMA_A = 2.0  # mas: the physical a_0 scale; the reference is sqrt(2) SIGMA_A
@@ -246,6 +248,36 @@ _V22 = np.array([np.cos(np.pi / 8), 0.0, np.sin(np.pi / 8), 0.0])
 _M = np.array([0.3, -0.2, 0.1, 0.4])
 
 
+def _random_posteriors(n, k, seed=0) -> tuple[np.ndarray, np.ndarray]:
+    """``n`` posteriors ``N(m, S)`` of Gaussian data under a ``N(0, I_k)`` prior.
+
+    Along each of ``k`` random directions the data hold 1e-12 to 1e8 times the
+    prior's information; the truth is up to 15 prior widths out.
+    """
+    rng = np.random.default_rng(seed)
+    q, _ = np.linalg.qr(rng.normal(size=(n, k, k)))
+    info = 10 ** rng.uniform(-12, 8, (n, k))
+    truth = rng.normal(size=(n, k))
+    truth *= rng.uniform(0, 15, (n, 1)) / np.linalg.norm(truth, axis=1)[:, None]
+    m = (info * truth + np.sqrt(info) * rng.normal(size=(n, k))) / (1 + info)
+    S = np.einsum("nij,nj,nkj->nik", q, 1 / (1 + info), q)
+    return np.einsum("nij,nj->ni", q, m), S
+
+
+def _bound_and_exact(hook, post, means, covs) -> tuple[np.ndarray, np.ndarray]:
+    """``hook``'s correction bounds and corrections, for ``post`` at each mean, cov."""
+
+    def both(mean, cov) -> tuple:
+        p = post._replace(mean=mean, cov=cov)
+        return (
+            hook.linear_log_prior_correction_bound(p),
+            hook.linear_log_prior_correction(p),
+        )
+
+    bound, exact = jax.jit(jax.vmap(both))(jnp.asarray(means), jnp.asarray(covs))
+    return np.asarray(bound), np.asarray(exact)
+
+
 @pytest.fixture(scope="module")
 def posteriors():
     return {name: _reference_posterior(_data(*case)) for name, case in CASES.items()}
@@ -410,6 +442,168 @@ class TestQuadrature:
             # S is floored at 1e-14 of its largest variance (spec), so it is
             # finite and above the eps = 1e-8 value
             assert float(val) > 2.603838463689178  # the eps = 1e-8 value
+
+
+class TestCorrectionBound:
+    """The cheap bound of the correction (spec §`AbstractParameterization`)."""
+
+    @staticmethod
+    def _batch(family, posteriors) -> tuple:
+        """``(posterior, means, covs)``: one posterior's metadata, a batch of values."""
+        if family == "cases":
+            posts = list(posteriors.values())
+            return posts[0], *(np.stack([p[i] for p in posts]) for i in (1, 2))
+        if family == "truncated":
+            # scale_parallax's marginalized parallax > 0, from 40 sd inside its
+            # box to 40 sd outside, on data that correlate it with the orbit.
+            model = _model()
+            c = model._build_marginalized_linear(
+                NL,
+                model._all_linear_names(),
+                {},
+                _data(*CASES["sub_orbit"]),
+                {**PRIORS, "parallax": dist.HalfNormal(20.0)},
+            )
+            post = _linear_posterior(c.dist, c.dist.conditional(c.obs), c.marg_names)
+            assert post.truncation is not None
+            i = post.names.index("parallax")
+            z = np.linspace(-40, 40, 81)
+            means = np.tile(post.mean, (z.size, 1))
+            means[:, i] = z * np.sqrt(post.cov[i, i])
+            return post, means, np.tile(post.cov, (z.size, 1, 1))
+        if family == "random":
+            m, S = _random_posteriors(2000, 4)
+        else:  # no information, pinned combinations, and far from the origin
+            S = [np.eye(4), (1 - 1e-6) * np.eye(4)]
+            S += [_cross_S(e, *v) for e in (1e-2, 1e-8) for v in ((_V45,), (_V22,))]
+            S += [_cross_S(1e-8, _V45, _V45B), 1e-3 * np.eye(4)]
+            m = [np.zeros(4), 1e-3 * _M, _M, 30 * _M]
+            m, S = (np.stack(a) for a in zip(*itertools.product(m, S), strict=True))
+        Ri = np.linalg.inv(_TI_TO_Z)
+        return _posterior_z(m[0], S[0]), m @ Ri.T, Ri @ S @ Ri.T
+
+    @pytest.mark.parametrize("family", ["cases", "random", "hard", "truncated"])
+    def test_bound_is_never_below_exact(self, posteriors, family):
+        """Under ``jit(vmap)``, over posteriors harv meets and ones it does not."""
+        bound, exact = _bound_and_exact(
+            ThieleInnesAstrometry(), *self._batch(family, posteriors)
+        )
+        nan = np.isnan(bound)  # "evaluate exactly", so it must stay rare
+        assert nan.mean() < 0.01
+        assert np.all(nan | (bound >= exact - 1e-6))
+
+    @pytest.mark.parametrize("box", [False, True])
+    def test_bound_is_the_peak_of_the_density_ratio(self, box):
+        """``max_x N(x; m, S) / N(x; 0, I)`` over the box mass, for parameters 1 and 2.
+
+        The bound is far above most corrections, so the inequality alone would pass
+        with a wrong term.
+        """
+        loc, scale = np.array([1.0, -2.0, 0.5]), np.array([10.0, 3.0, 0.2])
+        m, S = (a[0] for a in _random_posteriors(1, 3, seed=2))
+        mean, cov = loc + scale * m, scale[:, None] * S * scale
+        low = mean[0] + np.sqrt(cov[0, 0])  # parameter 0 is cut 1 sd above its mean
+        prior = ResolvedLinearPrior(
+            loc=jnp.asarray(loc[None]),
+            scale=jnp.asarray(scale[None]),
+            ln_weights=jnp.zeros(1),
+            low=jnp.array([low, -jnp.inf, -jnp.inf]),
+            high=jnp.full(3, jnp.inf),
+            low_finite=(True, False, False),
+            high_finite=(False,) * 3,
+            names=("a", "b", "c"),
+        )
+        args = (jnp.asarray(a) for a in (mean, cov, loc, scale))
+        got = _ln_correction_bound(*args, (1, 2), prior if box else None)
+        m, S = m[1:], S[1:, 1:]
+        x = np.linalg.solve(np.eye(2) - S, m)  # where the ratio peaks
+        want = stats.multivariate_normal(m, S).logpdf(x)
+        want -= stats.multivariate_normal(np.zeros(2)).logpdf(x)
+        want -= stats.norm.logsf(1.0) if box else 0.0
+        assert float(got) == pytest.approx(want, rel=1e-6)
+
+    @pytest.mark.parametrize("eig", [-0.1, 0.0, 1.1])
+    @pytest.mark.parametrize("m", [np.zeros(4), _M], ids=["m0", "m"])
+    def test_failed_factorization_gives_nan(self, eig, m):
+        """S or I - S not positive definite, also for m = 0, where no solve sees it."""
+        bound = _ln_correction_bound(
+            jnp.asarray(m),
+            jnp.asarray(_cross_S(eig, np.eye(4)[0])),
+            jnp.zeros(4),
+            jnp.ones(4),
+            (0, 1, 2, 3),
+            None,
+        )
+        assert bool(jnp.isnan(bound))
+
+    @pytest.mark.parametrize("orientation", ["exact", "gaussian"])
+    def test_bound_is_none_when_all_constants_fixed(self, orientation):
+        post = LinearPosterior(("ra0",), jnp.zeros(1), jnp.eye(1), jnp.ones(1))
+        p = ThieleInnesAstrometry(orientation_prior=orientation)
+        assert p.linear_log_prior_correction_bound(post) is None
+        assert p.linear_log_prior_correction(post) is None
+
+    def test_bound_without_a_gaussian_posterior_is_infinite(self):
+        post = LinearPosterior(TI, jnp.zeros(4), None, None)
+        bound = ThieleInnesAstrometry().linear_log_prior_correction_bound(post)
+        assert float(bound) == jnp.inf
+
+    @pytest.mark.parametrize(
+        "parallax", [dist.Normal(10.0, 5.0), dist.HalfNormal(20.0)], ids=["", "box"]
+    )
+    def test_log_prob_bound_is_an_upper_bound(self, parallax):
+        """Over the sampled parameters, whichever way the marginalization is asked."""
+        model, data = _model(), _data(*CASES["weak"])
+        priors = {**PRIORS, "parallax": parallax}
+        rng = np.random.default_rng(0)
+        nl = {
+            "period": Q(10 ** rng.uniform(1, 4, 200), "day"),
+            "eccentricity": rng.uniform(0, 0.95, 200),
+            "phase_peri": rng.uniform(0, 1, 200),
+        }
+
+        def lp(names=None, *, upper_bound) -> np.ndarray:
+            def one(v):
+                return model.log_prob(
+                    v,
+                    data,
+                    linear_priors=priors,
+                    marginalized_names=names,
+                    upper_bound=upper_bound,
+                )
+
+            return np.asarray(jax.jit(jax.vmap(one))(nl))
+
+        exact, bound = (lp(upper_bound=b) for b in (False, True))
+        assert np.all(bound >= exact - 1e-6)
+        assert np.max(bound - exact) > 1  # not the exact value again
+        manual = lp(model._all_linear_names(), upper_bound=True)
+        np.testing.assert_array_equal(manual, bound)
+
+    def test_log_prob_without_a_known_bound_is_infinite(self):
+        """A mixture prior: the exact rule must run (and then says it cannot)."""
+        mixture = dist.MixtureSameFamily(
+            dist.Categorical(jnp.array([0.3, 0.7])),
+            dist.Normal(jnp.array([0.0, 5.0]), jnp.array([30.0, 30.0])),
+        )
+        got = _model().log_prob(
+            NL,
+            _data(*CASES["weak"]),
+            linear_priors={**PRIORS, "ra0": mixture},
+            upper_bound=True,
+        )
+        assert float(got) == jnp.inf
+
+    def test_upper_bound_is_exact_without_a_correction(self):
+        """The Gaussian prior, and explicit evaluation."""
+        data = _data(*CASES["weak"])
+        calls = [
+            (_model(correct=False), {"linear_priors": PRIORS}),
+            (_model(), {"linear_values": {"ti_A": jnp.asarray(1.0)}}),
+        ]
+        for model, kwargs in calls:
+            want = model.log_prob(NL, data, **kwargs)
+            assert model.log_prob(NL, data, **kwargs, upper_bound=True) == want
 
 
 class TestPosteriorDraws:
@@ -728,6 +922,8 @@ class TestNeverSilentlyGaussian:
         )
         with pytest.raises(ValueError, match="StandardAstrometry"):
             ThieleInnesAstrometry().linear_log_prior_correction(post)
+        with pytest.raises(ValueError, match="StandardAstrometry"):
+            ThieleInnesAstrometry().linear_log_prior_correction_bound(post)
 
     @pytest.mark.parametrize(
         "override",
@@ -1457,3 +1653,13 @@ def test_v020_pickles_keep_their_prior():
     for prior in ("exact", "gaussian"):
         p = ThieleInnesAstrometry(orientation_prior=prior)
         assert pickle.loads(pickle.dumps(p)) == p  # noqa: S301
+
+    # Nor did its sampler have skip_negligible_samples, which it gets switched on.
+    prior = hm.HarvPrior({"period": dist.Uniform(10.0, 100.0)}, PRIORS)
+    sampler = RejectionSampler(prior, _model())
+    del sampler.__dict__["skip_negligible_samples"]
+    old_sampler = pickle.loads(pickle.dumps(sampler))  # noqa: S301
+    assert "skip_negligible_samples" not in vars(old_sampler)
+    # tree.map: the sampler is a pytree argument of its own jitted methods.
+    for s in (old_sampler, jax.tree.map(lambda x: x, old_sampler)):
+        assert s.skip_negligible_samples is True

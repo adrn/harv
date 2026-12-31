@@ -878,6 +878,31 @@ reference used to marginalize them (`ThieleInnesAstrometry`, `ThieleInnesRV`):
   untruncated Gaussian's, the conditional being that Gaussian restricted to the box;
   otherwise `truncation` is `None` and `mean` is the conditional (mixture) mean.
   Default `None`.
+- `linear_log_prior_correction_bound(posterior) -> Array | None` -- a cheap upper bound
+  on that correction, for `log_prob(upper_bound=True)` (§Three `log_prob` calling
+  conventions). `None` means that no correction applies. `+inf` means that no bound is
+  known: the default of a parameterization that applies a correction, and the result for
+  a mixture reference. NaN means that the bound could not be computed. After either of
+  the last two the correction itself must be evaluated. It raises like the correction
+  when only some of the corrected names are marginalized.
+
+  `ThieleInnesAstrometry` and `ThieleInnesRV` use one closed form. The correction is the
+  log of an average, over the physical prior, of (reference posterior / reference
+  prior), which cannot exceed the maximum of that ratio. With `N(m, S)` the corrected
+  block's Gaussian posterior in units of the reference prior (zero mean, unit variance),
+
+  ```
+  ln correction <= -½ ln det S + ½ mᵀ (I − S)⁻¹ m − ln Φ
+  ```
+
+  where `Φ` is the reference posterior's mass inside the truncation box (1 without
+  one), since a box multiplies the ratio by a probability over `Φ`. It holds for any
+  normalized prior on the block. The code factorizes `S` and `(1 + 10⁻¹²) I − S`, so that
+  a direction the data do not constrain stays factorizable (this lowers the bound by
+  `~10⁻¹²` nats for a prior no wider than the reference), and returns NaN if either is
+  not positive definite. Tests pin `bound >= correction − 10⁻⁶` over realistic and adversarial
+  posteriors. The two come closest without information in the data, where the bound
+  is 0 and the quadrature of §`ThieleInnesAstrometry` gives `−6·10⁻⁷`.
 - `sample_linear_posterior(posterior, key, conditional_draw, *, use_mean=False) ->
   Array | None` -- a draw (or the mean) of the marginalized linear parameters under
   the corrected prior, given a draw (or the mean) `conditional_draw` of the reference
@@ -1247,7 +1272,26 @@ analogue of `ThieleInnesRV`'s:
   the cost depends on the CPU: measured end to end in the rejection sampler on
   DR4-like data, it was 4–30× (4.4× on a 16-core x86 workstation, ~30× on an
   Apple M4 Max): the cheap path ran several times faster on the M4 Max, the quadrature about
-  as fast on both.
+  as fast on both. Those ratios are for evaluating every draw. The rejection sampler
+  skips the quadrature for negligible draws (`skip_negligible_samples`, §Algorithm).
+  Measured cost per prior draw in µs, all draws → with skipping, on Gaia-4 (with
+  jitter) and on simulated DR4-like data (66 epochs over 5.5 yr, 0.1 mas, a 1 mas
+  parallax under a 5 mas wide prior; S/N of the whole orbit after projecting out the
+  five astrometric parameters; M4 Max, one JAX device, medians over five data seeds):
+
+  | Data                 | `parallax` sampled | `scale_parallax` set |
+  | -------------------- | ------------------ | -------------------- |
+  | Gaia-4               | 29 → 1.7           | 63 → 3.0             |
+  | no orbit             | 29 → 3.7           | 65 → 64              |
+  | S/N 3                | 29 → 3.6           | 63 → 65              |
+  | S/N 10               | 27 → 2.3           | 61 → 63              |
+  | S/N 30               | 26 → 1.5           | 59 → 2.8             |
+  | S/N 10, `P` = 3000 d | 27 → 2.7           | 62 → 59              |
+  | S/N 30, `P` = 3000 d | 30 → 1.8           | 63 → 13              |
+
+  `AugmentedThieleInnesAstrometry` cost 1.0 and 1.7–1.9 µs on the simulated data. With a
+  sampled parallax, most draws have a parallax that the data exclude and are skipped
+  whatever the orbit. Without that, only a strong orbit signal makes draws negligible.
 - **Trade-offs against `StandardAstrometry`.** The two have the same prior and the
   same evidence; they differ in what is sampled, and what matters is the time to a
   target effective sample size, not the cost of one likelihood call. A time-to-ESS
@@ -1267,9 +1311,9 @@ analogue of `ThieleInnesRV`'s:
     where acceptance is already high (weak data, non-detections), and there few draws
     are needed. Measured: for detected orbits `StandardAstrometry` was 40–500×
     slower (no usable ESS at S/N ≥ 30), and for non-detections 2–5× slower than
-    `AugmentedThieleInnesAstrometry`. Both Thiele-Innes parameterizations reached
-    ESS 256 in under 2 s for non-detections, weak signals and partial orbits; at
-    S/N ~100 and on Gaia-4 no parameterization reached a useful ESS.
+    `AugmentedThieleInnesAstrometry`. At S/N ~100 and on Gaia-4 no parameterization
+    reached a useful ESS with a sampled parallax. The two Thiele-Innes
+    parameterizations are compared below, under `AugmentedThieleInnesAstrometry`.
   - *NUTS.* Dimension costs NUTS much less than it costs rejection sampling, so the
     per-call cost weighs more. `StandardAstrometry` is cheaper per gradient step
     than `ThieleInnesAstrometry`, but it needs 3–4× more steps per draw on
@@ -1294,13 +1338,31 @@ analogue of `ThieleInnesRV`'s:
   - *`AugmentedThieleInnesAstrometry`* samples `(U, V)` instead of integrating
     them (§`AugmentedThieleInnesAstrometry`): the same prior, a likelihood call
     as cheap as the Gaussian marginalization, and a 5-D instead of 3-D nonlinear
-    space. Measured under rejection sampling, it needed 2–5× more prior draws than
-    `ThieleInnesAstrometry` for orbits inside the baseline and 6–20× more for
-    partial orbits and the joint Hipparcos + DR4 fit (and roughly 60× on the Gaia-4
-    pre-release astrometry fit without jitter, 10⁷ draws: a strong detection where
-    rejection sampling is not the recommended path), so which of the two is
-    faster there depends on the CPU's cost ratio (see Cost). Under NUTS it is the
-    fastest of the three (above).
+    space. Under NUTS it is the fastest of the three (above). Under rejection sampling
+    it needs more prior draws, and `ThieleInnesAstrometry` costs more per draw.
+    `ThieleInnesAstrometry` relative to it, measured with `skip_negligible_samples` on
+    the simulated data of the table above (median and range of the ratio over five data
+    seeds; ESS of the evidence, at least 18 in every run):
+
+    | Data                 | ESS per draw     | ESS/s, `parallax` sampled | ESS/s, `scale_parallax` set |
+    | -------------------- | ---------------- | ------------------------- | --------------------------- |
+    | no orbit             | 2.0 (1.5–2.5)    | 0.62 (0.42–0.78)          | 0.07 (0.05–0.10)            |
+    | S/N 3                | 2.2 (2.0–2.5)    | 0.64 (0.58–0.74)          | 0.07 (0.06–0.12)            |
+    | S/N 10               | 6.4 (5.1–9.8)    | 2.6 (2.2–4.5)             | 0.16 (0.14–0.19)            |
+    | S/N 10, `P` = 3000 d | 13.8 (11.5–23.7) | 4.9 (4.7–9.6)             | 0.46 (0.35–0.96)            |
+    | S/N 30, `P` = 3000 d | 5.9 (4.1–7.3)    | 3.5 (2.5–4.4)             | 0.78 (0.74–1.02)            |
+    | S/N 30               | 3.0 (2.3–3.9)    | —                         | 2.0 (1.6–2.3)               |
+
+    ESS per draw is for a sampled parallax, except at S/N 30 inside the baseline, where
+    only `scale_parallax` gave an ESS above 10; `scale_parallax` changes it little. On
+    the joint Hipparcos + DR4 fit of HD 4747 it was 8 (three sampler seeds). So with a
+    sampled parallax `ThieleInnesAstrometry` is the faster one for detected and partial
+    orbits. With `scale_parallax`, which is faster with either one,
+    `AugmentedThieleInnesAstrometry` is, until the signal is strong enough for most
+    draws to be skipped. On Gaia-4 with jitter and `scale_parallax`,
+    `ThieleInnesAstrometry` got an ESS of 24–36 from 3·10⁶ draws in 9 s, and
+    `AugmentedThieleInnesAstrometry` 5–8 from 10⁷ draws in 22 s (three sampler seeds).
+    The ratios of ESS/s depend on the CPU's cost ratio (see Cost).
 
 With `orientation_prior="gaussian"` no correction is applied and the `ti_*`
 Gaussians *are* the prior (`default_prior` then gives each `N(0, σ_a²)`, as
@@ -1848,7 +1910,8 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   uses the same hook. `AbstractExtension` gets the same hook
   (default `None`), and `AbstractComponentModel.log_prob` adds every extension's
   correction to the parameterization's on the marginalized path; posterior draws go
-  through the matching sampling hook. `KeplerianCompanion` delegates both to the
+  through the matching sampling hook. `KeplerianCompanion` delegates both, and the
+  correction's upper bound, to the
   wrapped parameterization with the suffix stripped, so a companion gets the same
   treatment as a first companion. The marginalization checks
   (`_require_amplitudes_marginalized`) cover the companion's amplitudes too.
@@ -1866,7 +1929,8 @@ identifier such as `"b"`; letters, digits and no `"."` or `"_"`).
   reference draw). With one truncated reference parameter outside the blocks
   (`parallax` under `scale_parallax`) that conditional is truncated: the constrained
   parameter is drawn from its truncated conditional first, then the rest given it.
-  With one block nothing changes. This is exact when the blocks are uncorrelated in
+  With one block nothing changes. The blocks' upper bounds add too, and bound the
+  factorized sum. The factorization is exact when the blocks are uncorrelated in
   the posterior and approximate otherwise. Measured against the nested quadrature on
   Gaia-like along-scan data (70 epochs over 5 yr, 0.1 mas): periods 600 d and 2500 d
   give block correlations 0.3–0.4 and errors ≤ 0.002 nats; β Pic-like 3.3 yr and
@@ -2190,6 +2254,15 @@ must be JAX-traceable: no Python branching on parameter *values*. Branching on d
    or `marginalized_names=()` for the bare likelihood), as does building a
    marginalized numpyro model for it without `linear_priors`.
 
+`log_prob(..., upper_bound=False)` is a keyword of component models and `JointModel`.
+With `True` it returns an upper bound on the log-likelihood that is cheap to evaluate,
+and the exact value where nothing is expensive. `+inf` or NaN means that no bound is
+known for these values. A sampler can so ask any model for a bound without knowing what
+makes its likelihood expensive; `RejectionSampler` uses it to find the prior draws whose
+exact value can matter. What is expensive today is the linear prior correction, which
+is replaced by its `linear_log_prior_correction_bound` (§`AbstractParameterization`), so
+a model or a call without a correction returns the exact value.
+
 ### Predicting the model at arbitrary times
 
 Three related entry points, all taking `(nonlinear_values, linear_values, ...)`
@@ -2295,7 +2368,7 @@ systemic velocity.
 
 **Key methods:**
 
-- `log_prob(nonlinear_values, data, *, linear_priors=None)` -- splits flat dict into per-component
+- `log_prob(nonlinear_values, data, *, linear_priors=None, upper_bound=False)` -- splits flat dict into per-component
   dicts, routes explicit linear values, sums component log-likelihoods.
 - `sample_conditional_linear(nonlinear_values, data, *, key, linear_priors=None)` -- returns
   `dict[str, dict[str, jax.Array]]` keyed by component name.
@@ -2669,8 +2742,14 @@ Fields:
 
 **Fixed-parallax widths.** By default `ϖ` is the sampled parallax, which pins
 `parallax` to explicit sampling (`requires`). For a parallax measured to `σ_ϖ` under
-a prior of width `σ_prior`, sampling it costs the rejection sampler a factor of about
-`σ_prior / (√2 σ_ϖ)` in efficiency, whether or not an orbit is detected. With
+the default half-normal prior of width `σ_prior`, sampling it costs the rejection
+sampler a factor of about `σ_prior / (2√2 σ_ϖ)` in ESS per prior draw (twice that for a
+normal prior), whether or not an orbit is detected. Measured on the simulated data of
+§`ThieleInnesAstrometry`, where this is 79: 58–89 (medians over five data seeds, for
+both Thiele-Innes parameterizations). Draws without a sampled parallax cost more, so
+ESS per second gained 2.7–11 with `ThieleInnesAstrometry` and 31–51 with
+`AugmentedThieleInnesAstrometry`. (Gaia-4 and S/N 30 inside the baseline are left out:
+without `scale_parallax` their ESS was below 10.) With
 `scale_parallax` set (e.g. to the catalog parallax), `requires` drops `"parallax"`
 and the parallax is marginalized under its own prior. The joint linear prior is then
 (truncated) Gaussian, so the parallax is integrated out exactly, including its
@@ -3168,6 +3247,7 @@ sampling efficient.
 | `batch_size`         | `int` (static)                         | Samples vmapped at once (default: 100,000)                   |
 | `min_evidence_ess`   | `float` (static)                       | Evidence-ESS bar for the under-resolution warning (default: 3.0; see "Interpreting acceptance") |
 | `max_samples_in_memory` | `int \| None` (static)             | Most prior draws `run` holds at once; above it `run` works in chunks (default: `None`, no limit; see §`run`). With `n_requested_samples`, only the chunk cap (§Iterative rejection) |
+| `skip_negligible_samples` | `bool` (static)                   | Skip the exact prior calculation for prior samples whose likelihood is provably negligible (default: `True`; see §Algorithm). No effect on a model without a prior correction |
 
 `get_extensions()` walks the attached model: returns `model.extensions` for a
 single component model, or `dict[component_name, tuple[Extension, ...]]` for a
@@ -3191,6 +3271,36 @@ single component model, or `dict[component_name, tuple[Extension, ...]]` for a
    passed through explicitly.
    Evaluated via `jax.lax.fori_loop` to bound memory. A model with nothing to
    sample (§Null models) has one likelihood for every draw, evaluated once.
+
+   **Negligible samples** (`skip_negligible_samples`). If the model integrates a
+   prior correction (`applies_linear_prior_correction`, on the parameterization or
+   an extension), the sampler first evaluates `log_prob(..., upper_bound=True)`
+   (§Three `log_prob` calling conventions) for every row, and the exact value only
+   where it can matter. In each chunk (the library, one chunk of it in the chunked
+   paths, or one batch read from disk):
+
+   1. Evaluate the rows with the largest bounds exactly: `m` rows, or `top_k` if
+      that is more, rounded up to a multiple of `m`. `m` is 1024, at most
+      `batch_size`, rounded up to divide over the devices.
+   1. Set a floor 40 nats below the best of these values. With `top_k`, lower it to
+      the `top_k`-th best of them if that is smaller.
+   1. Evaluate the other rows whose bound is above the floor (minus `10⁻³`, for the
+      quadrature's own error), or is infinite or NaN, `m` at a time. The rest get
+      `-inf`.
+
+   A skipped row still counts in `n_prior_samples`. Rejection would have accepted it
+   with probability below `e^-40`, all of them together change `Z` by a relative
+   `N e^-40` at most (`4·10⁻¹²` for `N = 10⁶`), and none is among the `top_k` best.
+   Every row is evaluated instead if more than half pass step 3, which costs only the
+   bounds and step 1 on top. On an M4 Max CPU that added about 2% with
+   `ThieleInnesAstrometry` and `scale_parallax`, but 35–55% with `ThieleInnesRV`, whose
+   quadrature is no more expensive than the rest of its likelihood (8–100 epochs; it
+   ran 1.7–2.6× faster on clear detections). No bound is evaluated in a chunk of `2 max(m, top_k)`
+   rows or fewer, or for a model with nothing to sample. The floor comes from the
+   chunk alone, so its result does not depend on the order of the chunks. Step 1 runs
+   on every chunk, so whatever the exact calculation refuses still raises. The
+   sampler does not know which parameterization it has: a new one gets this by
+   returning a finite `linear_log_prior_correction_bound`.
 
 1. **Selection.** One of two mutually exclusive policies:
 
@@ -5781,12 +5891,13 @@ data or the IAD of the same source.
      correction; tests check it against brute-force integration
      over `(a₀, ω, Ω, cos i)`. `AugmentedThieleInnesAstrometry` samples `(U, V)`
      instead. Settled by a time-to-ESS benchmark of the three parameterizations
-     (§`ThieleInnesAstrometry`, Trade-offs): `"exact"` stays the default, and
-     neither screening in the rejection sampler (the full rule only for draws within
-     a margin of the best) nor sampling `V` while integrating `U` is planned for now,
-     because in the regimes they could speed up, `AugmentedThieleInnesAstrometry`,
-     `ThieleInnesAstrometry` on partial orbits, or NUTS already reach the target
-     ESS about as fast, and each would add a second code path to the sampler.
+     (§`ThieleInnesAstrometry`, Trade-offs): `"exact"` stays the default. The
+     rejection sampler runs the quadrature only for draws that can matter
+     (`skip_negligible_samples`, §Algorithm). Sampling `V` while integrating `U` is
+     not planned for now, because in the regimes it could speed up,
+     `AugmentedThieleInnesAstrometry`, `ThieleInnesAstrometry` on partial orbits, or
+     NUTS already reach the target ESS about as fast, and it would add a second code
+     path to the sampler.
 4. **Relative astrometry** (separation and position angle, or offsets, of an imaged
    companion from its host). The relative orbit is linear in its Thiele-Innes
    constants. For a companion too faint to move the photocenter, the host's reflex orbit is the relative
