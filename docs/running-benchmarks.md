@@ -164,10 +164,10 @@ Useful pytest selectors: `-k StandardRV` runs one parameterization,
 ## What is measured
 
 One `RejectionSampler.run_with_samples(...)` call per grid cell, with `top_k=256`.
-`top_k` is deliberate: it gives a static output shape, so the `jax.vmap` over
-the conditional-linear solve is traced once instead of once per distinct
-acceptance count. Under plain rejection, timings would partly measure
-recompilation driven by the data rather than by the axis under test.
+`top_k` is deliberate: it gives a static output shape, so every cell solves for
+the linear parameters of the same number of rows. Under plain rejection, that
+number, and whether it compiles again, would depend on the data rather than on
+the axis under test.
 
 Each cell records a cold call against a cleared JIT cache, then a warmup round,
 then `--bench-rounds` timed rounds. Every timed call is wrapped in

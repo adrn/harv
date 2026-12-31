@@ -80,13 +80,13 @@ def _check_shared_static(datasets: dict[str, AbstractData], name: str) -> None:
         raise ValueError(msg)
 
 
-def _drop_source_metadata[T](data: T) -> T:
-    """*data* (a dataset or a container) without the metadata of its source.
+def _drop_reference[T](data: T) -> T:
+    """*data* (a dataset or a container) with ``reference=None``.
 
-    ``reference`` and ``perspective_epoch`` are static, so under ``jax.jit`` each
-    new value compiles again, yet no model reads them, except to ask whether the
-    data were corrected. So ``reference`` becomes ``None``, and an epoch that is set
-    becomes 0. Only for data about to enter a jitted likelihood.
+    ``reference`` is static and differs between sources, so under ``jax.jit`` each
+    new value compiles again, yet no model reads it. ``perspective_epoch`` is static
+    too but stays: few data are corrected, and an extension may use its value. Only
+    for data about to enter a jitted likelihood.
 
     Examples
     --------
@@ -97,15 +97,14 @@ def _drop_source_metadata[T](data: T) -> T:
     ...     al_position_err=Q([0.1], "mas"), scan_angle=Q([0.0], "rad"),
     ...     parallax_factor=jnp.array([0.0]), reference=(10.0, 20.0),
     ... )
-    >>> _drop_source_metadata(data).reference is None
+    >>> _drop_reference(data).reference is None
     True
     """
 
     def drop(d: Any) -> Any:
         if not isinstance(d, AlongScanAstrometryData):
             return d
-        epoch = None if d.perspective_epoch is None else 0.0
-        return replace(d, reference=None, perspective_epoch=epoch)
+        return replace(d, reference=None)
 
     return jax.tree.map(
         drop, data, is_leaf=lambda d: isinstance(d, AlongScanAstrometryData)

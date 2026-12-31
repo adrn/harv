@@ -267,11 +267,11 @@ class TestRunWithTopK:
         """Every dataset yields identically shaped arrays -- the whole point.
 
         This is the observable form of the performance claim.  The leading axis
-        of the returned arrays *is* the ``jax.vmap`` shape that
+        of the returned arrays sets the ``jax.vmap`` shape that
         ``_sample_linear_parameters`` compiles against, so an invariant shape
-        across datasets is exactly the condition for reusing the compiled
-        conditional Gaussian solve.  Rejection cannot promise it: its output
-        length is ``accepted_mask.sum()``.
+        across datasets is enough to reuse the compiled conditional Gaussian
+        solve.  Rejection cannot promise it: its output length is
+        ``accepted_mask.sum()``.
 
         Asserted on shapes rather than on a jit cache counter deliberately --
         ``jax.jit``'s ``_cache_size()`` reports process-global compilation

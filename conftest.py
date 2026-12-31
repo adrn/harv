@@ -34,12 +34,19 @@ def _free_jax_caches() -> Iterator[None]:
 
 
 class _CompileCounter(logging.Handler):
-    """Counts the record JAX logs for each program it compiles with XLA."""
+    """Collects the name JAX logs for each program it compiles with XLA."""
 
-    count: int = 0
+    def __init__(self) -> None:
+        super().__init__()
+        self.names: list[str] = []
+
+    @property
+    def count(self) -> int:
+        return len(self.names)
 
     def emit(self, record: logging.LogRecord) -> None:
-        self.count += str(record.msg).startswith("Compiling ")
+        if str(record.msg).startswith("Compiling "):
+            self.names.append(record.getMessage().split()[1])
 
 
 @contextmanager
@@ -58,7 +65,8 @@ def _count_compiles() -> Iterator[_CompileCounter]:
 def count_compiles() -> Callable[[], AbstractContextManager[_CompileCounter]]:
     """Count XLA compiles, those of single eager operations included.
 
-    Use as ``with count_compiles() as compiles: ...``, then ``compiles.count``.
+    Use as ``with count_compiles() as compiles: ...``, then ``compiles.count``, or
+    ``compiles.names`` for what was compiled.
     """
     # Without this, a JAX that words its log differently would count 0 everywhere
     # and every "does not recompile" test would pass.

@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast, final
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 import numpyro.distributions as dist
 from jaxtyping import Float
 from unxt import Q
@@ -49,11 +50,12 @@ from unxt.quantity import AllowValue, ustrip
 from harv.custom_types import NFloatArray, NFrequency, NTime, ScalarQTime
 from harv.data.containers import AbstractDatasetContainer
 from harv.data.datasets import AbstractData, AlongScanAstrometryData, RVData
-from harv.data.helpers import _drop_source_metadata
+from harv.data.helpers import _drop_reference
 from harv.models._helpers import (
     _LIKELIHOOD_CHUNK,
     LinearPriorCallable,
     _is_callable_prior,
+    _padded_size,
     _vmap_corrected,
 )
 from harv.models.astrometry import AlongScanAstrometryModel
@@ -493,7 +495,7 @@ def _dataset_delta_lnl(
             "currently supported."
         )
     fourier_cls, model_cls = _FOURIER_DISPATCH[type(dataset)]
-    dataset = _drop_source_metadata(dataset)
+    dataset = _drop_reference(dataset)
 
     fixed_params = fixed_params or {}
     _reject_unscannable(prior, extensions, fourier_cls, fixed_params)
@@ -521,6 +523,13 @@ def _dataset_delta_lnl(
     period_grid = 1.0 / f_grid
     period_unit = str(period_grid.unit)
     p_vals = jnp.asarray(ustrip(period_unit, period_grid))
+    # Default grid sizes follow each source's baseline, and each new size would
+    # compile, so repeat the last period up to one of a few sizes. Not inside a
+    # caller's jit, which compiles for the size anyway and would only do extra work.
+    n_grid = p_vals.shape[0]
+    n_pad = _padded_size(n_grid) - n_grid
+    if n_pad and not isinstance(p_vals, jax.core.Tracer):
+        p_vals = jax.device_put(np.pad(p_vals, (0, n_pad), mode="edge"))
 
     full_lp: dict[str, Any] | None = None
     base_lp: dict[str, Any] | None = None
@@ -554,7 +563,8 @@ def _dataset_delta_lnl(
     if not base_varies:
         lnl0 = lnl0[0]
     lnl = _scan_ln_likelihood(model, dataset, full_lp, p_vals, period_unit, fixed)
-    return lnl - lnl0, lnl0, eff_terms
+    delta = lnl - lnl0
+    return delta[:n_grid], lnl0[:n_grid] if base_varies else lnl0, eff_terms
 
 
 def periodogram(

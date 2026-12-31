@@ -69,9 +69,10 @@ class TestDictLinearPriorRV:
             linear_priors,
             *,
             n_samples,
+            padded_size,
         ):
             del self, model, key, nonlinear_samples, marginalized_names, data
-            del linear_priors
+            del linear_priors, padded_size
             return {
                 "rv_semiamp": Q(jnp.zeros(n_samples), "km/s"),
                 "v_sys": Q(jnp.zeros(n_samples), "km/s"),
@@ -140,9 +141,10 @@ class TestDictLinearPriorRV:
             linear_priors,
             *,
             n_samples,
+            padded_size,
         ):
             del self, model, key, nonlinear_samples, marginalized_names, data
-            del linear_priors
+            del linear_priors, padded_size
             return {
                 "rv_semiamp": Q(jnp.zeros(n_samples), "km/s"),
                 "v_sys": Q(jnp.zeros(n_samples), "km/s"),

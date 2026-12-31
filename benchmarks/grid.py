@@ -31,10 +31,10 @@ from unxt import Q
 
 # Selection policy for every cell.
 #
-# ``top_k`` gives a *static* output shape, so the ``jax.vmap`` over the
-# conditional-linear solve is traced once instead of once per distinct acceptance
-# count (docs/spec.md, "Top-K selection"). Without it, timings would be dominated
-# by recompilation noise that varies with the data rather than the axis under test.
+# ``top_k`` gives a *static* output shape, so every cell solves for the linear
+# parameters of the same number of rows (docs/spec.md, "Top-K selection"). Without
+# it, that number, and whether it compiles again, would vary with the data rather
+# than the axis under test.
 TOP_K = 256
 
 # Simulated-system truth. Fixed across every cell so that only the axis under

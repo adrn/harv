@@ -3,6 +3,9 @@
 import dataclasses
 from typing import Any
 
+import jax
+import jax.numpy as jnp
+import numpy as np
 import numpyro.distributions as dist
 import pytest
 from unxt import Q
@@ -10,6 +13,7 @@ from unxt import Q
 import harv.models as hm
 import harv.periodogram as hp
 from harv.distributions import QD
+from harv.periodogram import core
 from harv.simulate import simulate_gaia_epoch_astrometry, simulate_rv_sb1_data
 
 GRID = hp.frequency_grid(
@@ -87,24 +91,61 @@ def test_repeat_scan_does_not_recompile(case, count_compiles):
     assert (same_data.count, new_data.count) == (0, 0)
 
 
-@pytest.mark.parametrize(
-    ("field", "values"),
-    [
-        ("reference", [(10.0, 20.0), (11.0, 21.0)]),
-        ("perspective_epoch", [2457000.0, 2457500.0]),
-    ],
-)
-def test_new_source_metadata_does_not_recompile(field, values, count_compiles):
-    """Every real source has its own ``reference`` and correction epoch."""
+def test_new_reference_does_not_recompile(count_compiles):
+    """Every real source has its own ``reference``."""
     simulate, kwargs = CASES["astrometry-marginal"]
     first, other = (
-        dataclasses.replace(simulate(seed), **{field: value})
-        for seed, value in enumerate(values)
+        dataclasses.replace(simulate(seed), reference=(10.0 + seed, 20.0))
+        for seed in (1, 2)
     )
     hp.periodogram(first, GRID, n_terms=1, **kwargs())
     with count_compiles() as compiles:
         hp.periodogram(other, GRID, n_terms=1, **kwargs())
     assert compiles.count == 0
+
+
+@pytest.mark.parametrize("case", ["rv-marginal", "callable-base-prior"])
+def test_grids_of_one_padded_size_share_a_kernel(case, count_compiles):
+    """The default grid size follows the baseline, so it differs between sources."""
+    simulate, kwargs = CASES[case]
+    data = simulate(1)
+    grid = hp.frequency_grid(
+        time_span=Q(1000.0, "day"), period_min=Q(20.0, "day"), n_grid=64
+    )
+    whole = hp.periodogram(data, grid, n_terms=1, **kwargs())
+    with count_compiles() as compiles:
+        part = hp.periodogram(data, grid[:40], n_terms=1, **kwargs())
+    assert "jit(_scan_ln_likelihood)" not in compiles.names
+    assert part.delta_ln_likelihood.shape == (40,)
+    np.testing.assert_allclose(
+        part.delta_ln_likelihood, whole.delta_ln_likelihood[:40], rtol=1e-12
+    )
+    base = jnp.broadcast_to(whole.ln_likelihood_base, 64)
+    np.testing.assert_allclose(
+        jnp.broadcast_to(part.ln_likelihood_base, 40), base[:40], rtol=1e-12
+    )
+
+
+def test_padding_under_user_transforms(monkeypatch):
+    """A caller's ``jit`` compiles for the grid's own size, so nothing is padded."""
+    sizes = []
+    scan = core._scan_ln_likelihood
+
+    def spy(model, dataset, linear_priors, p_vals, *args: Any):
+        sizes.append(p_vals.shape[0])
+        return scan(model, dataset, linear_priors, p_vals, *args)
+
+    def run(data: Any) -> Any:
+        return hp.periodogram(data, GRID[:20], prior=False).delta_ln_likelihood
+
+    monkeypatch.setattr(core, "_scan_ln_likelihood", spy)
+    data = _rv(1)
+    want = run(data)
+    np.testing.assert_allclose(jax.jit(run)(data), want, rtol=1e-10)
+    stacked = jax.tree.map(lambda x: x[None], data)
+    np.testing.assert_allclose(jax.vmap(run)(stacked)[0], want, rtol=1e-10)
+    # One period for the base model, then the grid: eager, under jit, under vmap.
+    assert sizes == [1, 32, 1, 20, 1, 32]
 
 
 def _amplitude_prior(params: dict[str, Any]) -> QD:

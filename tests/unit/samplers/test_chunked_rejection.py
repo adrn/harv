@@ -257,7 +257,7 @@ class TestRun:
         assert abs(chunked["ln_Z_int"] - whole["ln_Z_int"]) < 5 * sigma
 
     def test_max_posterior_samples_keeps_the_same_rows(self):
-        """The host-side trim picks what the device-side one always has."""
+        """The stream's trim picks the rows that trimming its full output would."""
         key = jr.key(2)
         sampler = _sampler(500)
         full = sampler.run(_data(), key=key, n_prior_samples=1700)
@@ -266,7 +266,7 @@ class TestRun:
         )
         assert full.n_samples > 3
         assert capped.n_samples == 3
-        idx = jr.choice(jr.fold_in(key, 3), full.n_samples, (3,), replace=False)
+        idx = _subsample_indices(key, full.n_samples, 3)
         np.testing.assert_array_equal(capped["period"].value, full["period"].value[idx])
 
     def test_last_chunk_is_drawn_at_its_own_size(self, monkeypatch: pytest.MonkeyPatch):
