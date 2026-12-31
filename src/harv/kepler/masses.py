@@ -108,7 +108,7 @@ def astrometric_mass_function(
 
 def companion_mass_from_mass_function(
     mass_function: BatchQMass,
-    m_primary: QMass,
+    m_primary: QMass,  # ty: ignore[invalid-type-form]
     sin_i: BatchFloatLike = 1.0,
 ) -> BatchQMass:
     r"""Solve the mass function for the companion mass :math:`m_2`.

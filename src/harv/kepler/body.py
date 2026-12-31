@@ -140,7 +140,7 @@ class KeplerianBody(eqx.Module):
         -------
             The body's orbit about the system barycenter.
         """
-        period = Q["time"].from_(period)  # ty: ignore[unresolved-reference]
+        period = Q["time"].from_(period)
         a_rel = jnp.cbrt((G * m_total * period**2) / (4 * jnp.pi**2))
         a_body = a_rel * (1 - m_body / m_total)
 

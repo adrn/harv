@@ -338,7 +338,7 @@ def simulate_gaia_epoch_astrometry(  # noqa: C901
 
     data = AlongScanAstrometryData(
         time=times,
-        al_position=Q["angle"].from_(y_al),  # ty: ignore[unresolved-reference]
+        al_position=Q["angle"].from_(y_al),
         al_position_err=al_error,
         scan_angle=scan_angle,
         parallax_factor=jnp.asarray(parallax_factor),

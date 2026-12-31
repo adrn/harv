@@ -10,7 +10,7 @@ import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast, final, overload
+from typing import Any, final, overload
 
 import equinox as eqx
 import h5py
@@ -1955,7 +1955,7 @@ class Samples(eqx.Module):
             rv_semiamp = jnp.hypot(self.linear["rv_kcosw"], self.linear["rv_ksinw"])
         return masses.binary_mass_function(
             self.nonlinear["period"],
-            cast("Q", rv_semiamp),
+            rv_semiamp,
             self.nonlinear["eccentricity"],
         )
 

@@ -203,8 +203,8 @@ def _convert_thiele_innes_rv(
     if isinstance(target, StandardRV):
         kcosw, ksinw = linear["rv_kcosw"], linear["rv_ksinw"]
         arg_peri = jnp.mod(jnp.atan2(ksinw, kcosw), Q(2 * jnp.pi, "rad"))
-        new_nonlinear = {**shared_nl, "arg_peri": cast("Q", arg_peri)}
-        new_linear = {"rv_semiamp": cast("Q", jnp.hypot(kcosw, ksinw))}
+        new_nonlinear = {**shared_nl, "arg_peri": arg_peri}
+        new_linear = {"rv_semiamp": jnp.hypot(kcosw, ksinw)}
     else:
         rv_semiamp, arg_peri = linear["rv_semiamp"], nonlinear["arg_peri"]
         new_nonlinear = shared_nl
