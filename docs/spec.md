@@ -4900,6 +4900,19 @@ base model is period-dependent), `time_span`, `time_ref`, optional
 `delta_ln_likelihood`; NaN if all are NaN, so it stays traceable), and
 `plot(ax=None, x="period" | "frequency")`.
 
+**Repeated scans compile once.** Calls with the same model, prior types and
+array shapes reuse one compiled kernel, whatever the values of the data, prior
+scales, `prior_params` and `fixed_params`. Models and extensions are given the data
+with `reference=None`, and `perspective_epoch=0` if one was set: both are static, so
+each source's own values would compile again.
+
+Callable priors and the `kernel_builder` of a `GP` extension must be hashable, pure
+JAX-traceable functions, because they are traced once and reused. A later change to a
+global or attribute they read is silently ignored (pass changing values through
+`prior_params`, or `fixed_params` for a `kernel_builder`), and they must not branch in
+Python on `prior_params`, `fixed_params`, or their own array or `Quantity` fields. A
+function defined anew for every call compiles every time.
+
 **`jax.jit` / `jax.vmap` over sources.** `periodogram` is traceable, and
 `jax.vmap` over a batched data pytree gives one periodogram per source, in
 every mode — marginal and profile, non-callable and `LinearPriorCallable`

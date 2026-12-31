@@ -49,8 +49,10 @@ from unxt.quantity import AllowValue, ustrip
 from harv.custom_types import NFloatArray, NFrequency, NTime, ScalarQTime
 from harv.data.containers import AbstractDatasetContainer
 from harv.data.datasets import AbstractData, AlongScanAstrometryData, RVData
+from harv.data.helpers import _drop_source_metadata
 from harv.models._helpers import (
     _LIKELIHOOD_CHUNK,
+    LinearPriorCallable,
     _is_callable_prior,
     _vmap_corrected,
 )
@@ -239,6 +241,37 @@ def _nl(
     return {"period": Q(period, period_unit), "eccentricity": 0.0, **(fixed or {})}
 
 
+def _numbers_to_arrays(tree: Any) -> Any:
+    """*tree* with its Python float and int leaves as arrays.
+
+    ``eqx.filter_jit`` treats a Python number as static, so each new value would
+    compile a new kernel. Bools stay: they are flags, not values.
+    """
+
+    def convert(x: Any) -> Any:
+        is_number = isinstance(x, float | int) and not isinstance(x, bool)
+        return jnp.asarray(x) if is_number else x
+
+    return jax.tree.map(convert, tree)
+
+
+@final
+class _BoundPrior(eqx.Module):
+    """A callable prior with some of the values it reads filled in.
+
+    Not a closure: functions compare by identity, so a new one per call would
+    miss the compiled kernel. It has no ``requires``, even if ``prior`` does: that
+    would pin a bound ``parallax`` to explicit sampling (see ``docs/spec.md``,
+    "Linear prior classification"), and the column must stay marginalized.
+    """
+
+    prior: LinearPriorCallable
+    params: dict[str, Any]
+
+    def __call__(self, params: dict[str, Any]) -> Any:
+        return self.prior({**self.params, **params})
+
+
 def _bind_prior_params(
     linear_priors: dict[str, Any], prior_params: Mapping[str, Any] | None
 ) -> dict[str, Any]:
@@ -257,17 +290,11 @@ def _bind_prior_params(
     """
     if not prior_params:
         return linear_priors
-    extra = dict(prior_params)
-
-    def bind(prior: Any) -> Any:
-        if not _is_callable_prior(prior):
-            return prior
-        # Still a plain callable, so _is_callable_prior and
-        # _needs_explicit_sampling classify the wrapper exactly as they did the
-        # prior: it stays analytically marginalized.
-        return lambda params, _p=prior: _p({**extra, **params})
-
-    return {name: bind(prior) for name, prior in linear_priors.items()}
+    extra = _numbers_to_arrays(dict(prior_params))
+    return {
+        name: _BoundPrior(prior, extra) if _is_callable_prior(prior) else prior
+        for name, prior in linear_priors.items()
+    }
 
 
 def _check_callable_priors(
@@ -418,7 +445,35 @@ def _resolve_linear_priors(
             f"prior.linear_priors is missing entries for {missing} required by "
             f"{fourier_cls.__name__}(n_terms={n_terms})."
         )
-    return _bind_prior_params(eff_lp, prior_params)
+    # A callable keeps its own numbers: it may branch on them in Python.
+    return {
+        name: p if _is_callable_prior(p) else _numbers_to_arrays(p)
+        for name, p in _bind_prior_params(eff_lp, prior_params).items()
+    }
+
+
+@eqx.filter_jit
+def _scan_ln_likelihood(
+    model: "AbstractComponentModel",
+    dataset: AbstractData,
+    linear_priors: dict[str, Any] | None,
+    p_vals: NFloatArray,
+    period_unit: str,
+    fixed: dict[str, Any],
+) -> NFloatArray:
+    """Log-likelihood of *model* at each trial period, profiled without priors.
+
+    Everything it reads is an argument, so that calls with the same shapes share
+    one compiled kernel. A function defined per call would compile every time.
+    """
+
+    def lnl_at(p: jax.Array) -> jax.Array:
+        values = _nl(p, period_unit, fixed)
+        if linear_priors is None:
+            return model._log_prob_profile(values, dataset)
+        return model.log_prob(values, dataset, linear_priors=linear_priors)
+
+    return _vmap_corrected(model, lnl_at, p_vals, _LIKELIHOOD_CHUNK)
 
 
 def _dataset_delta_lnl(
@@ -438,10 +493,11 @@ def _dataset_delta_lnl(
             "currently supported."
         )
     fourier_cls, model_cls = _FOURIER_DISPATCH[type(dataset)]
+    dataset = _drop_source_metadata(dataset)
 
     fixed_params = fixed_params or {}
     _reject_unscannable(prior, extensions, fourier_cls, fixed_params)
-    fixed = _fixed_values(extensions, fixed_params)
+    fixed = _numbers_to_arrays(_fixed_values(extensions, fixed_params))
 
     n_obs = int(dataset.time.shape[0])
     n_ext_linear = sum(1 for ext in extensions for p in ext.extra_params() if p.linear)
@@ -466,15 +522,16 @@ def _dataset_delta_lnl(
     period_unit = str(period_grid.unit)
     p_vals = jnp.asarray(ustrip(period_unit, period_grid))
 
-    if prior is False:
-        # No priors at all, so every linear column is profiled and the base --
-        # which carries no Fourier columns and no callable prior to resolve --
-        # is period-independent by construction: one evaluation.
-        def lnl_at(p: jax.Array) -> jax.Array:
-            return model._log_prob_profile(_nl(p, period_unit, fixed), dataset)
-
-        lnl0 = base_model._log_prob_profile(_nl(p_vals[0], period_unit, fixed), dataset)
-    else:
+    full_lp: dict[str, Any] | None = None
+    base_lp: dict[str, Any] | None = None
+    # The base model carries no Fourier columns, so it is period-independent
+    # and one evaluation suffices -- unless one of its own linear priors
+    # resolves against the trial period (a LinearPriorCallable such as
+    # PeriodDependentKPrior on v_sys). Then its baseline genuinely varies
+    # across the grid and subtracting a single value would tilt every Delta.
+    # Profile mode consults no priors, so there it never does.
+    base_varies = False
+    if prior is not False:
         eff_lp = _resolve_linear_priors(
             prior, model, fourier_cls, n_terms, prior_params, fixed
         )
@@ -484,32 +541,19 @@ def _dataset_delta_lnl(
         # base_lp is a name-subset of full_lp sliced from the same dict, so
         # probing full_lp covers both models.
         _check_callable_priors(full_lp, _nl(p_vals[0], period_unit, fixed))
+        base_varies = any(_is_callable_prior(p) for p in base_lp.values())
 
-        def base_at(p: jax.Array) -> jax.Array:
-            return base_model.log_prob(
-                _nl(p, period_unit, fixed), dataset, linear_priors=base_lp
-            )
-
-        def lnl_at(p: jax.Array) -> jax.Array:
-            return model.log_prob(
-                _nl(p, period_unit, fixed), dataset, linear_priors=full_lp
-            )
-
-        # The base model carries no Fourier columns, so it is period-independent
-        # and one evaluation suffices -- unless one of its own linear priors
-        # resolves against the trial period (a LinearPriorCallable such as
-        # PeriodDependentKPrior on v_sys). Then its baseline genuinely varies
-        # across the grid and subtracting a single value would tilt every Delta.
-        if any(_is_callable_prior(p) for p in base_lp.values()):
-            lnl0 = jax.jit(
-                lambda p: _vmap_corrected(base_model, base_at, p, _LIKELIHOOD_CHUNK)
-            )(p_vals)
-        else:
-            lnl0 = base_at(p_vals[0])
-
-    lnl = jax.jit(lambda p: _vmap_corrected(model, lnl_at, p, _LIKELIHOOD_CHUNK))(
-        p_vals
+    lnl0 = _scan_ln_likelihood(
+        base_model,
+        dataset,
+        base_lp,
+        p_vals if base_varies else p_vals[:1],
+        period_unit,
+        fixed,
     )
+    if not base_varies:
+        lnl0 = lnl0[0]
+    lnl = _scan_ln_likelihood(model, dataset, full_lp, p_vals, period_unit, fixed)
     return lnl - lnl0, lnl0, eff_terms
 
 
@@ -605,6 +649,13 @@ def periodogram(
         (parallax included) stays in the design matrix and is still fitted and
         marginalized; only the prior's *scale* uses the supplied value. May not
         contain ``period`` or ``eccentricity``, which the scan owns.
+
+        A callable prior, like the ``kernel_builder`` of a
+        :class:`~harv.models.extensions.GP`, must be a pure JAX-traceable function:
+        it is traced once and reused, so a later change to a global or attribute it
+        reads is silently ignored (pass changing values here, or in ``fixed_params``
+        for a ``kernel_builder``). Nor may it branch in Python on ``prior_params``,
+        ``fixed_params``, or its own array or Quantity fields.
     extensions
         Model extensions adding *linear* columns (e.g.
         :class:`~harv.models.MultiSurveyOffset`,

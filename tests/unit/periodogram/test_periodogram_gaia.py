@@ -3,12 +3,13 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 from unxt import Q, ustrip
 
 import harv.models as hm
 import harv.periodogram as hp
 from harv.data import SourceData
-from harv.models.extensions import FrameOffset
+from harv.models.extensions import FrameOffset, PerspectiveAcceleration
 from harv.simulate import simulate_gaia_epoch_astrometry, simulate_rv_sb1_data
 
 P_TRUE = Q(100.0, "day")
@@ -197,3 +198,19 @@ def test_frame_offset_in_another_time_unit():
     np.testing.assert_allclose(
         day.delta_ln_likelihood, yr.delta_ln_likelihood, rtol=1e-6
     )
+
+
+def test_perspective_acceleration_refuses_corrected_data():
+    """The scan drops the correction's epoch, but not that there was one."""
+    data, _ = _sim_gaia()
+    kwargs = {
+        "prior": False,
+        "period_min": Q(20.0, "day"),
+        "extensions": (PerspectiveAcceleration(),),
+        "fixed_params": {"mu_r": 1e-6},
+    }
+    result = hp.periodogram(data, **kwargs)
+    assert jnp.all(jnp.isfinite(result.delta_ln_likelihood))
+    corrected = data.with_perspective_correction(Q(100.0, "km/s"), Q(20.0, "mas"))
+    with pytest.raises(ValueError, match="already corrected"):
+        hp.periodogram(corrected, **kwargs)
