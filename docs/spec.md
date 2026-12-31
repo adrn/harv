@@ -3204,6 +3204,7 @@ sampling efficient.
 | `batch_size`         | `int` (static)                         | Samples vmapped at once (default: 100,000)                   |
 | `min_evidence_ess`   | `float` (static)                       | Evidence-ESS bar for the under-resolution warning (default: 3.0; see "Interpreting acceptance") |
 | `max_samples_in_memory` | `int \| None` (static)             | Most prior draws `run` holds at once; above it `run` works in chunks (default: `None`, no limit; see §`run`). With `n_requested_samples`, only the chunk cap (§Iterative rejection) |
+| `skip_negligible_samples` | `bool` (static)                   | Skip the exact prior calculation for prior samples whose likelihood is provably negligible (default: `True`; see §Algorithm). No effect on a model without a prior correction |
 
 `get_extensions()` walks the attached model: returns `model.extensions` for a
 single component model, or `dict[component_name, tuple[Extension, ...]]` for a
@@ -3227,6 +3228,33 @@ single component model, or `dict[component_name, tuple[Extension, ...]]` for a
    passed through explicitly.
    Evaluated via `jax.lax.fori_loop` to bound memory. A model with nothing to
    sample (§Null models) has one likelihood for every draw, evaluated once.
+
+   **Negligible samples** (`skip_negligible_samples`). If the model integrates a
+   prior correction (`applies_linear_prior_correction`, on the parameterization or
+   an extension), the sampler first evaluates `log_prob(..., upper_bound=True)`
+   (§Three `log_prob` calling conventions) for every row, and the exact value only
+   where it can matter. In each chunk (the library, one chunk of it in the chunked
+   paths, or one batch read from disk):
+
+   1. Evaluate the rows with the largest bounds exactly: `m` rows, or `top_k` if
+      that is more, rounded up to a multiple of `m`. `m` is 1024, at most
+      `batch_size`, rounded up to divide over the devices.
+   1. Set a floor 40 nats below the best of these values. With `top_k`, lower it to
+      the `top_k`-th best of them if that is smaller.
+   1. Evaluate the other rows whose bound is above the floor (minus `10⁻³`, for the
+      quadrature's own error), or is infinite or NaN, `m` at a time. The rest get
+      `-inf`.
+
+   A skipped row still counts in `n_prior_samples`. Rejection would have accepted it
+   with probability below `e^-40`, all of them together change `Z` by a relative
+   `N e^-40` at most (`4·10⁻¹²` for `N = 10⁶`), and none is among the `top_k` best.
+   Every row is evaluated instead if more than half pass step 3, which costs only the
+   bounds and step 1 on top. No bound is evaluated in a chunk of `2 max(m, top_k)`
+   rows or fewer, or for a model with nothing to sample. The floor comes from the
+   chunk alone, so its result does not depend on the order of the chunks. Step 1 runs
+   on every chunk, so whatever the exact calculation refuses still raises. The
+   sampler does not know which parameterization it has: a new one gets this by
+   returning a finite `linear_log_prior_correction_bound`.
 
 1. **Selection.** One of two mutually exclusive policies:
 
@@ -5817,12 +5845,13 @@ data or the IAD of the same source.
      correction; tests check it against brute-force integration
      over `(a₀, ω, Ω, cos i)`. `AugmentedThieleInnesAstrometry` samples `(U, V)`
      instead. Settled by a time-to-ESS benchmark of the three parameterizations
-     (§`ThieleInnesAstrometry`, Trade-offs): `"exact"` stays the default, and
-     neither screening in the rejection sampler (the full rule only for draws within
-     a margin of the best) nor sampling `V` while integrating `U` is planned for now,
-     because in the regimes they could speed up, `AugmentedThieleInnesAstrometry`,
-     `ThieleInnesAstrometry` on partial orbits, or NUTS already reach the target
-     ESS about as fast, and each would add a second code path to the sampler.
+     (§`ThieleInnesAstrometry`, Trade-offs): `"exact"` stays the default. The
+     rejection sampler runs the quadrature only for draws that can matter
+     (`skip_negligible_samples`, §Algorithm). Sampling `V` while integrating `U` is
+     not planned for now, because in the regimes it could speed up,
+     `AugmentedThieleInnesAstrometry`, `ThieleInnesAstrometry` on partial orbits, or
+     NUTS already reach the target ESS about as fast, and it would add a second code
+     path to the sampler.
 4. **Relative astrometry** (separation and position angle, or offsets, of an imaged
    companion from its host). The relative orbit is linear in its Thiele-Innes
    constants. For a companion too faint to move the photocenter, the host's reflex orbit is the relative

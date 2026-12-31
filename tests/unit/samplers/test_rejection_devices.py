@@ -3,9 +3,9 @@
 Runs in subprocesses: the number of host CPU devices is fixed when JAX first
 initializes, so a multi-device run cannot be staged inside the test process. Each
 probe runs every rejection path (``run``, chunked ``run`` under
-``max_samples_in_memory``, in-memory and HDF5 ``run_with_samples``) at one device
-count; the test compares a sharded probe against the one-device probe (spec
-§``batch_size`` and GPU support).
+``max_samples_in_memory``, in-memory and HDF5 ``run_with_samples``, and ``run`` with
+rows skipped by ``skip_negligible_samples``) at one device count; the test compares a
+sharded probe against the one-device probe (spec §``batch_size`` and GPU support).
 """
 
 import json
@@ -71,6 +71,29 @@ PROBE = textwrap.dedent("""
         chunked_rejected = chunked.run(
             data, key=jax.random.key(0), n_prior_samples=1400
         )
+        # The exact prior calculation runs on about 1024 rows at a time, a number that
+        # does not divide over 3 devices, as this batch_size does.
+        param = hm.ThieleInnesRV()
+        exact = harv.RejectionSampler(
+            param.default_prior(
+                period_min=Q(50.0, "day"), period_max=Q(200.0, "day"),
+                sigma_K0=Q(10.0, "km/s"), sigma_v0=Q(10.0, "km/s"),
+            ),
+            harv.RVModel(parameterization=param),
+            batch_size=3072,
+        )
+        exact_rows = set()
+        one_batch = harv.RejectionSampler._evaluate_log_likelihoods_one_batch
+
+        def spy(self, model, batch, *args, **kwargs):
+            if not isinstance(batch["period"], jax.core.Tracer):
+                exact_rows.add(batch["period"].shape[0])
+            return one_batch(self, model, batch, *args, **kwargs)
+
+        harv.RejectionSampler._evaluate_log_likelihoods_one_batch = spy
+        run_skipping = exact.run(
+            data, key=jax.random.key(0), n_prior_samples=4000, top_k=20
+        )
         mesh = rejection._device_mesh(500)
         mesh7_is_none = rejection._device_mesh(7) is None
 
@@ -79,6 +102,7 @@ PROBE = textwrap.dedent("""
         "rws_memory": rws_memory,
         "rws_hdf5": rws_hdf5,
         "run_chunked": run_chunked,
+        "run_skipping": run_skipping,
     }
     rejections = {
         "run": rejected,
@@ -109,6 +133,7 @@ PROBE = textwrap.dedent("""
         "n_devices": jax.device_count(),
         "n_shards": 1 if mesh is None else mesh.size,
         "mesh7_is_none": mesh7_is_none,
+        "exact_rows": sorted(exact_rows),
         **{
             name: {
                 "period": s.nonlinear["period"].value.tolist(),
@@ -151,7 +176,9 @@ def test_sharded_run_matches_one_device(n, n_shards, tmp_path_factory):
     base, out = _probe(1, tmp_path_factory), _probe(n, tmp_path_factory)
     assert out["n_devices"] == n
     assert out["n_shards"] == n_shards
-    for path in ("run_top_k", "rws_memory", "rws_hdf5", "run_chunked"):
+    assert base["exact_rows"] == [1024]
+    assert out["exact_rows"] == [{2: 1024, 3: 1026}[n]]
+    for path in ("run_top_k", "rws_memory", "rws_hdf5", "run_chunked", "run_skipping"):
         assert out[path]["keys"] == base[path]["keys"]  # declaration order kept
         assert out[path]["period"] == base[path]["period"]  # identical draws
         np.testing.assert_allclose(

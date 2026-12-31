@@ -6,7 +6,7 @@ import numbers
 import os
 import warnings
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NamedTuple, cast, final
 
@@ -30,6 +30,7 @@ from harv.models._helpers import (
     _LIKELIHOOD_CHUNK,
     LinearRole,
     _evaluate_nonlinear_log_prior,
+    _integrates_correction,
     _nonlinear_unit,
     _padded_size,
     _unwrap_dist,
@@ -60,6 +61,11 @@ from harv.samplers.base import AbstractSampler, _validate_data
 from harv.samplers.samples import MIN_EVIDENCE_ESS, Samples, _assess_resolution
 
 __all__ = ("RejectionSampler",)
+
+# ``skip_negligible_samples`` (spec §Algorithm): rows per exact evaluation, and how
+# many nats below the best likelihood found a prior sample is negligible.
+_SCREEN_ROWS = 1024
+_SCREEN_MARGIN = 40.0
 
 # Frames skipped so a warning lands on the caller's line rather than inside harv.
 # A fixed stacklevel cannot do it: equinox's method wrappers interleave with
@@ -1012,6 +1018,14 @@ class RejectionSampler(AbstractSampler):
         ``batch_size``. Default ``None``: no limit, the whole library at once.
         :meth:`run_with_samples` ignores it. With ``n_requested_samples`` it
         is only the chunk cap. See ``docs/spec.md`` §``run``.
+    skip_negligible_samples
+        Skip the exact prior calculation for prior samples whose likelihood is
+        provably negligible. They still count as prior samples, and the posterior
+        samples and evidence don't change in practice. Negligible means at least a
+        factor of ``e^-40`` below the best likelihood found, shown by a cheap upper
+        bound, and with ``top_k`` also below the ``top_k`` best. Has no effect on a
+        model with nothing expensive to skip. Default: ``True``. See
+        ``docs/spec.md`` §Algorithm.
 
     Examples
     --------
@@ -1050,6 +1064,7 @@ class RejectionSampler(AbstractSampler):
     batch_size: int = eqx.field(static=True, default=100_000)
     min_evidence_ess: float = eqx.field(static=True, default=MIN_EVIDENCE_ESS)
     max_samples_in_memory: int | None = eqx.field(static=True, default=None)
+    skip_negligible_samples: bool = eqx.field(static=True, default=True)
 
     def __check_init__(self) -> None:
         """Require ``max_samples_in_memory`` to be a multiple of ``batch_size``."""
@@ -1380,11 +1395,15 @@ class RejectionSampler(AbstractSampler):
             data,
         )
 
+        def draw(key: jax.Array, n: int) -> tuple[dict[str, jax.Array], jax.Array]:
+            evaluate = functools.partial(
+                self._sample_prior_and_evaluate_batched, prepared.model, key, n, *rest
+            )
+            return self._screen(evaluate, n, prepared, data, top_k)
+
         evidence_stats = None
         if n_requested_samples is None and (cap is None or n_prior_samples <= cap):
-            prior_samples, ln_likelihoods = self._sample_prior_and_evaluate_batched(
-                prepared.model, sample_key, n_prior_samples, *rest
-            )
+            prior_samples, ln_likelihoods = draw(sample_key, n_prior_samples)
         else:
             # Chunked (spec §run), or doubling chunks that stop early (spec
             # §Iterative rejection). The chunk index is folded into sample_key
@@ -1405,12 +1424,7 @@ class RejectionSampler(AbstractSampler):
             stream = _LibraryStream(top_k=top_k, ignore_non_finite=ignore_non_finite)
             stream = stream.fold(
                 (
-                    (
-                        i,
-                        *self._sample_prior_and_evaluate_batched(
-                            prepared.model, jr.fold_in(sample_key, i), n_i, *rest
-                        ),
-                    )
+                    (i, *draw(jr.fold_in(sample_key, i), n_i))
                     for i, n_i in enumerate(sizes)
                 ),
                 rej_key,
@@ -1840,8 +1854,16 @@ class RejectionSampler(AbstractSampler):
             if prior_samples.n_samples <= 0:
                 raise ValueError("prior_samples must contain at least one sample.")
             flat = self._flatten_prior_samples(prior_samples, prepared)
+
+            def evaluate(
+                rows: dict[str, jax.Array],
+            ) -> tuple[dict[str, jax.Array], jax.Array]:
+                flat_rows = functools.partial(self._evaluate_flat, prepared, rows, data)
+                n = int(next(iter(rows.values())).shape[0])
+                return self._screen(flat_rows, n, prepared, data, top_k)
+
             if n_requested_samples is None:
-                flat_samples, ln_likelihoods = self._evaluate_flat(prepared, flat, data)
+                flat_samples, ln_likelihoods = evaluate(flat)
             else:
                 # Doubling chunks in library order (spec §Iterative rejection).
                 sizes = _doubling_chunk_sizes(
@@ -1853,12 +1875,7 @@ class RejectionSampler(AbstractSampler):
                 stream = _LibraryStream(top_k=None, ignore_non_finite=ignore_non_finite)
                 stream = stream.fold(
                     (
-                        (
-                            i,
-                            *self._evaluate_flat(
-                                prepared, {k: v[a:b] for k, v in flat.items()}, data
-                            ),
-                        )
+                        (i, *evaluate({k: v[a:b] for k, v in flat.items()}))
                         for i, (a, b) in enumerate(edges)
                     ),
                     rej_key,
@@ -1992,6 +2009,8 @@ class RejectionSampler(AbstractSampler):
         prepared: _PreparedSamplerModel,
         flat: dict[str, jax.Array],
         data: Any,
+        *,
+        upper_bound: bool = False,
     ) -> tuple[dict[str, jax.Array], jax.Array]:
         """Evaluate flat in-memory prior rows (the :meth:`run_with_samples` branch).
 
@@ -2007,9 +2026,86 @@ class RejectionSampler(AbstractSampler):
             prepared.effective_linear_prior or {},
             prepared.effective_marginalized_names,
             data,
+            upper_bound=upper_bound,
         )
         trimmed = {k: v[:n_prior_samples] for k, v in padded.items()}
         return trimmed, ln_likelihoods[:n_prior_samples]
+
+    @property
+    def _screen_rows(self) -> int:
+        """``_SCREEN_ROWS``, at most a batch, rounded up to divide over the devices."""
+        mesh = _device_mesh(self.batch_size)
+        n_dev = 1 if mesh is None else mesh.size
+        return -(-min(_SCREEN_ROWS, self.batch_size) // n_dev) * n_dev
+
+    def _screen(
+        self,
+        evaluate: Callable[..., tuple[dict[str, jax.Array], jax.Array]],
+        n: int,
+        prepared: _PreparedSamplerModel,
+        data: Any,
+        top_k: int | None,
+    ) -> tuple[dict[str, jax.Array], jax.Array]:
+        """``evaluate()``, with ``skip_negligible_samples`` applied where it can help.
+
+        ``evaluate`` returns ``n`` rows and their log-likelihoods, or with
+        ``upper_bound=True`` upper bounds on them.
+        """
+        if not (
+            self.skip_negligible_samples
+            and _integrates_correction(prepared.model)
+            and n > 2 * max(self._screen_rows, top_k or 0)
+            # With nothing to sample there is one likelihood, evaluated exactly.
+            and any(self._expected_prior_keys(prepared))
+        ):
+            return evaluate()
+        rows, bounds = evaluate(upper_bound=True)
+        return rows, self._evaluate_screened(prepared, rows, bounds, data, top_k)
+
+    def _evaluate_screened(
+        self,
+        prepared: _PreparedSamplerModel,
+        rows: dict[str, jax.Array],
+        bounds: jax.Array,
+        data: Any,
+        top_k: int | None,
+    ) -> jax.Array:
+        """Log-likelihood of each row, or ``-inf`` if ``bounds`` shows it is negligible.
+
+        The rows with the largest bounds are evaluated first. The best of them sets a
+        floor, and then every row whose bound reaches it is evaluated (spec
+        §Algorithm). Rows are selected on the host and gathered at one fixed length,
+        so this compiles once however many rows are kept.
+        """
+        size = self._screen_rows
+        upper = np.asarray(bounds)
+        ln_l = np.full_like(upper, -np.inf)
+
+        def evaluate(idx: np.ndarray) -> None:
+            padded = np.resize(idx, -(-idx.size // size) * size)
+            for chunk in padded.reshape(-1, size):
+                ln_l[chunk] = self._evaluate_log_likelihoods_one_batch(
+                    prepared.model,
+                    {k: v[chunk] for k, v in rows.items()},
+                    prepared.effective_linear_prior or {},
+                    prepared.effective_marginalized_names,
+                    data,
+                )
+
+        n_first = -(-max(size, top_k or 0) // size) * size
+        first = np.asarray(_top_k_indices(bounds, n_first))
+        evaluate(first)
+        best = np.sort(np.where(np.isfinite(ln_l[first]), ln_l[first], -np.inf))[::-1]
+        # The floor is -inf, which keeps every row, if too few of these are finite.
+        floor = min(best[0] - _SCREEN_MARGIN, best[(top_k or 1) - 1])
+        # A NaN or infinite bound says nothing about its row. The 1e-3 covers the
+        # quadrature error of the exact value, up to 1e-4.
+        keep = ~np.isfinite(upper) | (upper + 1e-3 >= floor)
+        if 2 * np.count_nonzero(keep) > upper.size:
+            return self._evaluate_flat(prepared, rows, data)[1]
+        keep[first] = False
+        evaluate(np.flatnonzero(keep))
+        return jax.device_put(ln_l)
 
     def _evaluate_from_hdf5(
         self,
@@ -2090,14 +2186,21 @@ class RejectionSampler(AbstractSampler):
                     )
                     for k in expected_keys
                 }
-                ln_lik = self._evaluate_log_likelihoods_one_batch(
-                    prepared.model,
-                    batch,
-                    prepared.effective_linear_prior or {},
-                    prepared.effective_marginalized_names,
-                    data,
-                )
-                return i, {k: v[:actual] for k, v in batch.items()}, ln_lik[:actual]
+
+                def evaluate_batch(
+                    **kwargs: bool,
+                ) -> tuple[dict[str, jax.Array], jax.Array]:
+                    ln_lik = self._evaluate_log_likelihoods_one_batch(
+                        prepared.model,
+                        batch,
+                        prepared.effective_linear_prior or {},
+                        prepared.effective_marginalized_names,
+                        data,
+                        **kwargs,
+                    )
+                    return {k: v[:actual] for k, v in batch.items()}, ln_lik[:actual]
+
+                return i, *self._screen(evaluate_batch, actual, prepared, data, top_k)
 
             stream = _LibraryStream(top_k=top_k, ignore_non_finite=ignore_non_finite)
             return stream.fold(
@@ -2116,11 +2219,14 @@ class RejectionSampler(AbstractSampler):
         # data is correlated with the (polymorphic) model and is dispatched
         # through model.log_prob; the static type cannot be narrowed here.
         data: Any,
+        *,
+        upper_bound: bool = False,
     ) -> tuple[dict[str, jax.Array], jax.Array]:
         """Sample prior and evaluate likelihoods in batches.
 
         The model's ``log_prob`` is called either in auto mode or with the
-        sampler-resolved ``marginalized_names`` override.
+        sampler-resolved ``marginalized_names`` override. ``upper_bound`` is
+        ``log_prob``'s.
         """
         prior = self.prior
 
@@ -2159,7 +2265,12 @@ class RejectionSampler(AbstractSampler):
             return {}, jnp.full(n_prior_samples, ln_l)
 
         ln_likelihoods = self._evaluate_log_likelihoods_batched(
-            model, prior_samples, eff_linear, marginalize_names, data
+            model,
+            prior_samples,
+            eff_linear,
+            marginalize_names,
+            data,
+            upper_bound=upper_bound,
         )
 
         trimmed = {k: prior_samples[k][:n_prior_samples] for k in prior_samples}
@@ -2175,6 +2286,8 @@ class RejectionSampler(AbstractSampler):
         # data is correlated with the (polymorphic) model and is dispatched
         # through model.log_prob; the static type cannot be narrowed here.
         data: Any,
+        *,
+        upper_bound: bool = False,
     ) -> jax.Array:
         """Evaluate the marginal log-likelihood for a pre-sampled prior dict.
 
@@ -2210,7 +2323,12 @@ class RejectionSampler(AbstractSampler):
             batch = {k: batched[k][i] for k in model_keys}
             return acc.at[i].set(
                 self._evaluate_log_likelihoods_one_batch(
-                    model, batch, eff_linear, marginalize_names, data
+                    model,
+                    batch,
+                    eff_linear,
+                    marginalize_names,
+                    data,
+                    upper_bound=upper_bound,
                 )
             )
 
@@ -2227,6 +2345,8 @@ class RejectionSampler(AbstractSampler):
         eff_linear: dict[str, Any],
         marginalize_names: "tuple[str, ...] | None",
         data: Any,
+        *,
+        upper_bound: bool = False,
     ) -> jax.Array:
         """Evaluate ``model.log_prob`` over a single batch of prior samples.
 
@@ -2250,6 +2370,7 @@ class RejectionSampler(AbstractSampler):
                     data,
                     linear_priors=eff_linear or None,
                     marginalized_names=marginalize_names,
+                    upper_bound=upper_bound,
                 ),
                 wrapped,
                 _LIKELIHOOD_CHUNK,

@@ -1653,3 +1653,13 @@ def test_v020_pickles_keep_their_prior():
     for prior in ("exact", "gaussian"):
         p = ThieleInnesAstrometry(orientation_prior=prior)
         assert pickle.loads(pickle.dumps(p)) == p  # noqa: S301
+
+    # Nor did its sampler have skip_negligible_samples, which it gets switched on.
+    prior = hm.HarvPrior({"period": dist.Uniform(10.0, 100.0)}, PRIORS)
+    sampler = RejectionSampler(prior, _model())
+    del sampler.__dict__["skip_negligible_samples"]
+    old_sampler = pickle.loads(pickle.dumps(sampler))  # noqa: S301
+    assert "skip_negligible_samples" not in vars(old_sampler)
+    # tree.map: the sampler is a pytree argument of its own jitted methods.
+    for s in (old_sampler, jax.tree.map(lambda x: x, old_sampler)):
+        assert s.skip_negligible_samples is True
