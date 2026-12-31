@@ -1,6 +1,8 @@
 """``periodogram`` reuses its compiled kernel across calls of the same shapes."""
 
 import dataclasses
+import gc
+import weakref
 from typing import Any
 
 import jax
@@ -115,7 +117,7 @@ def test_grids_of_one_padded_size_share_a_kernel(case, count_compiles):
     whole = hp.periodogram(data, grid, n_terms=1, **kwargs())
     with count_compiles() as compiles:
         part = hp.periodogram(data, grid[:40], n_terms=1, **kwargs())
-    assert "jit(_scan_ln_likelihood)" not in compiles.names
+    assert "jit(scan_kernel)" not in compiles.names
     assert part.delta_ln_likelihood.shape == (40,)
     np.testing.assert_allclose(
         part.delta_ln_likelihood, whole.delta_ln_likelihood[:40], rtol=1e-12
@@ -148,8 +150,29 @@ def test_padding_under_user_transforms(monkeypatch):
     assert sizes == [1, 32, 1, 20, 1, 32]
 
 
+def test_kernels_of_discarded_functions_are_freed():
+    """A loop that defines a prior function per call must not keep them all."""
+
+    def scan() -> weakref.ref:
+        def v_sys(params: dict[str, Any]) -> QD:
+            return QD(dist.Normal(0.0, 50.0), "km/s")
+
+        prior = _rv_prior(sigma_amp=Q(30.0, "km/s"), v_sys=v_sys)
+        hp.periodogram(_rv(1), GRID, n_terms=1, prior=prior)
+        return weakref.ref(v_sys)
+
+    ref = scan()
+    gc.collect()
+    assert ref() is not None  # kept for reuse, by the bounded cache alone
+    core._scan_kernel.cache_clear()
+    gc.collect()
+    assert ref() is None
+    assert core._scan_kernel.cache_info().maxsize is not None
+
+
 def _amplitude_prior(params: dict[str, Any]) -> QD:
-    return QD(dist.Normal(0.0, params["scale"]), "km/s")
+    # The negative power fails on an integer array.
+    return QD(dist.Normal(0.0, 1 / params["scale"] ** -1), "km/s")
 
 
 @pytest.mark.parametrize("number", [float, int])

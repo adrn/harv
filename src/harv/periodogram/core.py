@@ -34,7 +34,7 @@ __all__ = ("PeriodogramResult", "periodogram")
 
 import functools
 import warnings
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import KW_ONLY
 from typing import TYPE_CHECKING, Any, Literal, cast, final
 
@@ -244,15 +244,16 @@ def _nl(
 
 
 def _numbers_to_arrays(tree: Any) -> Any:
-    """*tree* with its Python float and int leaves as arrays.
+    """*tree* with its Python float and int leaves as floating-point arrays.
 
-    ``eqx.filter_jit`` treats a Python number as static, so each new value would
-    compile a new kernel. Bools stay: they are flags, not values.
+    A Python number is static, so each new value would compile a new kernel. Ints
+    become floats because JAX has no negative powers of integer arrays. Bools stay:
+    they are flags, not values.
     """
 
     def convert(x: Any) -> Any:
         is_number = isinstance(x, float | int) and not isinstance(x, bool)
-        return jnp.asarray(x) if is_number else x
+        return jnp.asarray(x, dtype=float) if is_number else x
 
     return jax.tree.map(convert, tree)
 
@@ -454,7 +455,31 @@ def _resolve_linear_priors(
     }
 
 
-@eqx.filter_jit
+@functools.lru_cache(maxsize=32)
+def _scan_kernel(static: tuple[Any, ...], treedef: Any) -> Callable[..., NFloatArray]:
+    """:func:`_scan_ln_likelihood` compiled for its non-array arguments.
+
+    A bounded cache, not a module-level ``eqx.filter_jit``: that would keep the
+    kernels (3.5 MB) of every prior function a loop over sources defines anew.
+    """
+
+    @jax.jit
+    def scan_kernel(arrays: tuple[Any, ...]) -> NFloatArray:
+        model, dataset, linear_priors, p_vals, period_unit, fixed = eqx.combine(
+            arrays, jax.tree.unflatten(treedef, static)
+        )
+
+        def lnl_at(p: jax.Array) -> jax.Array:
+            values = _nl(p, period_unit, fixed)
+            if linear_priors is None:
+                return model._log_prob_profile(values, dataset)
+            return model.log_prob(values, dataset, linear_priors=linear_priors)
+
+        return _vmap_corrected(model, lnl_at, p_vals, _LIKELIHOOD_CHUNK)
+
+    return scan_kernel
+
+
 def _scan_ln_likelihood(
     model: "AbstractComponentModel",
     dataset: AbstractData,
@@ -468,14 +493,11 @@ def _scan_ln_likelihood(
     Everything it reads is an argument, so that calls with the same shapes share
     one compiled kernel. A function defined per call would compile every time.
     """
-
-    def lnl_at(p: jax.Array) -> jax.Array:
-        values = _nl(p, period_unit, fixed)
-        if linear_priors is None:
-            return model._log_prob_profile(values, dataset)
-        return model.log_prob(values, dataset, linear_priors=linear_priors)
-
-    return _vmap_corrected(model, lnl_at, p_vals, _LIKELIHOOD_CHUNK)
+    arrays, rest = eqx.partition(
+        (model, dataset, linear_priors, p_vals, period_unit, fixed), eqx.is_array
+    )
+    static, treedef = jax.tree.flatten(rest)
+    return _scan_kernel(tuple(static), treedef)(arrays)
 
 
 def _dataset_delta_lnl(

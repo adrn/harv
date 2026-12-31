@@ -4918,8 +4918,10 @@ Callable priors and the `kernel_builder` of a `GP` extension must be hashable, p
 JAX-traceable functions, because they are traced once and reused. A later change to a
 global or attribute they read is silently ignored (pass changing values through
 `prior_params`, or `fixed_params` for a `kernel_builder`), and they must not branch in
-Python on `prior_params`, `fixed_params`, or their own array or `Quantity` fields. A
-function defined anew for every call compiles every time.
+Python on `prior_params`, `fixed_params`, or their own array or `Quantity` fields.
+Python numbers in these two reach them as floating-point arrays. A function defined
+anew for every call compiles every time. Only the 32 most recently used kernels are
+kept, so such a loop does not run out of memory.
 
 **`jax.jit` / `jax.vmap` over sources.** `periodogram` is traceable, and
 `jax.vmap` over a batched data pytree gives one periodogram per source, in
