@@ -406,10 +406,8 @@ class TestJointCorrelation:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             _warn_block_correlation(
-                joint, {"period_b": jnp.array([period_b])},
-                self._split(data["astro"]),
-                lambda s: values | {"period_b": Q(s["period_b"], "day")},
-                self.PRIORS, None,
+                joint, jax.tree.map(jnp.atleast_1d, values),
+                self._split(data["astro"]), self.PRIORS, None,
             )  # fmt: skip
         assert bool(caught) == (float(expected) > BLOCK_CORRELATION_WARNING)
 

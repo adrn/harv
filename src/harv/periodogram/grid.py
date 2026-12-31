@@ -40,7 +40,10 @@ def frequency_grid(
        of deriving the grid size from each source's baseline. Giving all three
        also makes this call data-independent and so safe under ``jax.jit`` /
        ``jax.vmap``; a grid whose size comes from the data cannot be traced,
-       since ``n_grid`` is then an output *shape*.
+       since ``n_grid`` is then an output *shape*. In
+       :func:`~harv.periodogram.periodogram`, grids of similar size share the
+       compiled likelihood, but each new size still compiles a few small
+       operations, which stay in memory (about 2 MB).
 
     Parameters
     ----------

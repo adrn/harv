@@ -213,9 +213,8 @@ of systems that fell outside the narrower range.
 Selection policy
 : Instead of doing rejection sampling, we recommend passing `top_k=k` (the number of rows
 to keep) to `RejectionSampler.run` for population work. It returns a fixed number of rows per source, so
-results form a rectangular table and the `jax.vmap` over the conditional-linear solve is
-traced once instead of once per distinct acceptance count. And one can always
-post-process the `top_k` output to get the same results as rejection sampling.
+results form a rectangular table. And one can always post-process the `top_k` output to
+get the same results as rejection sampling.
 
 
 ## Making it right

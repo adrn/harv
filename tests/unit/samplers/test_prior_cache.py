@@ -29,6 +29,7 @@ from harv.models import AlongScanAstrometryModel, JointModel, RVModel
 from harv.models.extensions import Jitter
 from harv.models.priors import HarvPrior, default_sb2_prior
 from harv.samplers import RejectionSampler, Samples, make_prior_cache
+from harv.samplers.rejection import _subsample_indices
 
 
 def _rv_data(n: int = 6, *, seed: int = 0) -> RVData:
@@ -468,7 +469,7 @@ class TestRunWithSamplesFromHdf5:
         )
 
     def test_max_posterior_samples_keeps_the_same_rows(self, tmp_path: Path):
-        """Trimming the candidates on the host picks the device-side subset."""
+        """The stream's trim picks the rows that trimming its full output would."""
         prior = _rv_prior()
         sampler = RejectionSampler(prior, RVModel(), batch_size=200)
         path = tmp_path / "cache.h5"
@@ -479,7 +480,7 @@ class TestRunWithSamplesFromHdf5:
             _rv_data(), path, key=key, max_posterior_samples=3
         )
         assert full.n_samples > 3
-        idx = jr.choice(jr.fold_in(key, 3), full.n_samples, (3,), replace=False)
+        idx = _subsample_indices(key, full.n_samples, 3)
         np.testing.assert_array_equal(capped["period"].value, full["period"].value[idx])
 
     # 600 > batch_size: the first batches are kept whole before any pruning.

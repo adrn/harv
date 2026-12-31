@@ -6,8 +6,8 @@ __all__ = (
     "stack_datasets",
 )
 
-from dataclasses import fields
-from typing import TYPE_CHECKING, cast
+from dataclasses import fields, replace
+from typing import TYPE_CHECKING, Any, cast
 
 import equinox as eqx
 import jax
@@ -16,7 +16,7 @@ from unxt import Q, ustrip
 
 from harv.custom_types import ScalarQTime
 
-from .datasets import AbstractData
+from .datasets import AbstractData, AlongScanAstrometryData
 
 if TYPE_CHECKING:
     from unxt import AbstractQuantity
@@ -78,6 +78,37 @@ def _check_shared_static(datasets: dict[str, AbstractData], name: str) -> None:
             "apply with_perspective_correction to all of them with one time_ref."
         )
         raise ValueError(msg)
+
+
+def _drop_reference[T](data: T) -> T:
+    """*data* (a dataset or a container) with ``reference=None``.
+
+    ``reference`` is static and differs between sources, so under ``jax.jit`` each
+    new value compiles again, yet no model reads it. ``perspective_epoch`` is static
+    too but stays: few data are corrected, and an extension may use its value. Only
+    for data about to enter a jitted likelihood.
+
+    Examples
+    --------
+    >>> from unxt import Q
+    >>> from harv import AlongScanAstrometryData
+    >>> data = AlongScanAstrometryData(
+    ...     time=Q([0.0], "day"), al_position=Q([0.0], "mas"),
+    ...     al_position_err=Q([0.1], "mas"), scan_angle=Q([0.0], "rad"),
+    ...     parallax_factor=jnp.array([0.0]), reference=(10.0, 20.0),
+    ... )
+    >>> _drop_reference(data).reference is None
+    True
+    """
+
+    def drop(d: Any) -> Any:
+        if not isinstance(d, AlongScanAstrometryData):
+            return d
+        return replace(d, reference=None)
+
+    return jax.tree.map(
+        drop, data, is_leaf=lambda d: isinstance(d, AlongScanAstrometryData)
+    )
 
 
 def _synchronize_time_refs(

@@ -62,6 +62,7 @@ from harv.models.priors.callables import (
     PeriodDependentSemiMajorAxisPrior,
 )
 from harv.models.rv import RVModel
+from harv.samplers import rejection
 from harv.samplers.numpyro import _build_extra_numpyro_model
 from harv.samplers.rejection import _warn_block_correlation
 from harv.simulate import simulate_gaia_epoch_astrometry, simulate_rv_sb1_data
@@ -880,7 +881,42 @@ def test_correlation_warning_looks_at_every_chain():
 
     model = Model(parameterization=TI, extensions=(KeplerianCompanion(TI, name="b"),))
     with pytest.warns(UserWarning, match=r"0\.90"):
-        _warn_block_correlation(model, {"rho": rho}, data, lambda s: s, {}, None)
+        _warn_block_correlation(model, {"rho": rho}, data, {}, None)
+
+
+@pytest.mark.filterwarnings("ignore:Corrected linear blocks:UserWarning")
+def test_correlation_check_compiles_once(count_compiles):
+    """The number of accepted samples changes with every dataset."""
+    data, values = _sim_astro(600.0, 0.5, 2500.0, 3.0)
+    model, priors = _astro_model(), _astro_priors()
+    few, many = (
+        jax.tree.map(lambda v, n=n: jnp.full(n, v), values | {"parallax": PLX})
+        for n in (100, 300)
+    )
+    _warn_block_correlation(model, few, data, priors, None)
+    with count_compiles() as compiles:
+        _warn_block_correlation(model, many, data, priors, None)
+    assert compiles.count == 0
+
+
+def test_correlation_check_takes_an_unhashable_prior(monkeypatch):
+    """NUTS allows one, so the check must not fail after the chains have run."""
+
+    @dataclasses.dataclass  # eq without frozen: no hash
+    class Unhashable:
+        sigma: float
+
+        def __call__(self, params):
+            del params
+            return dist.Normal(0.0, self.sigma)
+
+    data, values = _sim_astro(600.0, 0.5, 2500.0, 3.0)
+    rows = jax.tree.map(lambda v: jnp.full(3, v), values | {"parallax": PLX})
+    model, priors = _astro_model(), _astro_priors() | {"ra0": Unhashable(100.0)}
+    # Any correlation warns, which shows that it was computed.
+    monkeypatch.setattr(rejection, "BLOCK_CORRELATION_WARNING", -1.0)
+    with pytest.warns(UserWarning, match="Corrected linear blocks"):
+        _warn_block_correlation(model, rows, data, priors, None, jit_per_call=True)
 
 
 def test_null_model_drops_every_companion():
@@ -909,16 +945,8 @@ def test_null_model_drops_every_companion():
 def test_correlation_warning_skips_an_empty_run():
     """Zero accepted samples: length-0 arrays, no zero-size reduction."""
     data, values = _sim_astro(600.0, 0.5, 2500.0, 3.0)
-    empty = {k: jnp.zeros(0) for k in (*values, "parallax")}
-
-    def wrap(s):
-        return {
-            **s,
-            "period": Q(s["period"], "day"),
-            "period_b": Q(s["period_b"], "day"),
-        }
-
-    _warn_block_correlation(_astro_model(), empty, data, wrap, _astro_priors(), None)
+    empty = jax.tree.map(lambda _: jnp.zeros(0), values | {"parallax": PLX})
+    _warn_block_correlation(_astro_model(), empty, data, _astro_priors(), None)
 
 
 def test_companion_exact_prior_needs_linear_priors():

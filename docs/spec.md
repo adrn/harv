@@ -3209,16 +3209,19 @@ single component model, or `dict[component_name, tuple[Extension, ...]]` for a
 
 1. **Cap** (rejection only). If `max_posterior_samples` is set and more than
    that many samples were accepted, randomly subsample to
-   `max_posterior_samples` via `jax.random.choice(..., replace=False)`. This
-   happens *before* linear-parameter sampling so the `jax.vmap` shape in step 5
-   is stable across calls — important for population-scale loops where the same
-   sampler is reused over many datasets. The `top_k` policy makes that shape
-   static by construction and so needs no equivalent step.
+   `max_posterior_samples` without replacement, with a NumPy generator seeded
+   from `key`. This happens *before* linear-parameter sampling, so that step 5
+   only draws for the rows that are kept.
 
 1. **Linear parameter sampling.** For each (kept) accepted nonlinear sample,
    call `model.sample_conditional_linear(values, data, key=key)` to draw the marginalized
    linear parameters from their conditional posterior, honoring the sampler's
-   `marginalized_names` override when present.
+   `marginalized_names` override when present. The rows are padded, by repeating
+   them, to the next power of two (above 4096, the next multiple of 4096), but not
+   beyond `top_k`, `max_posterior_samples` or `n_requested_samples`, and the padding
+   is dropped afterwards. So a new accepted count compiles only when its
+   padded length is new, which matters for population-scale loops that reuse one
+   sampler over many datasets. Padding does not change the draws.
 
 1. **Return** a `Samples` object.
 
@@ -3244,7 +3247,10 @@ at each evaluation. It is validated at the entry point: a single-component model
 requires an `AbstractData` subclass (`RVData`, `AlongScanAstrometryData`); a `JointModel`
 requires an `AbstractDatasetContainer` (`SystemData`, `SourceData`) keyed by
 component name (e.g. `SourceData(rv=rv_data, astro=astro_data)`). Passing a bare
-`dict` or any other object raises `TypeError`.
+`dict` or any other object raises `TypeError`. After validation, `run` and
+`run_with_samples` give models and extensions the data with `reference=None`, as
+`periodogram` does: it is static, so each source's own value would compile again.
+`perspective_epoch` is kept, so each new epoch compiles.
 
 - `n_requested_samples` -- when set, draw the library in doubling chunks and
   stop as soon as this many samples are accepted, returning exactly this many;
@@ -3302,8 +3308,8 @@ draws and keeps only a running summary between chunks:
   always passes (`u < 1`). After the last chunk the kept rows are exactly the
   rows the same test accepts against the overall maximum, in library order, and
   a non-finite maximum accepts nothing. `max_posterior_samples` then subsamples
-  this set with the same `jax.random.choice` call as the unchunked path, but
-  on the host, so only the rows it keeps are copied to the device.
+  this set with the same `_subsample_indices` call as the unchunked path, so
+  only the rows it keeps are copied to the device.
 
 The results are exact for the library drawn, but the library is a different
 draw. Chunk `i` takes its prior draws from `jax.random.fold_in(sample_key, i)`
@@ -3462,12 +3468,10 @@ number of rows so the results form a rectangular table. `top_k=k` provides that
 by keeping the `k` highest-importance-weight prior draws *with their weights*
 instead of accept/rejecting.
 
-The output shape is static in `k`, which removes the recompile-per-acceptance-count
-problem at its source: the boolean rejection mask forces a device→host sync and a
-fresh trace of the per-sample conditional Gaussian solve for every distinct
-acceptance count, which `max_posterior_samples` only works around. A `top_k`
-gather is by index, so the `jax.vmap` in the linear-parameter step sees one shape
-forever.
+The output shape is static in `k`: a `top_k` gather is by index, so the `jax.vmap`
+in the linear-parameter step sees one shape forever. Rejection has to bring its
+boolean mask to the host and pad the accepted rows (§Algorithm, step 5), so it
+still compiles once for each new padded length.
 
 `top_k` forces `return_logprobs=True` and `return_evidence_stats=True`, because
 `Samples["weight"]` is reconstructed from `ln_likelihood` plus the `ln_Z_int` and
@@ -4899,6 +4903,25 @@ base model is period-dependent), `time_span`, `time_ref`, optional
 `1/frequency`), `max_period()` (the period with the highest non-NaN
 `delta_ln_likelihood`; NaN if all are NaN, so it stays traceable), and
 `plot(ax=None, x="period" | "frequency")`.
+
+**Repeated scans compile once.** Calls with the same model, prior types and
+array shapes reuse one compiled kernel, whatever the values of the data, prior
+scales, `prior_params` and `fixed_params`. Grids of similar length share it too: the
+trial periods are padded, by repeating the last one, to the next power of two (above
+4096, the next multiple of 4096), and the result is trimmed. Inside a caller's
+`jax.jit`, which compiles for the grid's own length anyway, nothing is padded. Models
+and extensions are given the data with `reference=None`: it is static, so each
+source's own value would compile again. `perspective_epoch` is static too but is
+kept, because an extension may use its value, so each new epoch compiles.
+
+Callable priors and the `kernel_builder` of a `GP` extension must be hashable, pure
+JAX-traceable functions, because they are traced once and reused. A later change to a
+global or attribute they read is silently ignored (pass changing values through
+`prior_params`, or `fixed_params` for a `kernel_builder`), and they must not branch in
+Python on `prior_params`, `fixed_params`, or their own array or `Quantity` fields.
+Python numbers in these two reach them as floating-point arrays. A function defined
+anew for every call compiles every time. Only the 32 most recently used kernels are
+kept, so such a loop does not run out of memory.
 
 **`jax.jit` / `jax.vmap` over sources.** `periodogram` is traceable, and
 `jax.vmap` over a batched data pytree gives one periodogram per source, in

@@ -67,6 +67,24 @@ def _true_anomaly_at_data(
     return ustrip(AllowValue, "", sin_f), ustrip(AllowValue, "", cos_f)
 
 
+def _padded_size(n: int) -> int:
+    """Length that ``n`` rows are padded to, so that few lengths ever compile.
+
+    For rows whose number differs between datasets. The next power of two up to
+    4096, then the next multiple of 4096: a power of two could double the cost of
+    many rows, each expensive with the exact Thiele-Innes prior.
+
+    Examples
+    --------
+    >>> from harv.models._helpers import _padded_size
+    >>> [_padded_size(n) for n in (0, 1, 5, 4096, 4097, 9000)]
+    [1, 1, 8, 4096, 8192, 12288]
+    """
+    if n > 4096:
+        return -(-n // 4096) * 4096
+    return 1 << max(n - 1, 0).bit_length()
+
+
 # Rows per chunk in _vmap_corrected: about 0.25 GB each for one Thiele-Innes orbit.
 _LIKELIHOOD_CHUNK = 10_000
 _DRAW_CHUNK = 1_000

@@ -1537,11 +1537,11 @@ class NumpyroSampler(AbstractSampler):
         if not use_mean:  # one warning per run, not per MAP refinement
             _warn_block_correlation(
                 model,
-                filtered,
+                _wrap(filtered),
                 data,
-                _wrap,
                 effective_linear_prior,
                 effective_marginalized_names,
+                jit_per_call=True,
             )
 
         def _sample_one(

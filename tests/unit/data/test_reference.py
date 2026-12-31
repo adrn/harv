@@ -4,6 +4,10 @@ Covers ``AlongScanAstrometryData.reference`` / ``with_reference`` and the
 shared-reference rules in ``SourceData`` and ``stack_datasets`` (not ``SystemData``).
 """
 
+import dataclasses
+
+import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -11,6 +15,7 @@ from unxt import Q, ustrip
 
 import harv
 from harv.data import AlongScanAstrometryData, SystemData, stack_datasets
+from harv.data.helpers import _drop_reference
 
 MAS = np.radians(1 / 3.6e6)
 
@@ -176,3 +181,35 @@ def test_with_reference_refuses_perspective_corrected_data():
     )
     with pytest.raises(ValueError, match="before with_perspective_correction"):
         corrected.with_reference(10.0, 1.0 / 3600)
+
+
+@pytest.mark.parametrize("epoch", [None, 2457000.0])
+def test_drop_reference(epoch):
+    """Two sources become equal but for their arrays, inside containers too."""
+
+    def data(ra):
+        d = _data(np.full(3, ra), np.zeros(3), (ra, 0.0))
+        return dataclasses.replace(d, perspective_epoch=epoch)
+
+    def binary(ra):
+        return SystemData(a=data(ra), b=data(ra + 1.0))
+
+    for make in (data, binary):
+        one, two = make(10.0), make(20.0)
+        assert jax.tree.structure(one) != jax.tree.structure(two)
+        stripped = _drop_reference(one)
+        assert type(stripped) is type(one)
+        assert jax.tree.structure(stripped) == jax.tree.structure(_drop_reference(two))
+        # The arrays pass through, traced ones included.
+        for got in (stripped, jax.jit(_drop_reference)(one)):
+            for x, y in zip(jax.tree.leaves(got), jax.tree.leaves(one), strict=True):
+                np.testing.assert_array_equal(x, y)
+
+    d = _drop_reference(data(10.0))
+    assert d.reference is None
+    # An extension may use the epoch's value, so dropping it would be silently wrong.
+    assert d.perspective_epoch == epoch
+
+
+def test_drop_reference_passes_other_data_through(rv_data):
+    assert eqx.tree_equal(_drop_reference(rv_data), rv_data)

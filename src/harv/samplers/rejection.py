@@ -23,6 +23,7 @@ from unxt import AbstractQuantity, Q
 from unxt.quantity import ustrip
 
 from harv.data.containers import InputData
+from harv.data.helpers import _drop_reference
 from harv.distributions import JointPrior, QuantityDistribution
 from harv.models._helpers import (
     _DRAW_CHUNK,
@@ -30,6 +31,7 @@ from harv.models._helpers import (
     LinearRole,
     _evaluate_nonlinear_log_prior,
     _nonlinear_unit,
+    _padded_size,
     _unwrap_dist,
     _vmap_corrected,
     classify_linear_prior,
@@ -173,46 +175,70 @@ def _with_linear_units(
 _N_CORRELATION_CHECK = 256
 
 
+def _rows_block_correlation_impl(
+    model: AbstractComponentModel | JointModel,
+    values: dict[str, Any],
+    data: Any,
+    linear_priors: dict[str, Any],
+    marginalized_names: tuple[str, ...] | None,
+) -> jax.Array:
+    """Largest ``corrected_block_correlation`` over the rows of ``values``."""
+    return jnp.max(
+        jax.vmap(
+            lambda row: model.corrected_block_correlation(
+                row,
+                data,
+                linear_priors=linear_priors,
+                marginalized_names=marginalized_names,
+            )
+        )(values)
+    )
+
+
+_rows_block_correlation = eqx.filter_jit(_rows_block_correlation_impl)
+
+
 def _warn_block_correlation(
     model: AbstractComponentModel | JointModel,
-    samples: dict[str, jax.Array],
+    values: dict[str, Any],
     data: Any,
-    wrap: Any,
     linear_priors: dict[str, Any] | None,
     marginalized_names: tuple[str, ...] | None,
+    *,
+    jit_per_call: bool = False,
 ) -> None:
     """Warn once when corrected linear blocks are correlated in the posterior.
 
     With several exactly-corrected blocks (e.g. a ``KeplerianCompanion``'s and the
     model's own Thiele-Innes constants) the prior correction is factorized, which is
     approximate when the blocks are correlated (spec §`KeplerianCompanion`).
-    ``wrap`` maps one raw sample to the values ``log_prob`` takes. A no-op for fewer
+    ``values`` holds what ``log_prob`` takes, one row per sample. A no-op for fewer
     than two blocks in one component (on the joint path, one component declares all).
+
+    ``jit_per_call`` compiles on every call, for a callable prior that cannot be a jit
+    argument: unhashable, or branching in Python on an array field.
     """
     components = (
         tuple(model.components.values()) if isinstance(model, JointModel) else (model,)
     )
     if (
         max(len(c._correction_hooks()) for c in components) < 2
-        or not samples
-        or next(iter(samples.values())).shape[0] == 0
+        or not values
+        or next(iter(values.values())).shape[0] == 0
     ):
         return
     # Evenly spaced, not the first rows: MCMC chains are concatenated.
-    n = next(iter(samples.values())).shape[0]
-    rows = np.linspace(0, n - 1, min(n, _N_CORRELATION_CHECK)).astype(int)
-    subset = {k: v[rows] for k, v in samples.items()}
-    rho = eqx.filter_jit(
-        jax.vmap(
-            lambda s: model.corrected_block_correlation(
-                wrap(s),
-                data,
-                linear_priors=linear_priors or {},
-                marginalized_names=marginalized_names,
-            )
-        )
-    )(subset)
-    rho_max = float(jnp.max(rho))
+    # Always as many rows, repeated if there are fewer, and picked on the host: the
+    # sample count differs between datasets, and each new shape would compile.
+    n = next(iter(values.values())).shape[0]
+    rows = np.linspace(0, n - 1, _N_CORRELATION_CHECK).astype(int)
+    subset = jax.tree.map(lambda v: np.asarray(v)[rows], values)
+    args = (data, linear_priors or {}, marginalized_names)
+    rho_max = float(
+        eqx.filter_jit(lambda v: _rows_block_correlation_impl(model, v, *args))(subset)
+        if jit_per_call
+        else _rows_block_correlation(model, subset, *args)
+    )
     if rho_max > BLOCK_CORRELATION_WARNING:
         warnings.warn(
             f"Corrected linear blocks (e.g. a KeplerianCompanion's Thiele-Innes "
@@ -400,13 +426,13 @@ _accept_mask = jax.jit(_accept_mask_impl)
 
 def _subsample_indices(
     key: jax.Array, n_accepted: int, max_posterior_samples: int | None
-) -> jax.Array | None:
+) -> np.ndarray | None:
     """Indices of the ``max_posterior_samples`` subsample, or ``None`` to keep all.
 
     One definition for both places that trim, so they pick the same rows:
-    ``RejectionSampler._select_posterior_samples`` on device, and
-    :meth:`_LibraryStream.selected` on host candidates before they are copied
-    to the device.
+    ``RejectionSampler._select_posterior_samples`` and
+    :meth:`_LibraryStream.selected`. Drawn with NumPy, seeded from ``key``:
+    ``jax.random.choice`` compiles for every new ``n_accepted``.
 
     Examples
     --------
@@ -419,9 +445,30 @@ def _subsample_indices(
     """
     if max_posterior_samples is None or n_accepted <= max_posterior_samples:
         return None
-    return jr.choice(
-        jr.fold_in(key, 3), n_accepted, shape=(max_posterior_samples,), replace=False
+    seed = np.asarray(jr.key_data(jr.fold_in(key, 3)))
+    return np.random.default_rng(seed).choice(
+        n_accepted, max_posterior_samples, replace=False
     )
+
+
+def _resize_rows(values: jax.Array, n: int) -> jax.Array:
+    """The first ``n`` rows of ``values``, which repeat if there are fewer.
+
+    Done on the host, where a new length compiles nothing (nor does ``device_put``,
+    unlike ``jnp.asarray``). Padding with real rows keeps every padded row valid
+    wherever the real ones are.
+
+    Examples
+    --------
+    >>> import jax.numpy as jnp
+    >>> from harv.samplers.rejection import _resize_rows
+    >>> rows = jnp.array([3.0, 4.0, 5.0])
+    >>> _resize_rows(rows, 4).tolist(), _resize_rows(rows, 2).tolist()
+    ([3.0, 4.0, 5.0, 3.0], [3.0, 4.0])
+    """
+    if values.shape[0] == n:
+        return values
+    return jax.device_put(np.resize(np.asarray(values), (n, *values.shape[1:])))
 
 
 def _pad_pow2(values: np.ndarray, fill: float) -> jax.Array:
@@ -467,8 +514,8 @@ def _gather(
     if jax.local_device_count() == 1:
         return prior_samples, ln_likelihoods
     return (
-        {k: jnp.asarray(jax.device_get(v)) for k, v in prior_samples.items()},
-        jnp.asarray(jax.device_get(ln_likelihoods)),
+        {k: jax.device_put(jax.device_get(v)) for k, v in prior_samples.items()},
+        jax.device_put(jax.device_get(ln_likelihoods)),
     )
 
 
@@ -721,13 +768,14 @@ class _LibraryStream(NamedTuple):
             idx = _subsample_indices(
                 cast("jax.Array", key), ll.size, max_posterior_samples
             )
-        pick = slice(None) if idx is None else np.asarray(idx)
+        pick = slice(None) if idx is None else idx
         # One column at a time, so only one is ever held twice on the host.
+        # device_put, not jnp.asarray, which compiles for each new length.
         rows = {
-            k: jnp.asarray(np.concatenate([c[0][k] for c in chunks])[pick])
+            k: jax.device_put(np.concatenate([c[0][k] for c in chunks])[pick])
             for k in chunks[0][0]
         }
-        return rows, jnp.asarray(ll[pick])
+        return rows, jax.device_put(ll[pick])
 
     @property
     def n_accepted(self) -> int:
@@ -1288,6 +1336,7 @@ class RejectionSampler(AbstractSampler):
         (50, True)
         """
         _validate_data(data, self.model)
+        data = _drop_reference(data)
         _validate_selection_policy(max_posterior_samples, top_k, n_requested_samples)
         cap = self.max_samples_in_memory
         if top_k is not None and cap is not None and top_k > cap:
@@ -1409,8 +1458,8 @@ class RejectionSampler(AbstractSampler):
         pass the rows a :class:`_LibraryStream` kept rather than the library,
         with its ``evidence_stats`` in place of the statistics computed from
         ``ln_likelihoods``. On the rejection path those rows are already the
-        accepted set, which ``rej_key=None`` says: only the
-        ``max_posterior_samples`` subsample is left to do.
+        accepted set, capped at ``max_posterior_samples``, which ``rej_key=None``
+        says.
 
         With ``n_requested_samples`` the rows are already the final ones; it
         only records ``metadata["n_prior_samples"]`` and warns if fewer than
@@ -1423,7 +1472,8 @@ class RejectionSampler(AbstractSampler):
         effective_marginalized_names = prepared.effective_marginalized_names
         linear_extension_names = prepared.linear_extension_names
 
-        if ignore_non_finite:
+        # A stream (which comes with its evidence_stats) has already done this.
+        if ignore_non_finite and evidence_stats is None:
             ln_likelihoods = jnp.where(
                 jnp.isfinite(ln_likelihoods), ln_likelihoods, -jnp.inf
             )
@@ -1442,6 +1492,10 @@ class RejectionSampler(AbstractSampler):
         # Rows are counted from the log-likelihoods: a model with nothing to sample
         # (e.g. the RV null model without jitter) has an empty sample dict.
         n_accepted = int(accepted_log_likelihood.shape[0])
+        # The per-row work below runs at a padded length, so that few lengths ever
+        # compile. A fixed output size needs no padding past it.
+        fixed_sizes = (top_k, max_posterior_samples, n_requested_samples)
+        size = min([_padded_size(n_accepted), *(n for n in fixed_sizes if n)])
         linear_samples = self._sample_linear_parameters(
             model,
             linear_key,
@@ -1450,15 +1504,15 @@ class RejectionSampler(AbstractSampler):
             data,
             effective_linear_prior,
             n_samples=n_accepted,
+            padded_size=size,
         )
 
         base_names = model._base_nonlinear_names()
         unit_priors = _unit_priors(self.prior, model)
         _warn_block_correlation(
             model,
-            accepted_nonlinear,
+            _wrap_unit_values(accepted_nonlinear, unit_priors, base_names),
             data,
-            lambda s: _wrap_unit_values(s, unit_priors, base_names),
             effective_linear_prior,
             effective_marginalized_names,
         )
@@ -1540,9 +1594,12 @@ class RejectionSampler(AbstractSampler):
         ln_prior_arr: jax.Array | None = None
         if return_logprobs or top_k is not None:
             ln_likelihood_arr = accepted_log_likelihood
+            padded = {k: _resize_rows(v, size) for k, v in accepted_nonlinear.items()}
             ln_prior_arr = (
-                _evaluate_nonlinear_log_prior(_all_nl_priors, accepted_nonlinear)
-                if accepted_nonlinear
+                _resize_rows(
+                    _evaluate_nonlinear_log_prior(_all_nl_priors, padded), n_accepted
+                )
+                if accepted_nonlinear and n_accepted
                 else jnp.zeros_like(accepted_log_likelihood)
             )
 
@@ -1584,8 +1641,8 @@ class RejectionSampler(AbstractSampler):
             Marginal log-likelihood per prior draw, shape ``(M,)``.
         rej_key : jax.Array | None
             Seeds the per-sample uniform draws of the rejection step. ``None``
-            when ``prior_samples`` are already the accepted rows (the streaming
-            paths); then only the ``max_posterior_samples`` cap applies.
+            when ``prior_samples`` are already the accepted rows, capped (the
+            streaming paths): they are returned as they are.
         key : jax.Array
             Seeds the ``max_posterior_samples`` subsample.
         max_posterior_samples : int | None
@@ -1624,26 +1681,20 @@ class RejectionSampler(AbstractSampler):
             )
 
         if rej_key is None:
-            accepted, accepted_ll = prior_samples, ln_likelihoods
-        else:
-            accepted_mask = self._rejection_step(rej_key, ln_likelihoods)
-            accepted = {k: v[accepted_mask] for k, v in prior_samples.items()}
-            accepted_ll = ln_likelihoods[accepted_mask]
+            return prior_samples, ln_likelihoods
 
-        # Trim to ``max_posterior_samples`` *before* the linear-parameter
-        # sampling step so the ``jax.vmap`` inside ``_sample_linear_parameters``
-        # sees a stable leading-axis shape across calls.  Without this, every
-        # distinct ``accepted_mask.sum()`` value triggers a fresh trace+compile
-        # in the per-sample conditional Gaussian solve, which becomes the
-        # bottleneck for population-scale loops (one ``run`` per star).
-        # ``top_k`` fixes that at the source, which is why the branch above
-        # needs no equivalent.
-        idx = _subsample_indices(key, int(accepted_ll.shape[0]), max_posterior_samples)
-        if idx is not None:
-            accepted = {k: v[idx] for k, v in accepted.items()}
-            accepted_ll = accepted_ll[idx]
-
-        return accepted, accepted_ll
+        idx = np.flatnonzero(self._rejection_step(rej_key, ln_likelihoods))
+        keep = _subsample_indices(key, idx.size, max_posterior_samples)
+        if keep is not None:
+            idx = idx[keep]
+        # The accepted count differs between datasets, and an eager gather compiles
+        # for each new length. So gather at a padded length, and trim on the host.
+        # (With nothing accepted, np.resize pads with zeros: row 0.)
+        padded = np.resize(idx, _padded_size(idx.size))
+        return (
+            {k: _resize_rows(v[padded], idx.size) for k, v in prior_samples.items()},
+            _resize_rows(ln_likelihoods[padded], idx.size),
+        )
 
     def run_with_samples(
         self,
@@ -1747,6 +1798,7 @@ class RejectionSampler(AbstractSampler):
         (50, True)
         """
         _validate_data(data, self.model)
+        data = _drop_reference(data)
         _validate_selection_policy(max_posterior_samples, top_k, n_requested_samples)
 
         prepared = _prepare_sampler_model(
@@ -2230,10 +2282,8 @@ class RejectionSampler(AbstractSampler):
         invisible at a hundred stars, but pure per-system overhead on the
         critical path of a population-scale loop.
 
-        The cache is keyed on the leading-axis length of ``keys``, so it is
-        reused across datasets only when that length is stable.  ``top_k``
-        makes it stable by construction; the rejection path relies on
-        ``max_posterior_samples`` for the same effect.
+        The cache is keyed on the leading-axis length of ``keys``, so the caller
+        pads it to one of a few lengths (:func:`_padded_size`).
 
         Parameters
         ----------
@@ -2290,13 +2340,15 @@ class RejectionSampler(AbstractSampler):
         linear_priors: dict[str, Any] | None,
         *,
         n_samples: int,
+        padded_size: int,
     ) -> dict[str, AbstractQuantity]:
         """Sample linear parameters from conditional posterior using vmap.
 
         The model's ``sample_conditional_linear`` uses the sampler-resolved
         ``marginalized_names`` override when one is provided.  The vmap itself
         lives in :meth:`_vmap_conditional_linear` so it can be jit-compiled;
-        this method handles the empty-input case and re-attaches units.
+        this method pads the rows to ``padded_size`` for it, handles the
+        empty-input case and re-attaches units.
         ``n_samples`` is the row count, which ``nonlinear_samples`` cannot give
         when there is nothing to sample.
         """
@@ -2309,14 +2361,15 @@ class RejectionSampler(AbstractSampler):
                 names = list(model._all_linear_names())
             return {name: Q(jnp.zeros(0), "") for name in names}
 
-        keys = jr.split(key, n_samples)
+        # A longer split starts with the same keys, so padding changes no draw.
         result = self._vmap_conditional_linear(
             model,
-            keys,
-            nonlinear_samples,
+            jr.split(key, padded_size),
+            {k: _resize_rows(v, padded_size) for k, v in nonlinear_samples.items()},
             marginalized_names,
             data,
             linear_priors,
         )
+        result = jax.tree.map(lambda v: _resize_rows(v, n_samples), result)
 
         return _with_linear_units(model, result, data)
