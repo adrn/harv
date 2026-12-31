@@ -27,15 +27,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Executing the notebooks is the most expensive job in the repo, so on a PR it
-  # is opt-in via the "tutorials" label. Pushes to main and published releases
-  # always run it.
-  notebooks:
-    name: "Build the notebooks for the docs"
+  # Executing the notebooks is the most expensive workflow in the repo, so on a PR
+  # it is opt-in via the "tutorials" label. Pushes to main and published releases
+  # always run it. Skipping this job skips the jobs that need it.
+  list:
+    name: "List the notebooks"
     runs-on: ubuntu-latest
     if: >-
       github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'tutorials')
+    outputs:
+      notebooks: ${{ steps.list.outputs.notebooks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: List the notebooks
+        id: list
+        # NOTE: a reminder that the case studies are not executed in CI.
+        run: |
+          notebooks=$(ls docs/tutorials/getting-started.ipynb docs/tutorials/{rv,astrometry}/*.ipynb | jq -Rnc '[inputs]')
+          echo "notebooks=$notebooks" | tee -a "$GITHUB_OUTPUT"
+
+  execute:
+    name: "Execute ${{ matrix.notebook }}"
+    needs: list
+    runs-on: ubuntu-latest
+    strategy:
+      # Report every broken notebook, not just the first.
+      fail-fast: false
+      matrix:
+        notebook: ${{ fromJSON(needs.list.outputs.notebooks) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -51,13 +72,37 @@ jobs:
       - name: Install dependencies
         run: uv sync --no-default-groups --group docs
 
-      - name: Execute the notebooks
-        # NOTE: a reminder that the case studies are not executed in CI.
+      - name: Execute the notebook
+        env:
+          NOTEBOOK: ${{ matrix.notebook }}
+        # The copy keeps the path from the repo root: notebooks in different
+        # directories share file names.
         run: |
-          for nb in docs/tutorials/getting-started.ipynb docs/tutorials/{rv,astrometry}/*.ipynb; do
-            echo "Executing $nb"
-            uv run --no-sync jupyter nbconvert --to notebook --execute --inplace "$nb"
-          done
+          uv run --no-sync jupyter nbconvert --to notebook --execute --inplace "$NOTEBOOK"
+          mkdir executed
+          cp --parents "$NOTEBOOK" executed/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: executed-notebook-${{ strategy.job-index }}
+          path: executed
+          if-no-files-found: error
+          retention-days: 1
+
+  # Read the Docs downloads one artifact holding all of docs/tutorials (see
+  # rtds_action in docs/conf.py). This only runs if every notebook executed.
+  notebooks:
+    name: "Build the notebooks for the docs"
+    needs: execute
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Replace the notebooks with the executed ones
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: executed-notebook-*
+          merge-multiple: true
 
       - uses: actions/upload-artifact@v7
         with:
