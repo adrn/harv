@@ -231,14 +231,14 @@
     "benchmarks": [
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-flat-H1-n64-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-flat-H1-n64-g10000]",
+            "name": "test_periodogram[FourierAstrometry-flat-H1-n64-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-flat-H1-n64-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='flat', n_terms=1, n_obs=64, n_grid=10000, curve='n_terms')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='flat', n_terms=1, n_obs=64, n_grid=10000, curve='n_terms')]"
             },
-            "param": "FourierGaiaAstrometry-flat-H1-n64-g10000",
+            "param": "FourierAstrometry-flat-H1-n64-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "flat",
                 "n_terms": 1,
                 "n_obs": 64,
@@ -296,14 +296,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-flat-H2-n8-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-flat-H2-n8-g10000]",
+            "name": "test_periodogram[FourierAstrometry-flat-H2-n8-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-flat-H2-n8-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='flat', n_terms=2, n_obs=8, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='flat', n_terms=2, n_obs=8, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-flat-H2-n8-g10000",
+            "param": "FourierAstrometry-flat-H2-n8-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "flat",
                 "n_terms": 2,
                 "n_obs": 8,
@@ -361,14 +361,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-flat-H2-n16-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-flat-H2-n16-g10000]",
+            "name": "test_periodogram[FourierAstrometry-flat-H2-n16-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-flat-H2-n16-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='flat', n_terms=2, n_obs=16, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='flat', n_terms=2, n_obs=16, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-flat-H2-n16-g10000",
+            "param": "FourierAstrometry-flat-H2-n16-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "flat",
                 "n_terms": 2,
                 "n_obs": 16,
@@ -426,14 +426,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-flat-H2-n32-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-flat-H2-n32-g10000]",
+            "name": "test_periodogram[FourierAstrometry-flat-H2-n32-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-flat-H2-n32-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='flat', n_terms=2, n_obs=32, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='flat', n_terms=2, n_obs=32, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-flat-H2-n32-g10000",
+            "param": "FourierAstrometry-flat-H2-n32-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "flat",
                 "n_terms": 2,
                 "n_obs": 32,
@@ -491,14 +491,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-flat-H2-n64-g1000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-flat-H2-n64-g1000]",
+            "name": "test_periodogram[FourierAstrometry-flat-H2-n64-g1000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-flat-H2-n64-g1000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='flat', n_terms=2, n_obs=64, n_grid=1000, curve='n_grid')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='flat', n_terms=2, n_obs=64, n_grid=1000, curve='n_grid')]"
             },
-            "param": "FourierGaiaAstrometry-flat-H2-n64-g1000",
+            "param": "FourierAstrometry-flat-H2-n64-g1000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "flat",
                 "n_terms": 2,
                 "n_obs": 64,
@@ -556,14 +556,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-flat-H2-n64-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-flat-H2-n64-g10000]",
+            "name": "test_periodogram[FourierAstrometry-flat-H2-n64-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-flat-H2-n64-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='flat', n_terms=2, n_obs=64, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='flat', n_terms=2, n_obs=64, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-flat-H2-n64-g10000",
+            "param": "FourierAstrometry-flat-H2-n64-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "flat",
                 "n_terms": 2,
                 "n_obs": 64,
@@ -622,14 +622,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-flat-H2-n64-g100000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-flat-H2-n64-g100000]",
+            "name": "test_periodogram[FourierAstrometry-flat-H2-n64-g100000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-flat-H2-n64-g100000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='flat', n_terms=2, n_obs=64, n_grid=100000, curve='n_grid')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='flat', n_terms=2, n_obs=64, n_grid=100000, curve='n_grid')]"
             },
-            "param": "FourierGaiaAstrometry-flat-H2-n64-g100000",
+            "param": "FourierAstrometry-flat-H2-n64-g100000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "flat",
                 "n_terms": 2,
                 "n_obs": 64,
@@ -687,14 +687,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-flat-H2-n128-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-flat-H2-n128-g10000]",
+            "name": "test_periodogram[FourierAstrometry-flat-H2-n128-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-flat-H2-n128-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='flat', n_terms=2, n_obs=128, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='flat', n_terms=2, n_obs=128, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-flat-H2-n128-g10000",
+            "param": "FourierAstrometry-flat-H2-n128-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "flat",
                 "n_terms": 2,
                 "n_obs": 128,
@@ -752,14 +752,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-flat-H2-n256-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-flat-H2-n256-g10000]",
+            "name": "test_periodogram[FourierAstrometry-flat-H2-n256-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-flat-H2-n256-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='flat', n_terms=2, n_obs=256, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='flat', n_terms=2, n_obs=256, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-flat-H2-n256-g10000",
+            "param": "FourierAstrometry-flat-H2-n256-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "flat",
                 "n_terms": 2,
                 "n_obs": 256,
@@ -817,14 +817,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-flat-H3-n64-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-flat-H3-n64-g10000]",
+            "name": "test_periodogram[FourierAstrometry-flat-H3-n64-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-flat-H3-n64-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='flat', n_terms=3, n_obs=64, n_grid=10000, curve='n_terms')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='flat', n_terms=3, n_obs=64, n_grid=10000, curve='n_terms')]"
             },
-            "param": "FourierGaiaAstrometry-flat-H3-n64-g10000",
+            "param": "FourierAstrometry-flat-H3-n64-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "flat",
                 "n_terms": 3,
                 "n_obs": 64,
@@ -882,14 +882,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-flat-H4-n64-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-flat-H4-n64-g10000]",
+            "name": "test_periodogram[FourierAstrometry-flat-H4-n64-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-flat-H4-n64-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='flat', n_terms=4, n_obs=64, n_grid=10000, curve='n_terms')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='flat', n_terms=4, n_obs=64, n_grid=10000, curve='n_terms')]"
             },
-            "param": "FourierGaiaAstrometry-flat-H4-n64-g10000",
+            "param": "FourierAstrometry-flat-H4-n64-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "flat",
                 "n_terms": 4,
                 "n_obs": 64,
@@ -947,14 +947,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-period_dependent-H1-n64-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-period_dependent-H1-n64-g10000]",
+            "name": "test_periodogram[FourierAstrometry-period_dependent-H1-n64-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-period_dependent-H1-n64-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='period_dependent', n_terms=1, n_obs=64, n_grid=10000, curve='n_terms')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='period_dependent', n_terms=1, n_obs=64, n_grid=10000, curve='n_terms')]"
             },
-            "param": "FourierGaiaAstrometry-period_dependent-H1-n64-g10000",
+            "param": "FourierAstrometry-period_dependent-H1-n64-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "period_dependent",
                 "n_terms": 1,
                 "n_obs": 64,
@@ -1012,14 +1012,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n8-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n8-g10000]",
+            "name": "test_periodogram[FourierAstrometry-period_dependent-H2-n8-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-period_dependent-H2-n8-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='period_dependent', n_terms=2, n_obs=8, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='period_dependent', n_terms=2, n_obs=8, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-period_dependent-H2-n8-g10000",
+            "param": "FourierAstrometry-period_dependent-H2-n8-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "period_dependent",
                 "n_terms": 2,
                 "n_obs": 8,
@@ -1077,14 +1077,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n16-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n16-g10000]",
+            "name": "test_periodogram[FourierAstrometry-period_dependent-H2-n16-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-period_dependent-H2-n16-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='period_dependent', n_terms=2, n_obs=16, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='period_dependent', n_terms=2, n_obs=16, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-period_dependent-H2-n16-g10000",
+            "param": "FourierAstrometry-period_dependent-H2-n16-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "period_dependent",
                 "n_terms": 2,
                 "n_obs": 16,
@@ -1142,14 +1142,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n32-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n32-g10000]",
+            "name": "test_periodogram[FourierAstrometry-period_dependent-H2-n32-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-period_dependent-H2-n32-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='period_dependent', n_terms=2, n_obs=32, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='period_dependent', n_terms=2, n_obs=32, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-period_dependent-H2-n32-g10000",
+            "param": "FourierAstrometry-period_dependent-H2-n32-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "period_dependent",
                 "n_terms": 2,
                 "n_obs": 32,
@@ -1207,14 +1207,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n64-g1000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n64-g1000]",
+            "name": "test_periodogram[FourierAstrometry-period_dependent-H2-n64-g1000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-period_dependent-H2-n64-g1000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='period_dependent', n_terms=2, n_obs=64, n_grid=1000, curve='n_grid')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='period_dependent', n_terms=2, n_obs=64, n_grid=1000, curve='n_grid')]"
             },
-            "param": "FourierGaiaAstrometry-period_dependent-H2-n64-g1000",
+            "param": "FourierAstrometry-period_dependent-H2-n64-g1000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "period_dependent",
                 "n_terms": 2,
                 "n_obs": 64,
@@ -1272,14 +1272,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n64-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n64-g10000]",
+            "name": "test_periodogram[FourierAstrometry-period_dependent-H2-n64-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-period_dependent-H2-n64-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='period_dependent', n_terms=2, n_obs=64, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='period_dependent', n_terms=2, n_obs=64, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-period_dependent-H2-n64-g10000",
+            "param": "FourierAstrometry-period_dependent-H2-n64-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "period_dependent",
                 "n_terms": 2,
                 "n_obs": 64,
@@ -1338,14 +1338,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n64-g100000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n64-g100000]",
+            "name": "test_periodogram[FourierAstrometry-period_dependent-H2-n64-g100000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-period_dependent-H2-n64-g100000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='period_dependent', n_terms=2, n_obs=64, n_grid=100000, curve='n_grid')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='period_dependent', n_terms=2, n_obs=64, n_grid=100000, curve='n_grid')]"
             },
-            "param": "FourierGaiaAstrometry-period_dependent-H2-n64-g100000",
+            "param": "FourierAstrometry-period_dependent-H2-n64-g100000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "period_dependent",
                 "n_terms": 2,
                 "n_obs": 64,
@@ -1403,14 +1403,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n128-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n128-g10000]",
+            "name": "test_periodogram[FourierAstrometry-period_dependent-H2-n128-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-period_dependent-H2-n128-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='period_dependent', n_terms=2, n_obs=128, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='period_dependent', n_terms=2, n_obs=128, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-period_dependent-H2-n128-g10000",
+            "param": "FourierAstrometry-period_dependent-H2-n128-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "period_dependent",
                 "n_terms": 2,
                 "n_obs": 128,
@@ -1468,14 +1468,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n256-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-period_dependent-H2-n256-g10000]",
+            "name": "test_periodogram[FourierAstrometry-period_dependent-H2-n256-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-period_dependent-H2-n256-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='period_dependent', n_terms=2, n_obs=256, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='period_dependent', n_terms=2, n_obs=256, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-period_dependent-H2-n256-g10000",
+            "param": "FourierAstrometry-period_dependent-H2-n256-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "period_dependent",
                 "n_terms": 2,
                 "n_obs": 256,
@@ -1533,14 +1533,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-period_dependent-H3-n64-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-period_dependent-H3-n64-g10000]",
+            "name": "test_periodogram[FourierAstrometry-period_dependent-H3-n64-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-period_dependent-H3-n64-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='period_dependent', n_terms=3, n_obs=64, n_grid=10000, curve='n_terms')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='period_dependent', n_terms=3, n_obs=64, n_grid=10000, curve='n_terms')]"
             },
-            "param": "FourierGaiaAstrometry-period_dependent-H3-n64-g10000",
+            "param": "FourierAstrometry-period_dependent-H3-n64-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "period_dependent",
                 "n_terms": 3,
                 "n_obs": 64,
@@ -1598,14 +1598,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-period_dependent-H4-n64-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-period_dependent-H4-n64-g10000]",
+            "name": "test_periodogram[FourierAstrometry-period_dependent-H4-n64-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-period_dependent-H4-n64-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='period_dependent', n_terms=4, n_obs=64, n_grid=10000, curve='n_terms')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='period_dependent', n_terms=4, n_obs=64, n_grid=10000, curve='n_terms')]"
             },
-            "param": "FourierGaiaAstrometry-period_dependent-H4-n64-g10000",
+            "param": "FourierAstrometry-period_dependent-H4-n64-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "period_dependent",
                 "n_terms": 4,
                 "n_obs": 64,
@@ -1663,14 +1663,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-profile-H1-n64-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-profile-H1-n64-g10000]",
+            "name": "test_periodogram[FourierAstrometry-profile-H1-n64-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-profile-H1-n64-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='profile', n_terms=1, n_obs=64, n_grid=10000, curve='n_terms')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='profile', n_terms=1, n_obs=64, n_grid=10000, curve='n_terms')]"
             },
-            "param": "FourierGaiaAstrometry-profile-H1-n64-g10000",
+            "param": "FourierAstrometry-profile-H1-n64-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "profile",
                 "n_terms": 1,
                 "n_obs": 64,
@@ -1728,14 +1728,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-profile-H2-n8-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-profile-H2-n8-g10000]",
+            "name": "test_periodogram[FourierAstrometry-profile-H2-n8-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-profile-H2-n8-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='profile', n_terms=2, n_obs=8, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='profile', n_terms=2, n_obs=8, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-profile-H2-n8-g10000",
+            "param": "FourierAstrometry-profile-H2-n8-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "profile",
                 "n_terms": 2,
                 "n_obs": 8,
@@ -1793,14 +1793,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-profile-H2-n16-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-profile-H2-n16-g10000]",
+            "name": "test_periodogram[FourierAstrometry-profile-H2-n16-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-profile-H2-n16-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='profile', n_terms=2, n_obs=16, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='profile', n_terms=2, n_obs=16, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-profile-H2-n16-g10000",
+            "param": "FourierAstrometry-profile-H2-n16-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "profile",
                 "n_terms": 2,
                 "n_obs": 16,
@@ -1858,14 +1858,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-profile-H2-n32-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-profile-H2-n32-g10000]",
+            "name": "test_periodogram[FourierAstrometry-profile-H2-n32-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-profile-H2-n32-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='profile', n_terms=2, n_obs=32, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='profile', n_terms=2, n_obs=32, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-profile-H2-n32-g10000",
+            "param": "FourierAstrometry-profile-H2-n32-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "profile",
                 "n_terms": 2,
                 "n_obs": 32,
@@ -1923,14 +1923,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-profile-H2-n64-g1000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-profile-H2-n64-g1000]",
+            "name": "test_periodogram[FourierAstrometry-profile-H2-n64-g1000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-profile-H2-n64-g1000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='profile', n_terms=2, n_obs=64, n_grid=1000, curve='n_grid')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='profile', n_terms=2, n_obs=64, n_grid=1000, curve='n_grid')]"
             },
-            "param": "FourierGaiaAstrometry-profile-H2-n64-g1000",
+            "param": "FourierAstrometry-profile-H2-n64-g1000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "profile",
                 "n_terms": 2,
                 "n_obs": 64,
@@ -1988,14 +1988,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-profile-H2-n64-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-profile-H2-n64-g10000]",
+            "name": "test_periodogram[FourierAstrometry-profile-H2-n64-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-profile-H2-n64-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='profile', n_terms=2, n_obs=64, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='profile', n_terms=2, n_obs=64, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-profile-H2-n64-g10000",
+            "param": "FourierAstrometry-profile-H2-n64-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "profile",
                 "n_terms": 2,
                 "n_obs": 64,
@@ -2054,14 +2054,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-profile-H2-n64-g100000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-profile-H2-n64-g100000]",
+            "name": "test_periodogram[FourierAstrometry-profile-H2-n64-g100000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-profile-H2-n64-g100000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='profile', n_terms=2, n_obs=64, n_grid=100000, curve='n_grid')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='profile', n_terms=2, n_obs=64, n_grid=100000, curve='n_grid')]"
             },
-            "param": "FourierGaiaAstrometry-profile-H2-n64-g100000",
+            "param": "FourierAstrometry-profile-H2-n64-g100000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "profile",
                 "n_terms": 2,
                 "n_obs": 64,
@@ -2119,14 +2119,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-profile-H2-n128-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-profile-H2-n128-g10000]",
+            "name": "test_periodogram[FourierAstrometry-profile-H2-n128-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-profile-H2-n128-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='profile', n_terms=2, n_obs=128, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='profile', n_terms=2, n_obs=128, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-profile-H2-n128-g10000",
+            "param": "FourierAstrometry-profile-H2-n128-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "profile",
                 "n_terms": 2,
                 "n_obs": 128,
@@ -2184,14 +2184,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-profile-H2-n256-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-profile-H2-n256-g10000]",
+            "name": "test_periodogram[FourierAstrometry-profile-H2-n256-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-profile-H2-n256-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='profile', n_terms=2, n_obs=256, n_grid=10000, curve='n_obs')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='profile', n_terms=2, n_obs=256, n_grid=10000, curve='n_obs')]"
             },
-            "param": "FourierGaiaAstrometry-profile-H2-n256-g10000",
+            "param": "FourierAstrometry-profile-H2-n256-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "profile",
                 "n_terms": 2,
                 "n_obs": 256,
@@ -2249,14 +2249,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-profile-H3-n64-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-profile-H3-n64-g10000]",
+            "name": "test_periodogram[FourierAstrometry-profile-H3-n64-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-profile-H3-n64-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='profile', n_terms=3, n_obs=64, n_grid=10000, curve='n_terms')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='profile', n_terms=3, n_obs=64, n_grid=10000, curve='n_terms')]"
             },
-            "param": "FourierGaiaAstrometry-profile-H3-n64-g10000",
+            "param": "FourierAstrometry-profile-H3-n64-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "profile",
                 "n_terms": 3,
                 "n_obs": 64,
@@ -2314,14 +2314,14 @@
         },
         {
             "group": null,
-            "name": "test_periodogram[FourierGaiaAstrometry-profile-H4-n64-g10000]",
-            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierGaiaAstrometry-profile-H4-n64-g10000]",
+            "name": "test_periodogram[FourierAstrometry-profile-H4-n64-g10000]",
+            "fullname": "benchmarks/test_periodogram_scaling.py::test_periodogram[FourierAstrometry-profile-H4-n64-g10000]",
             "params": {
-                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierGaiaAstrometry', prior='profile', n_terms=4, n_obs=64, n_grid=10000, curve='n_terms')]"
+                "pgram_cell": "UNSERIALIZABLE[PeriodogramCell(model='FourierAstrometry', prior='profile', n_terms=4, n_obs=64, n_grid=10000, curve='n_terms')]"
             },
-            "param": "FourierGaiaAstrometry-profile-H4-n64-g10000",
+            "param": "FourierAstrometry-profile-H4-n64-g10000",
             "extra_info": {
-                "model": "FourierGaiaAstrometry",
+                "model": "FourierAstrometry",
                 "prior": "profile",
                 "n_terms": 4,
                 "n_obs": 64,

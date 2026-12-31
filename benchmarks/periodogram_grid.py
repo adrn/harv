@@ -29,7 +29,7 @@ from unxt import Q
 
 # --- axes ------------------------------------------------------------------
 
-MODELS: tuple[str, ...] = ("FourierRV", "FourierGaiaAstrometry")
+MODELS: tuple[str, ...] = ("FourierRV", "FourierAstrometry")
 
 # "flat": sigma_amp. "period_dependent": sigma_0 (P/P_ref)^p, a LinearPriorCallable
 # resolved at every trial period. "profile": prior=False, amplitudes maximized.
@@ -88,7 +88,7 @@ class PeriodogramCell:
 
 
 BASELINE = PeriodogramCell(
-    model="FourierGaiaAstrometry",
+    model="FourierAstrometry",
     prior="flat",
     n_terms=2,
     n_obs=64,

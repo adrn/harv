@@ -9,8 +9,9 @@ with ``skip_negligible_samples`` on and off. The number to track is
 Kepler-solver micro-benchmark sits alongside it because the solve is about half of
 the Standard cost.
 
-Results are written outside ``benchmarks/results/*.json`` so ``report.py`` does
-not try to merge them into the scaling grid; see ``docs/running-benchmarks.md``.
+Results are written outside ``benchmarks/results/rejection/`` so ``report.py`` does
+not try to merge them into the scaling grid; see
+``docs/benchmarks/running-the-benchmarks.md``.
 """
 
 from pathlib import Path
