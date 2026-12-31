@@ -64,8 +64,6 @@ extra = [
 
 [tool.uv]
 override-dependencies = [
-    # TODO: remove this once unxt is released with the quantity-stub branch merged.
-    "unxt @ git+https://github.com/adrn/unxt.git@quantity-stub",
     "gaiaunlimited @ git+https://github.com/gaia-unlimited/gaiaunlimited.git"
 ]
 
@@ -405,10 +403,8 @@ src = ["src"]
     # propagating units is the entire reason we call quaxed.numpy rather than
     # jax.numpy. Passing a Quantity here is correct; the stub is what is narrow.
     #
-    # These only became visible with the `unxt @ quantity-stub` override in
-    # [tool.uv]: that branch gives Quantity a real type, so ty can finally see
-    # the mismatch it previously treated as Unknown. Delete this block together
-    # with that override once the stubs upstream accept Quantity.
+    # unxt >= 2.1 gives Quantity a real type, so ty can see the mismatch. Delete
+    # this block once quaxed's stubs accept Quantity.
     [[tool.ty.overrides]]
     include = [
         "src/harv/data/helpers.py",
