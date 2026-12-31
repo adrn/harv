@@ -1272,7 +1272,26 @@ analogue of `ThieleInnesRV`'s:
   the cost depends on the CPU: measured end to end in the rejection sampler on
   DR4-like data, it was 4–30× (4.4× on a 16-core x86 workstation, ~30× on an
   Apple M4 Max): the cheap path ran several times faster on the M4 Max, the quadrature about
-  as fast on both.
+  as fast on both. Those ratios are for evaluating every draw. The rejection sampler
+  skips the quadrature for negligible draws (`skip_negligible_samples`, §Algorithm).
+  Measured cost per prior draw in µs, all draws → with skipping, on Gaia-4 (with
+  jitter) and on simulated DR4-like data (66 epochs over 5.5 yr, 0.1 mas, a 1 mas
+  parallax under a 5 mas wide prior; S/N of the whole orbit after projecting out the
+  five astrometric parameters; M4 Max, one JAX device, medians over five data seeds):
+
+  | Data                 | `parallax` sampled | `scale_parallax` set |
+  | -------------------- | ------------------ | -------------------- |
+  | Gaia-4               | 29 → 1.7           | 63 → 3.0             |
+  | no orbit             | 29 → 3.7           | 65 → 64              |
+  | S/N 3                | 29 → 3.6           | 63 → 65              |
+  | S/N 10               | 27 → 2.3           | 61 → 63              |
+  | S/N 30               | 26 → 1.5           | 59 → 2.8             |
+  | S/N 10, `P` = 3000 d | 27 → 2.7           | 62 → 59              |
+  | S/N 30, `P` = 3000 d | 30 → 1.8           | 63 → 13              |
+
+  `AugmentedThieleInnesAstrometry` cost 1.0 and 1.7–1.9 µs on the simulated data. With a
+  sampled parallax, most draws have a parallax that the data exclude and are skipped
+  whatever the orbit. Without that, only a strong orbit signal makes draws negligible.
 - **Trade-offs against `StandardAstrometry`.** The two have the same prior and the
   same evidence; they differ in what is sampled, and what matters is the time to a
   target effective sample size, not the cost of one likelihood call. A time-to-ESS
@@ -1292,9 +1311,9 @@ analogue of `ThieleInnesRV`'s:
     where acceptance is already high (weak data, non-detections), and there few draws
     are needed. Measured: for detected orbits `StandardAstrometry` was 40–500×
     slower (no usable ESS at S/N ≥ 30), and for non-detections 2–5× slower than
-    `AugmentedThieleInnesAstrometry`. Both Thiele-Innes parameterizations reached
-    ESS 256 in under 2 s for non-detections, weak signals and partial orbits; at
-    S/N ~100 and on Gaia-4 no parameterization reached a useful ESS.
+    `AugmentedThieleInnesAstrometry`. At S/N ~100 and on Gaia-4 no parameterization
+    reached a useful ESS with a sampled parallax. The two Thiele-Innes
+    parameterizations are compared below, under `AugmentedThieleInnesAstrometry`.
   - *NUTS.* Dimension costs NUTS much less than it costs rejection sampling, so the
     per-call cost weighs more. `StandardAstrometry` is cheaper per gradient step
     than `ThieleInnesAstrometry`, but it needs 3–4× more steps per draw on
@@ -1319,13 +1338,31 @@ analogue of `ThieleInnesRV`'s:
   - *`AugmentedThieleInnesAstrometry`* samples `(U, V)` instead of integrating
     them (§`AugmentedThieleInnesAstrometry`): the same prior, a likelihood call
     as cheap as the Gaussian marginalization, and a 5-D instead of 3-D nonlinear
-    space. Measured under rejection sampling, it needed 2–5× more prior draws than
-    `ThieleInnesAstrometry` for orbits inside the baseline and 6–20× more for
-    partial orbits and the joint Hipparcos + DR4 fit (and roughly 60× on the Gaia-4
-    pre-release astrometry fit without jitter, 10⁷ draws: a strong detection where
-    rejection sampling is not the recommended path), so which of the two is
-    faster there depends on the CPU's cost ratio (see Cost). Under NUTS it is the
-    fastest of the three (above).
+    space. Under NUTS it is the fastest of the three (above). Under rejection sampling
+    it needs more prior draws, and `ThieleInnesAstrometry` costs more per draw.
+    `ThieleInnesAstrometry` relative to it, measured with `skip_negligible_samples` on
+    the simulated data of the table above (median and range of the ratio over five data
+    seeds; ESS of the evidence, at least 18 in every run):
+
+    | Data                 | ESS per draw     | ESS/s, `parallax` sampled | ESS/s, `scale_parallax` set |
+    | -------------------- | ---------------- | ------------------------- | --------------------------- |
+    | no orbit             | 2.0 (1.5–2.5)    | 0.62 (0.42–0.78)          | 0.07 (0.05–0.10)            |
+    | S/N 3                | 2.2 (2.0–2.5)    | 0.64 (0.58–0.74)          | 0.07 (0.06–0.12)            |
+    | S/N 10               | 6.4 (5.1–9.8)    | 2.6 (2.2–4.5)             | 0.16 (0.14–0.19)            |
+    | S/N 10, `P` = 3000 d | 13.8 (11.5–23.7) | 4.9 (4.7–9.6)             | 0.46 (0.35–0.96)            |
+    | S/N 30, `P` = 3000 d | 5.9 (4.1–7.3)    | 3.5 (2.5–4.4)             | 0.78 (0.74–1.02)            |
+    | S/N 30               | 3.0 (2.3–3.9)    | —                         | 2.0 (1.6–2.3)               |
+
+    ESS per draw is for a sampled parallax, except at S/N 30 inside the baseline, where
+    only `scale_parallax` gave an ESS above 10; `scale_parallax` changes it little. On
+    the joint Hipparcos + DR4 fit of HD 4747 it was 8 (three sampler seeds). So with a
+    sampled parallax `ThieleInnesAstrometry` is the faster one for detected and partial
+    orbits. With `scale_parallax`, which is faster with either one,
+    `AugmentedThieleInnesAstrometry` is, until the signal is strong enough for most
+    draws to be skipped. On Gaia-4 with jitter and `scale_parallax`,
+    `ThieleInnesAstrometry` got an ESS of 24–36 from 3·10⁶ draws in 9 s, and
+    `AugmentedThieleInnesAstrometry` 5–8 from 10⁷ draws in 22 s (three sampler seeds).
+    The ratios of ESS/s depend on the CPU's cost ratio (see Cost).
 
 With `orientation_prior="gaussian"` no correction is applied and the `ti_*`
 Gaussians *are* the prior (`default_prior` then gives each `N(0, σ_a²)`, as
@@ -2705,8 +2742,14 @@ Fields:
 
 **Fixed-parallax widths.** By default `ϖ` is the sampled parallax, which pins
 `parallax` to explicit sampling (`requires`). For a parallax measured to `σ_ϖ` under
-a prior of width `σ_prior`, sampling it costs the rejection sampler a factor of about
-`σ_prior / (√2 σ_ϖ)` in efficiency, whether or not an orbit is detected. With
+the default half-normal prior of width `σ_prior`, sampling it costs the rejection
+sampler a factor of about `σ_prior / (2√2 σ_ϖ)` in ESS per prior draw (twice that for a
+normal prior), whether or not an orbit is detected. Measured on the simulated data of
+§`ThieleInnesAstrometry`, where this is 79: 58–89 (medians over five data seeds, for
+both Thiele-Innes parameterizations). Draws without a sampled parallax cost more, so
+ESS per second gained 2.7–11 with `ThieleInnesAstrometry` and 31–51 with
+`AugmentedThieleInnesAstrometry`. (Gaia-4 and S/N 30 inside the baseline are left out:
+without `scale_parallax` their ESS was below 10.) With
 `scale_parallax` set (e.g. to the catalog parallax), `requires` drops `"parallax"`
 and the parallax is marginalized under its own prior. The joint linear prior is then
 (truncated) Gaussian, so the parallax is integrated out exactly, including its
@@ -3249,7 +3292,10 @@ single component model, or `dict[component_name, tuple[Extension, ...]]` for a
    with probability below `e^-40`, all of them together change `Z` by a relative
    `N e^-40` at most (`4·10⁻¹²` for `N = 10⁶`), and none is among the `top_k` best.
    Every row is evaluated instead if more than half pass step 3, which costs only the
-   bounds and step 1 on top. No bound is evaluated in a chunk of `2 max(m, top_k)`
+   bounds and step 1 on top. On an M4 Max CPU that added about 2% with
+   `ThieleInnesAstrometry` and `scale_parallax`, but 35–55% with `ThieleInnesRV`, whose
+   quadrature is no more expensive than the rest of its likelihood (8–100 epochs; it
+   ran 1.7–2.6× faster on clear detections). No bound is evaluated in a chunk of `2 max(m, top_k)`
    rows or fewer, or for a model with nothing to sample. The floor comes from the
    chunk alone, so its result does not depend on the order of the chunks. Step 1 runs
    on every chunk, so whatever the exact calculation refuses still raises. The

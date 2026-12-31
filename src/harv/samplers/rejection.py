@@ -1024,8 +1024,9 @@ class RejectionSampler(AbstractSampler):
         samples and evidence don't change in practice. Negligible means at least a
         factor of ``e^-40`` below the best likelihood found, shown by a cheap upper
         bound, and with ``top_k`` also below the ``top_k`` best. Has no effect on a
-        model with nothing expensive to skip. Default: ``True``. See
-        ``docs/spec.md`` §Algorithm.
+        model with nothing expensive to skip. With ``ThieleInnesRV``, whose
+        calculation is cheap, it makes non-detections about 1.4 times slower.
+        Default: ``True``. See ``docs/spec.md`` §Algorithm.
 
     Examples
     --------

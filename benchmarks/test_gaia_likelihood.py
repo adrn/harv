@@ -3,10 +3,11 @@
 Unlike ``test_rejection_scaling.py`` (a scaling grid on simulated data), this
 times one realistic workload at fixed size: the Gaia-4 DR4 epoch astrometry
 (93 epochs, ``docs/tutorials/case-studies/Gaia-4.ipynb``) with the priors from
-that case study, for the Standard and Thiele-Innes parameterizations. The
-number to track is ``ns_per_sample``, which is what decides how long a 10^7
-rejection run takes. A Kepler-solver micro-benchmark sits alongside it because
-the solve is about half of that cost.
+that case study, for the Standard and Thiele-Innes parameterizations, the latter
+with ``skip_negligible_samples`` on and off. The number to track is
+``ns_per_sample``, which is what decides how long a 10^7 rejection run takes. A
+Kepler-solver micro-benchmark sits alongside it because the solve is about half of
+the Standard cost.
 
 Results are written outside ``benchmarks/results/*.json`` so ``report.py`` does
 not try to merge them into the scaling grid; see ``docs/running-benchmarks.md``.
@@ -71,10 +72,13 @@ def _sampler(parameterization: str, data: Any) -> Any:
         param.default_prior(**prior_kwargs),
         harv.AlongScanAstrometryModel(parameterization=param, extensions=jitter),
         marginalized_names=("ra0", "dec0", "pmra", "pmdec", *orbit_names),
+        skip_negligible_samples=parameterization != "thiele_innes_unscreened",
     )
 
 
-@pytest.mark.parametrize("parameterization", ["standard", "thiele_innes"])
+@pytest.mark.parametrize(
+    "parameterization", ["standard", "thiele_innes", "thiele_innes_unscreened"]
+)
 def test_gaia4_rejection(
     benchmark: Any, parameterization: str, rounds: int, device_info: dict[str, Any]
 ) -> None:
