@@ -107,6 +107,18 @@ class TestLibraryStream:
         assert 10 < int(mask.sum()) < N // 2  # a non-trivial accepted set
         _assert_selected(stream, rows, ll, mask)
 
+    @pytest.mark.parametrize("row", [0, 7_777, 19_999])
+    def test_one_nan_in_a_long_library_accepts_nothing(self, row: int):
+        """On CPU, ``jnp.max`` loses a NaN among 4096 or more values (jax 0.11.2)."""
+        ll = jnp.zeros(20_000).at[row].set(jnp.nan)
+        key = jr.key(0)
+        assert not RejectionSampler._rejection_step(key, ll).any()
+        uniforms = jr.uniform(key, ll.shape)
+        stream = _stream({"a": ll}, ll, [10_000] * 2, top_k=None, uniforms=uniforms)
+        assert stream.selected()[1].size == 0
+        for stats in (_prior_monte_carlo_evidence_stats(ll), stream.evidence_stats()):
+            assert jnp.isnan(stats["max_ln_likelihood"])
+
     @pytest.mark.parametrize("value", [np.nan, np.inf])
     @pytest.mark.parametrize("ignore_non_finite", [False, True])
     def test_non_finite_matches_rejection_step(
