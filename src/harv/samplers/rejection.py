@@ -277,6 +277,23 @@ def _device_mesh(batch_size: int) -> Mesh | None:
     return Mesh(np.array(jax.local_devices()[:n]), ("d",))
 
 
+def _max_or_nan(x: jax.Array) -> jax.Array:
+    """``jnp.max(x)``, or NaN if any value is NaN.
+
+    ``jnp.max`` alone is documented to do this, but on CPU it loses the NaN, and can
+    return a value below the maximum, for 4096 or more values (jax 0.11.2).
+
+    Examples
+    --------
+    >>> import jax.numpy as jnp
+    >>> from harv.samplers.rejection import _max_or_nan
+    >>> x = jnp.zeros(5000)
+    >>> float(_max_or_nan(x)), float(_max_or_nan(x.at[7].set(jnp.nan)))
+    (0.0, nan)
+    """
+    return jnp.where(jnp.isnan(x).any(), jnp.nan, jnp.max(x))
+
+
 def _prior_monte_carlo_evidence_stats(
     ln_likelihoods: jax.Array,
 ) -> dict[str, Any]:
@@ -295,7 +312,7 @@ def _prior_monte_carlo_evidence_stats(
     return _evidence_stats_from_sums(
         logsumexp(ln_likelihoods),
         logsumexp(2.0 * ln_likelihoods),
-        jnp.max(ln_likelihoods),
+        _max_or_nan(ln_likelihoods),
         int(ln_likelihoods.shape[0]),
     )
 
@@ -540,8 +557,8 @@ def _fold_sums_impl(
     return ll, (
         jnp.logaddexp(ln_s1, logsumexp(ll)),
         jnp.logaddexp(ln_s2, logsumexp(2.0 * ll)),
-        # jnp.maximum, not max(): a NaN propagates, as jnp.max over the library would.
-        jnp.maximum(max_ll, jnp.max(ll)),
+        # jnp.maximum, not max(): a NaN propagates, as over the whole library.
+        jnp.maximum(max_ll, _max_or_nan(ll)),
     )
 
 
@@ -2258,7 +2275,7 @@ class RejectionSampler(AbstractSampler):
         return _accept_mask_impl(
             jr.uniform(key, shape=ln_likelihoods.shape),
             ln_likelihoods,
-            jnp.max(ln_likelihoods),
+            _max_or_nan(ln_likelihoods),
         )
 
     @eqx.filter_jit

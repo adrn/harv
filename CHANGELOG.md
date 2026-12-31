@@ -68,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `RejectionSampler` accepts no samples if any likelihood is NaN and `ignore_non_finite` is `False`, as documented. On CPUs, a NaN among 4096 or more prior samples was ignored before, and the maximum likelihood could come out slightly too low, which changed which samples were accepted. `ln_Z_int` was NaN in these runs, and `ignore_non_finite=True` was not affected.
 - NUTS runs through `NumpyroSampler.run` no longer carry a spurious flat dimension for each marginalized linear parameter. Those made every tree run to its maximum depth, so runs were many times slower than needed; the draws themselves were correct.
 - A `Delta` prior on a nonlinear parameter (joint or not) or on a linear parameter that is not marginalized now fixes it in `NumpyroSampler`. Before, it was sampled, and the run failed or its chains got stuck. A model with nothing left to sample raises `ValueError`.
 - `NumpyroSampler` on a `JointModel` no longer fails when `marginalized_names` leaves out a parameter with a period-dependent prior (e.g. `rv_semiamp`) in more than one component.
