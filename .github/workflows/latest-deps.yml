@@ -5,9 +5,7 @@ name: Latest deps
 # dependency to the newest version pyproject.toml allows (the rewritten lock stays
 # in the runner). It is report-only: it is a separate workflow so that an upstream
 # release cannot block unrelated PRs or turn the CI badge red, while a failure
-# still fails this workflow's run (and the weekly cron emails). One gap:
-# [tool.uv] override-dependencies still pins unxt to the git fork, so unxt here is
-# not what pip users get; jax and numpyro are.
+# still fails this workflow's run (and the weekly cron emails).
 
 on:
   workflow_dispatch:

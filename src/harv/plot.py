@@ -595,9 +595,7 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
     )
 
     # Extract median period and time_ref for phase-folding and plotting
-    median_period = Q["time"].from_(  # ty: ignore[unresolved-reference]
-        jnp.median(samples["period"])
-    )
+    median_period = Q["time"].from_(jnp.median(samples["period"]))
     ref_idx = int(jnp.argmin(jnp.abs(samples["period"] - median_period)))
     ref_period = samples["period"][ref_idx]
     ref_time_peri = samples["time_peri"][ref_idx]
@@ -819,7 +817,7 @@ def plot_rv(  # noqa: C901 -- plotting code is inherently complex
         # don't phase fold: keep an explicit time_grid, otherwise build one.
         if time_grid is None:
             if rv_datasets:
-                all_times = Q["time"].from_(  # ty: ignore[unresolved-reference]
+                all_times = Q["time"].from_(  # ty: ignore[no-matching-overload]
                     jnp.concatenate([rv_data.time for rv_data in rv_datasets.values()])
                 )
                 time_grid = get_time_grid(all_times, median_period)

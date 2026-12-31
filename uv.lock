@@ -14,10 +14,7 @@ resolution-markers = [
 ]
 
 [manifest]
-overrides = [
-    { name = "gaiaunlimited", git = "https://github.com/gaia-unlimited/gaiaunlimited.git" },
-    { name = "unxt", git = "https://github.com/adrn/unxt.git?rev=quantity-stub" },
-]
+overrides = [{ name = "gaiaunlimited", git = "https://github.com/gaia-unlimited/gaiaunlimited.git" }]
 
 [[package]]
 name = "absl-py"
@@ -3472,7 +3469,7 @@ wheels = [
 
 [[package]]
 name = "quax"
-version = "0.4.3"
+version = "0.4.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "equinox" },
@@ -3481,9 +3478,9 @@ dependencies = [
     { name = "packaging" },
     { name = "plum-dispatch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e3/7c/b43f62a8246364704ba9335c94ad278c784879017076d5e04572e7eb91fc/quax-0.4.3.tar.gz", hash = "sha256:962f907f9aa8d41a09330e060897af6e6f10d47fc9ff15de163ccfa550f6eed3", size = 203771, upload-time = "2026-08-04T21:14:00.316Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ee/72/371e0489827935095efffa7dae34425fc41aa31a1f2d387a36772b8dfa78/quax-0.4.7.tar.gz", hash = "sha256:76e9c5bdd8c2e502d80341a297bb4fb5cf00be8fd94b8b482733e627b7e07389", size = 220773, upload-time = "2026-12-20T06:46:09.07Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bf/80/e64007939af7c63575966fc5b4d5dedd93b60c16b675cc313854d3bd42c9/quax-0.4.3-py3-none-any.whl", hash = "sha256:09de449d07ddfc8b20c2f942efa3b406e64554aea4801a48decdaef268db57d4", size = 59424, upload-time = "2026-08-04T21:13:58.915Z" },
+    { url = "https://files.pythonhosted.org/packages/54/ed/495bed05f1f7085f0cfe36f8f3591840a416bfcf3bf508b8af82144e6cec/quax-0.4.7-py3-none-any.whl", hash = "sha256:76713a10305778186cb24cd85b80b5fc8ad7b153d5a04d1ef50b14378ffa26d2", size = 63462, upload-time = "2026-12-20T06:46:07.777Z" },
 ]
 
 [[package]]
@@ -3507,7 +3504,7 @@ wheels = [
 
 [[package]]
 name = "quaxed"
-version = "0.10.5"
+version = "0.10.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "equinox" },
@@ -3517,9 +3514,9 @@ dependencies = [
     { name = "plum-dispatch" },
     { name = "quax" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8c/9f/7fdd817ee42e53f7249eecc2bc6f93156a8846d05e2d69e5540a63630747/quaxed-0.10.5.tar.gz", hash = "sha256:97c8b96b46ae832afb83f9e845397738dcbacd61c165bbe9f6542b3bf6892593", size = 170089, upload-time = "2026-05-04T19:12:29.856Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/87/a4/b66f5a41cec0fc854d70073b1e80b89fc5944c911a9bcd6d9ef4f326db4b/quaxed-0.10.7.tar.gz", hash = "sha256:b63a02b65d5fc457b49713b5f4e158c02283e4933cdabfdfb23b36b1c3bf99bf", size = 172741, upload-time = "2026-10-20T02:17:50.835Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c2/71/69e5f77bebbac8db7315e26dbacdf21655c6a8992974276d4dff37c2a64a/quaxed-0.10.5-py3-none-any.whl", hash = "sha256:f5db02cbed3809b7ec349c287fc492ecef226c1ca7063118a7722b1e7a98284c", size = 45669, upload-time = "2026-05-04T19:12:28.146Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/4a/4a06d62dfeac366b579c97a3e642833994d78d656400edf3c29e2064f760/quaxed-0.10.7-py3-none-any.whl", hash = "sha256:d955c5bc018392ae78fb3230a2a492ada82eac483340470c007d3e46c5fbb79c", size = 46733, upload-time = "2026-10-20T02:17:49.184Z" },
 ]
 
 [[package]]
@@ -4352,8 +4349,8 @@ wheels = [
 
 [[package]]
 name = "unxt"
-version = "0.1.dev696"
-source = { git = "https://github.com/adrn/unxt.git?rev=quantity-stub#71740fc1d6de32125f03b816da15c6d343ad4137" }
+version = "2.2.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astropy" },
     { name = "dataclassish" },
@@ -4371,22 +4368,35 @@ dependencies = [
     { name = "unxt-api" },
     { name = "unxts-api" },
     { name = "wadler-lindig" },
+    { name = "wadler-lindig-parts" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/dc/47/1820ece7d8ce1ba859c0fff1fe52717bd574afc02ef307334537cc1a8cd9/unxt-2.2.0.tar.gz", hash = "sha256:3a01fd97ae94b35b149ae4d27575b8741a05899413b0c8e8b86ca94a84f8f49b", size = 802270, upload-time = "2026-11-18T20:04:00.287Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/07/ef/723cedb6b82041e7bc91d53617c14e5b01aa83c84ed491fbb45afbebd1a6/unxt-2.2.0-py3-none-any.whl", hash = "sha256:283e3c8cfa9a141a94065636afe5dd099f7bb3ea72d02b0cf596dbbe98889b09", size = 138621, upload-time = "2026-11-18T20:03:58.716Z" },
 ]
 
 [[package]]
 name = "unxt-api"
-version = "0.1.dev696"
-source = { git = "https://github.com/adrn/unxt.git?subdirectory=packages%2Funxt-api&rev=quantity-stub#71740fc1d6de32125f03b816da15c6d343ad4137" }
+version = "2.2.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "unxts-api" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/09/80/59cbd9eb7cd0e54ecc469fea747b06093fc9c15a765712140e1ecbd7e35e/unxt_api-2.2.0.tar.gz", hash = "sha256:ca77d7c0cdf95d6407aba0ccb59818da9e8e10014b15bb5df714c8bfc0c19516", size = 6232, upload-time = "2026-11-18T20:06:54.693Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f3/0b/a3441342c024a0e7e96f26052aec3c4fe662ca38bdd3a2364738efa4170f/unxt_api-2.2.0-py3-none-any.whl", hash = "sha256:713d9e3e108c1838c91507331edfded3e9066a6bc61ad6abce70d857b1c7f8da", size = 3626, upload-time = "2026-11-18T20:06:53.186Z" },
 ]
 
 [[package]]
 name = "unxts-api"
-version = "0.1.dev696"
-source = { git = "https://github.com/adrn/unxt.git?subdirectory=packages%2Funxts.api&rev=quantity-stub#71740fc1d6de32125f03b816da15c6d343ad4137" }
+version = "2.2.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "plum-dispatch" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/1d/39/c8fc9d9b355b7d5448748e33de1bca5c7e4c2c10c9ab15da390d21dede83/unxts_api-2.2.0.tar.gz", hash = "sha256:863d8c6eab455454bcee7705fb9171aa5bde750c5297353c499a7033e814c564", size = 16001, upload-time = "2026-11-18T20:08:24.255Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7c/c4/6f6658cc490b99af7cd5d8ba74afe5c297a1ef8ff9c1e4b7cd2b7672e4d8/unxts_api-2.2.0-py3-none-any.whl", hash = "sha256:c54e88baaa4c100b4de22b27450cf585289319e63be75779d86b019ddb4c517c", size = 6347, upload-time = "2026-11-18T20:08:23.176Z" },
 ]
 
 [[package]]
@@ -4479,11 +4489,24 @@ wheels = [
 
 [[package]]
 name = "wadler-lindig"
-version = "0.1.7"
+version = "0.1.8"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/1e/67/cbae4bf7683a64755c2c1778c418fea96d00e34395bb91743f08bd951571/wadler_lindig-0.1.7.tar.gz", hash = "sha256:81d14d3fe77d441acf3ebd7f4aefac20c74128bf460e84b512806dccf7b2cd55", size = 15842, upload-time = "2025-06-18T07:00:42.843Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ea/bf/4caf1aada6c84eb3fadf9341a90367f436a759692456e1a234d444d428ee/wadler_lindig-0.1.8.tar.gz", hash = "sha256:1a94d51cd26100dda9e430c64539c5b92b9788c87f10db3e1c87503ab814411a", size = 16256, upload-time = "2026-10-25T19:06:02.92Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8d/96/04e7b441807b26b794da5b11e59ed7f83b2cf8af202bd7eba8ad2fa6046e/wadler_lindig-0.1.7-py3-none-any.whl", hash = "sha256:e3ec83835570fd0a9509f969162aeb9c65618f998b1f42918cfc8d45122fe953", size = 20516, upload-time = "2025-06-18T07:00:41.684Z" },
+    { url = "https://files.pythonhosted.org/packages/00/0b/b170089cd44848f25dbc9efda08e5aa4a8402d9a13f0d4d0f3d7808be539/wadler_lindig-0.1.8-py3-none-any.whl", hash = "sha256:8671e8c98449ae3f4e4ba720eccd63a502b3983042f8d112b49a9c6be49e8d92", size = 20840, upload-time = "2026-10-25T19:06:01.79Z" },
+]
+
+[[package]]
+name = "wadler-lindig-parts"
+version = "0.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "plum-dispatch" },
+    { name = "wadler-lindig" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/74/75/34a2914172c780d4bbac43a4175d2d1f51ca7e2574c3d0eb36501e4e21e4/wadler_lindig_parts-0.4.0.tar.gz", hash = "sha256:9eefe3431ac339b4d33123fa8502e47a5d898bc847d5df4da1b29985bc72cb23", size = 78335, upload-time = "2026-12-09T19:16:08.501Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/cc/92/623a8126dddcf199df4e50282cdc142c7ba4e1f98520fde503ab372551f2/wadler_lindig_parts-0.4.0-py3-none-any.whl", hash = "sha256:5590b1f9f2164d21657b56eab680219ec83933de9bd31b7c78c38e0ff9767c19", size = 31300, upload-time = "2026-12-09T19:16:07.441Z" },
 ]
 
 [[package]]
