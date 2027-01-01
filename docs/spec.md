@@ -5841,6 +5841,27 @@ properly, on GPU for the first.
    full-array top-k/evidence path and the `evidence_stats` override on
    `_finalize_posterior`.
 
+### Profile-mode periodogram on a GPU
+
+`periodogram(..., prior=False)` is far slower on a GPU than on a CPU for a source with
+64 or more observations, but not with 32 or fewer (nothing in between was measured). With
+10,000 trial periods and `n_terms=2`, `FourierRV` takes 19 ms at 32 observations and
+8.6 s at 64, where the CPU takes 0.09 s;
+`FourierAstrometry` goes from 53 ms to 15.2 s (`docs/benchmarks/periodograms.md`, RTX
+6000 Ada, jax 0.11.2). The marginal modes are not affected.
+
+The likely cause is the SVD inside the `jnp.linalg.lstsq` call of `_log_prob_profile`.
+On a GPU, JAX solves a batch of SVDs in one call only if both matrix dimensions are at
+most 32, and otherwise loops over the batch, here one matrix per trial period. The
+matrix is `(n_obs, n_linear)`, so `n_obs` sets the limit.
+
+Option, not yet tried on a GPU: take the `R` factor of a QR decomposition of `[X y]`
+(whitened) and run the least-squares solve on that. It has `n_linear + 1` rows whatever
+`n_obs` is, and gives the same χ² to rounding (checked on a CPU, including collinear
+columns). It keeps the SVD, which the solve needs because the trial columns can be
+collinear with the base ones, and JAX 0.11.2 does batch the QR on a GPU. Until then, run
+profile mode on a CPU.
+
 ### Periodogram for 2-d astrometry
 
 `harv.periodogram.periodogram` currently supports `RVData` and
