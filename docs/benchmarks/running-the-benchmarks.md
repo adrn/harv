@@ -152,8 +152,10 @@ default is one CPU device). On a multi-GPU machine, expose one GPU, e.g. with
 
 `HARV_NO_TYPECHECK=1`
 : Skips the beartype/jaxtyping import hooks in the root `conftest.py`. Those hooks
-only fire at JAX *trace* time, so they do not affect warm timings, but they do
-inflate the first-call compile number the report attributes to compilation.
+check arguments whenever Python calls a harv function. They don't slow down compiled
+code, but they inflate the first-call compile number, and add up to a few milliseconds
+to each call made outside `jax.jit` (`RejectionSampler.run`, and the `eager`
+periodogram timings).
 Leave it unset for the ordinary test suite, which wants the checks.
 
 `--bench`

@@ -400,13 +400,15 @@ def render_compile_table(
 
 
 def typecheck_note(device_meta: dict[str, dict]) -> list[str]:
-    """Flag compile times from runs that left the type-check hooks on."""
+    """Flag timings from runs that left the type-check hooks on."""
     hooked = [d for d, m in device_meta.items() if m.get("typecheck_hooks")]
     if not hooked:
         return []
     return [
         f"The type-check hooks were on for {' and '.join(hooked)}. They add to the",
-        "compile time, usually by less than 15%, and not to the other timings.",
+        "compile time, usually by less than 15%, and a few milliseconds at most to",
+        "each call made outside `jax.jit`, such as `RejectionSampler.run` or the",
+        "`eager` periodogram timings. Jitted calls are not affected.",
         "",
     ]
 

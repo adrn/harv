@@ -274,7 +274,9 @@ a cleared JIT cache. This is compilation plus one execution minus one
 execution, so it estimates compile time alone.
 
 The type-check hooks were on for CPU (Intel(R) Xeon(R) w5-3435X) and GPU (NVIDIA RTX 6000 Ada Generation). They add to the
-compile time, usually by less than 15%, and not to the other timings.
+compile time, usually by less than 15%, and a few milliseconds at most to
+each call made outside `jax.jit`, such as `RejectionSampler.run` or the
+`eager` periodogram timings. Jitted calls are not affected.
 
 | parameterization | CPU (Intel(R) Xeon(R) w5-3435X) | GPU (NVIDIA RTX 6000 Ada Generation) |
 |---|---|---|

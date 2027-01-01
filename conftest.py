@@ -90,9 +90,9 @@ pytest_collect_file = Sybil(
 # (benchmarks/, see docs/benchmarks/running-the-benchmarks.md): beartype
 # decorates Python-level functions, and `model.log_prob` is called inside
 # `jax.vmap` under `eqx.filter_jit`, so the checks run once at *trace* time.
-# That does not touch warm timings, but it does inflate the first-call compile
-# number the benchmarks report. Leave it unset everywhere else -- the test suite
-# wants the checks.
+# That does not slow down compiled code, but it does inflate the first-call compile
+# number the benchmarks report, and adds up to a few milliseconds to each call made
+# outside `jax.jit`. Leave it unset everywhere else -- the test suite wants the checks.
 #
 # TODO: extend to other subpackages as typing is completed:
 #   - harv.simulate
