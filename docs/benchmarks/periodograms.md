@@ -21,8 +21,10 @@ Generated from committed results; not rebuilt with the docs. See
 `periodogram` directly, without `jax.jit`, at the baseline value of the
 axis, after a first call has compiled the scan: that is what each call
 in a plain Python loop over same-shape sources costs. The difference
-from the jitted time is per-op dispatch of the code around the scan.
-`slope` is the log-log exponent of the
+from the jitted time is per-op dispatch of the code around the scan, plus
+padding: a direct call pads the trial grid so that grids of similar length
+share one compiled scan (10,000 periods become 12,288), and a jitted call
+does not. `slope` is the log-log exponent of the
 jitted times. † marks a profile-mode cell where `periodogram` lowered
 `n_terms` to keep the trial model overdetermined, so it timed fewer
 harmonics than the cell asked for; those cells are left out of `slope`

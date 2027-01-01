@@ -3616,15 +3616,14 @@ intermediate.
 **Measured, superseding earlier advice.** This section previously said to set
 `batch_size = n_prior_samples` on GPU "to let XLA fully utilize the device". The
 `batch_size` curve in `docs/benchmarks/rejection.md` does not support that: across the whole
-sweep the GPU spans only 1.04-1.13x between its best and worst batch size, and at
-`M = 1e7` the best measured GPU batch was `1e5`, not the largest. The device is
-already saturated at far smaller batches.
+sweep (`1e4` to `1e6`) the best and worst batch sizes differ by 1.13-1.28x on the GPU
+and 1.13-1.21x on the CPU, and at `M = 1e7` the best measured GPU batch was `1e5`, not
+the largest. The device is already saturated at far smaller batches.
 
-The knob matters *more* on CPU (1.55-1.84x on a single core), and its optimum
-**inverts under many-rank contention** -- a large batch that wins on an idle core
-can starve a full node of memory bandwidth. The default of 100,000 remains a
-reasonable starting point on CPU; tune it under the contention you will actually
-run. See `docs/at-scale.md`.
+On CPU the optimum **inverts under many-rank contention** -- a large batch that wins on
+an idle core can starve a full node of memory bandwidth. The default of 100,000 remains
+a reasonable starting point on CPU; tune it under the contention you will actually run.
+See `docs/at-scale.md`.
 
 **Exact Thiele-Innes prior.** A model whose parameterization or extensions integrate a
 prior correction (`applies_linear_prior_correction`) holds hundreds of quadrature nodes

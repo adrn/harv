@@ -672,9 +672,9 @@ def render_findings(  # noqa: C901
                 else "the per-call floor is visible at the small-`M` end of the table."
             )
             headline = (
-                f"At `M={_pow10(m_lo)}` the GPU is only "
-                f"{_fmt_range(small)} faster; at `M={_pow10(m_hi)}` it is "
-                f"{_fmt_range(large)}. The reason is in the"
+                f"CPU time divided by GPU time is {_fmt_range(small)} at "
+                f"`M={_pow10(m_lo)}` and {_fmt_range(large)} at `M={_pow10(m_hi)}`. "
+                "The reason is in the"
             )
             lines += [
                 "### The GPU advantage grows with library size",
@@ -706,8 +706,12 @@ def render_findings(  # noqa: C901
             "",
             "The spread across parameterizations is real work, not noise: the",
             "astrometric models carry more linear columns than the RV ones, and the",
-            "Thiele-Innes variant additionally evaluates a Jacobian correction per",
-            "sample.",
+            "Thiele-Innes variant also integrates its exact prior numerically. The",
+            "sampler skips that integral for samples with negligible likelihood, so",
+            "the cost depends on the data. With very few observations almost no",
+            "sample is negligible, so small `n_obs` can cost more than large `n_obs`,",
+            "and the Thiele-Innes `slope` in `n_obs` is not a power law. See",
+            "`skip_negligible_samples` in {doc}`/at-scale`.",
             "",
         ]
 
@@ -728,13 +732,7 @@ def render_findings(  # noqa: C901
 
     spreads = {d: _batch_spread(measurements, d) for d in devices}
     if any(spreads.values()):
-        # The heading must not claim a comparison the loaded data cannot support.
-        lines += [
-            "### `batch_size` matters more on CPU than on GPU"
-            if pair
-            else "### How much `batch_size` matters",
-            "",
-        ]
+        lines += ["### How much `batch_size` matters", ""]
         for d in devices:
             if spreads[d]:
                 lines.append(
@@ -754,7 +752,7 @@ def render_findings(  # noqa: C901
                 else []
             ),
             "The knob sets the working-set size of the `(batch, n_obs, n_linear)`",
-            "intermediate, which is why it moves CPU timings at all.",
+            "intermediate.",
             "",
             ":::{warning}",
             "Every CPU cell here is a **single process on an otherwise idle node**, so",

@@ -30,7 +30,7 @@ contradicting them.
 
 ### The GPU advantage grows with library size
 
-At `M=1e4` the GPU is only 0.9-8.0x faster; at `M=1e7` it is 25.3-65.5x. The reason is in the
+CPU time divided by GPU time is 0.9-8.0x at `M=1e4` and 25.3-65.5x at `M=1e7`. The reason is in the
 slopes: cost is near-linear in `M` on CPU and clearly sublinear on
 GPU, because a small library cannot fill the device. Below roughly
 `M=1e5` a GPU call is dominated by fixed cost, not by work — the smallest warm call measured here is 14 ms on GPU against 24 ms on CPU.
@@ -56,8 +56,12 @@ This is the number to plan a run from.
 
 The spread across parameterizations is real work, not noise: the
 astrometric models carry more linear columns than the RV ones, and the
-Thiele-Innes variant additionally evaluates a Jacobian correction per
-sample.
+Thiele-Innes variant also integrates its exact prior numerically. The
+sampler skips that integral for samples with negligible likelihood, so
+the cost depends on the data. With very few observations almost no
+sample is negligible, so small `n_obs` can cost more than large `n_obs`,
+and the Thiele-Innes `slope` in `n_obs` is not a power law. See
+`skip_negligible_samples` in {doc}`/at-scale`.
 
 ### The speedup is free
 
@@ -66,7 +70,7 @@ difference in `ln_Z_int_ess` is 2.8e-10. Both runs pin float64,
 and the GPU is not trading accuracy for speed — it is the same
 arithmetic, faster.
 
-### `batch_size` matters more on CPU than on GPU
+### How much `batch_size` matters
 
 - **CPU (Intel(R) Xeon(R) w5-3435X)**: slowest/fastest `batch_size` at fixed `M` spans 1.13-1.21x.
 - **GPU (NVIDIA RTX 6000 Ada Generation)**: slowest/fastest `batch_size` at fixed `M` spans 1.13-1.28x.
@@ -76,7 +80,7 @@ This inverts the guidance the design spec used to give. Setting
 assumed to be; the device is already saturated at far smaller
 batches.
 The knob sets the working-set size of the `(batch, n_obs, n_linear)`
-intermediate, which is why it moves CPU timings at all.
+intermediate.
 
 :::{warning}
 Every CPU cell here is a **single process on an otherwise idle node**, so
