@@ -20,7 +20,14 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from periodogram_grid import BASELINE, curve_definitions
-from report import REPO_ROOT, device_label, fmt_time, log_slope, md_table
+from report import (
+    REPO_ROOT,
+    device_label,
+    fmt_time,
+    log_slope,
+    md_table,
+    typecheck_note,
+)
 
 RESULTS_DIR = REPO_ROOT / "benchmarks" / "results" / "periodogram"
 PAGE_PATH = REPO_ROOT / "docs" / "benchmarks" / "periodograms.md"
@@ -69,6 +76,7 @@ def load_results(
                     "jax": info.get("jax_version"),
                     "harv": info.get("harv_version"),
                     "x64": info.get("x64"),
+                    "typecheck_hooks": info.get("typecheck_hooks"),
                 },
             )
     if not measurements:
@@ -324,6 +332,7 @@ def main() -> None:
         "JIT cache. Paid once per distinct data shape, whether or not the caller",
         "wraps `periodogram` in `jax.jit`.",
         "",
+        *typecheck_note(device_meta),
         md_table(["device", "compile"], compile_rows),
     ]
 

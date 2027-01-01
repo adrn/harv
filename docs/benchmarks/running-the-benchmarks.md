@@ -22,8 +22,9 @@ uv run --no-sync python -c "import jax; print(jax.devices())"
 # Verify the harness works (~30 s, 24 tiny cells across both benchmarks, exercises
 # the whole pipeline). Writes outside benchmarks/results/ so it cannot contaminate a
 # real run, and renders to its own files so it cannot overwrite the committed pages.
-HARV_NO_TYPECHECK=1 uv run --no-sync pytest benchmarks/ --bench --bench-smoke \
-    --benchmark-json=benchmarks/smoke/smoke.json
+HARV_NO_TYPECHECK=1 uv run --no-sync pytest \
+    benchmarks/test_rejection_scaling.py benchmarks/test_periodogram_scaling.py \
+    --bench --bench-smoke --benchmark-json=benchmarks/smoke/smoke.json
 uv run --no-sync python benchmarks/report.py \
     --results benchmarks/smoke --out benchmarks/smoke/rejection.md --include-smoke
 uv run --no-sync python benchmarks/report_periodogram.py \
@@ -32,7 +33,7 @@ uv run --no-sync python benchmarks/report_periodogram.py \
 # Clear out old runs: each report merges EVERY *.json in its results folder.
 rm -f benchmarks/results/rejection/*.json benchmarks/results/periodogram/*.json
 
-# Rejection sampler (hours per device).
+# Rejection sampler (about an hour on the CPU, 10 minutes on the GPU).
 HARV_NO_TYPECHECK=1 JAX_PLATFORMS=cpu uv run --no-sync pytest \
     benchmarks/test_rejection_scaling.py --bench --bench-expect=cpu \
     --benchmark-json=benchmarks/results/rejection/cpu.json
@@ -40,7 +41,7 @@ HARV_NO_TYPECHECK=1 uv run --no-sync pytest \
     benchmarks/test_rejection_scaling.py --bench --bench-expect=gpu \
     --benchmark-json=benchmarks/results/rejection/gpu.json
 
-# Periodogram (minutes per device).
+# Periodogram (about 3 minutes on the CPU, 50 minutes on the GPU).
 HARV_NO_TYPECHECK=1 JAX_PLATFORMS=cpu uv run --no-sync pytest \
     benchmarks/test_periodogram_scaling.py --bench --bench-expect=cpu \
     --benchmark-json=benchmarks/results/periodogram/cpu.json
@@ -254,7 +255,8 @@ is the source of truth; this table is a summary.
 
 ### Cost and resources
 
-Expect 1–3 hours per device, dominated by the ~16 cells at `M = 1e7`.
+About an hour on a Xeon w5-3435X and 10 minutes on an RTX 6000 Ada, dominated by the
+~16 cells at `M = 1e7`.
 
 Memory: prior libraries are built once per parameterization at that
 parameterization's largest required size and sliced down, with an
@@ -276,7 +278,7 @@ Both live in `benchmarks/grid.py`:
   get a fitted log-log slope column and a figure; categorical ones get a table.
 
 Run `--bench-smoke` after either change; it catches a broken `report.py` before a
-three-hour run rather than after it.
+long run rather than after it.
 
 (periodogram-benchmark)=
 ## Periodogram
@@ -329,7 +331,9 @@ take different code paths.
 ### Cost and resources
 
 About 1.5 minutes on a laptop CPU (Apple M4 Max), dominated by the `n_grid=1e5`
-profile-mode cells. The scan is a single `jax.vmap` over the grid with no chunking, so
+profile-mode cells. On a GPU (RTX 6000 Ada) it takes about 50 minutes, almost all of it
+in the profile-mode cells with 64 or more observations, which are much slower there than
+on a CPU. The scan is a single `jax.vmap` over the grid with no chunking, so
 peak memory grows with `n_grid × n_obs`; the `n_grid=1e5` cells are also a memory
 probe, which matters most on a GPU.
 

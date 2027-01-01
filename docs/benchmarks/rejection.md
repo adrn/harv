@@ -273,6 +273,9 @@ Median of `cold - warm` across every cell, where the cold call runs against
 a cleared JIT cache. This is compilation plus one execution minus one
 execution, so it estimates compile time alone.
 
+The type-check hooks were on for CPU (Intel(R) Xeon(R) w5-3435X) and GPU (NVIDIA RTX 6000 Ada Generation). They add to the
+compile time, usually by less than 15%, and not to the other timings.
+
 | parameterization | CPU (Intel(R) Xeon(R) w5-3435X) | GPU (NVIDIA RTX 6000 Ada Generation) |
 |---|---|---|
 | FourierAstrometry | 2.63 s | 4.37 s |

@@ -399,6 +399,18 @@ def render_compile_table(
     return md_table(["parameterization", *devices], rows)
 
 
+def typecheck_note(device_meta: dict[str, dict]) -> list[str]:
+    """Flag compile times from runs that left the type-check hooks on."""
+    hooked = [d for d, m in device_meta.items() if m.get("typecheck_hooks")]
+    if not hooked:
+        return []
+    return [
+        f"The type-check hooks were on for {' and '.join(hooked)}. They add to the",
+        "compile time, usually by less than 15%, and not to the other timings.",
+        "",
+    ]
+
+
 def render_plots(
     curve: str, plot: dict, devices: list[str], fig_dir: Path
 ) -> str | None:
@@ -971,6 +983,7 @@ def main() -> None:
         "a cleared JIT cache. This is compilation plus one execution minus one",
         "execution, so it estimates compile time alone.",
         "",
+        *typecheck_note(device_meta),
         render_compile_table(measurements, devices),
         "",
         "Compile cost is paid once per distinct input shape. In a population loop",
