@@ -7,8 +7,8 @@ one chunk. Each cell runs in a fresh subprocess that reports its own peak RSS
 mark. On a GPU, host RSS is the wrong number, so the probe also records the
 device's ``peak_bytes_in_use`` where the backend reports it.
 
-Results are written outside ``benchmarks/results/*.json``, as for
-``test_gaia_likelihood.py``; see ``docs/running-benchmarks.md``.
+Results are written outside ``benchmarks/results/rejection/``, as for
+``test_gaia_likelihood.py``; see ``docs/benchmarks/running-the-benchmarks.md``.
 """
 
 import json

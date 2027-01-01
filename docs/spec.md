@@ -177,11 +177,12 @@ method in `harv.kepler` validates its argument shapes and dtypes at call time du
 tests.
 
 Setting the environment variable `HARV_NO_TYPECHECK` skips the hooks entirely. It
-exists for the benchmark harness (`benchmarks/`, see `docs/running-benchmarks.md`):
+exists for the benchmark harness (`benchmarks/`, see `docs/benchmarks/running-the-benchmarks.md`):
 beartype decorates Python-level functions, and the hot paths are called inside
-`jax.vmap` under `eqx.filter_jit`, so the checks run once at *trace* time. That does
-not affect warm timings, but it does inflate the first-call compile cost the
-benchmarks report. Leave it unset everywhere else -- the test suite wants the checks.
+`jax.vmap` under `eqx.filter_jit`, so there the checks run once at *trace* time. That
+does not slow down compiled code, but it does inflate the first-call compile cost the
+benchmarks report, and adds up to a few milliseconds to each call made outside
+`jax.jit`. Leave it unset everywhere else -- the test suite wants the checks.
 
 ### Trace-friendly validation
 
@@ -3615,16 +3616,15 @@ intermediate.
 
 **Measured, superseding earlier advice.** This section previously said to set
 `batch_size = n_prior_samples` on GPU "to let XLA fully utilize the device". The
-`batch_size` curve in `docs/benchmarks.md` does not support that: across the whole
-sweep the GPU spans only 1.04-1.13x between its best and worst batch size, and at
-`M = 1e7` the best measured GPU batch was `1e5`, not the largest. The device is
-already saturated at far smaller batches.
+`batch_size` curve in `docs/benchmarks/rejection.md` does not support that: across the whole
+sweep (`1e4` to `1e6`) the best and worst batch sizes differ by 1.13-1.28x on the GPU
+and 1.13-1.21x on the CPU, and at `M = 1e7` the best measured GPU batch was `1e5`, not
+the largest. The device is already saturated at far smaller batches.
 
-The knob matters *more* on CPU (1.55-1.84x on a single core), and its optimum
-**inverts under many-rank contention** -- a large batch that wins on an idle core
-can starve a full node of memory bandwidth. The default of 100,000 remains a
-reasonable starting point on CPU; tune it under the contention you will actually
-run. See `docs/at-scale.md`.
+On CPU the optimum **inverts under many-rank contention** -- a large batch that wins on
+an idle core can starve a full node of memory bandwidth. The default of 100,000 remains
+a reasonable starting point on CPU; tune it under the contention you will actually run.
+See `docs/at-scale.md`.
 
 **Exact Thiele-Innes prior.** A model whose parameterization or extensions integrate a
 prior correction (`applies_linear_prior_correction`) holds hundreds of quadrature nodes
@@ -5842,6 +5842,27 @@ properly, on GPU for the first.
    full-array top-k/evidence path and the `evidence_stats` override on
    `_finalize_posterior`.
 
+### Profile-mode periodogram on a GPU
+
+`periodogram(..., prior=False)` is far slower on a GPU than on a CPU for a source with
+64 or more observations, but not with 32 or fewer (nothing in between was measured). With
+10,000 trial periods and `n_terms=2`, `FourierRV` takes 19 ms at 32 observations and
+8.6 s at 64, where the CPU takes 85 ms;
+`FourierAstrometry` goes from 53 ms to 15.2 s (`docs/benchmarks/periodograms.md`, RTX
+6000 Ada, jax 0.11.2). The marginal modes are not affected.
+
+The likely cause is the SVD inside the `jnp.linalg.lstsq` call of `_log_prob_profile`.
+On a GPU, JAX solves a batch of SVDs in one call only if both matrix dimensions are at
+most 32, and otherwise loops over the batch, here one matrix per trial period. The
+matrix is `(n_obs, n_linear)`, so `n_obs` sets the limit.
+
+Option, not yet tried on a GPU: take the `R` factor of a QR decomposition of `[X y]`
+(whitened) and run the least-squares solve on that. It has `n_linear + 1` rows whatever
+`n_obs` is, and gives the same χ² to rounding (checked on a CPU, including collinear
+columns). It keeps the SVD, which the solve needs because the trial columns can be
+collinear with the base ones, and JAX 0.11.2 does batch the QR on a GPU. Until then, run
+profile mode on a CPU.
+
 ### Periodogram for 2-d astrometry
 
 `harv.periodogram.periodogram` currently supports `RVData` and
@@ -5941,7 +5962,7 @@ role is already filled by `v_sys` / `ra0` / `dec0`.
 ### JIT compile time (TTFX)
 
 First-call JIT compile time is measured per parameterization by the benchmark
-harness (`docs/benchmarks.md`, "First-call compile cost") as `cold - warm` against a
+harness (`docs/benchmarks/rejection.md`, "First-call compile cost") as `cold - warm` against a
 cleared JIT cache. It has not yet been *optimized*. Potential approaches: smaller
 pytrees, pre-compilation of hot paths, compile-time caching.
 

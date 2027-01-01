@@ -11,8 +11,7 @@ sharp-bits
 tutorials/index
 api/index
 at-scale
-benchmarks
-running-benchmarks
+benchmarks/index
 :::
 
 [![arXiv][arxiv-badge]][arxiv-link]

@@ -178,9 +178,9 @@ In our own runs, we have found the following:
 `batch_size`
 : How many prior draws are evaluated in one vmapped step, which sets the working-set
 size of the `(batch_size, n_obs, n_linear)` intermediate. The default of 100,000 is a
-reasonable place to start. In our measurements (see {doc}`benchmarks`) it barely matters
-on GPU, since the device is already saturated at much smaller batches, and is worth a
-factor of roughly 1.5 to 2 on a single CPU core.
+reasonable place to start. In our measurements (see {doc}`benchmarks/rejection`), batch
+sizes from 10<sup>4</sup> to 10<sup>6</sup> changed the run time by less than 30% on both
+CPU and GPU.
 
 `max_samples_in_memory`
 : By default `run` holds the whole prior library at once, about 100 bytes per prior
@@ -202,12 +202,14 @@ the `top_k` best). Skipped samples still count as prior samples, and the posteri
 samples and evidence don't change in practice. On an M4 Max CPU with one JAX device, this
 lowered the cost per prior sample from 29 to 1.7 µs for the Gaia-4 astrometry, and by 8 to
 17 times for simulated *Gaia* data with a sampled parallax. It doesn't help when few
-samples are negligible, e.g., for a non-detection with `scale_parallax`, and the bounds
-then add a few percent to the run time. The integral in `ThieleInnesRV` is much cheaper,
-so there is less to gain: with 30 epochs, clear detections ran 2.3 times faster and
-non-detections 1.4 times slower. If you use `ThieleInnesRV` and most of your sources are
-non-detections, set `skip_negligible_samples=False`. The option has no effect on NUTS, and
-we have not tested it on a GPU.
+samples are negligible, e.g., for a non-detection with `scale_parallax` or a source with
+only a handful of epochs, and the bounds then add a few percent to the run time. The
+integral in `ThieleInnesRV` is much cheaper, so there is less to gain: with 30 epochs,
+clear detections ran 2.3 times faster and non-detections 1.4 times slower. If you use
+`ThieleInnesRV` and most of your sources are non-detections, set
+`skip_negligible_samples=False`. The option has no effect on NUTS. It works on a GPU too:
+in our benchmarks, simulated astrometry with 8 observations, where almost nothing could be
+skipped, took 16 times longer than with 16 observations.
 
 `scale_parallax`
 : The default priors on the orbit size and the proper motion have widths that scale with

@@ -1,11 +1,11 @@
-"""Turn pytest-benchmark JSON into the tracked ``docs/benchmarks.md`` page.
+"""Turn pytest-benchmark JSON into the tracked ``docs/benchmarks/rejection.md`` page.
 
 Usage::
 
     uv run -g bench python benchmarks/report.py
 
-Reads every ``benchmarks/results/*.json``, merges the runs by device, and writes
-the results page plus its log-log figures. The page is committed because
+Reads every ``benchmarks/results/rejection/*.json``, merges the runs by device, and
+writes the results page plus its log-log figures. The page is committed because
 ReadTheDocs has no GPU and must never try to regenerate it.
 """
 
@@ -32,9 +32,8 @@ from grid import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RESULTS_DIR = REPO_ROOT / "benchmarks" / "results"
-PAGE_PATH = REPO_ROOT / "docs" / "benchmarks.md"
-FIG_DIR = REPO_ROOT / "docs" / "_static" / "benchmarks"
+RESULTS_DIR = REPO_ROOT / "benchmarks" / "results" / "rejection"
+PAGE_PATH = REPO_ROOT / "docs" / "benchmarks" / "rejection.md"
 
 AXIS_LABELS = {
     "n_obs": "number of observations",
@@ -97,7 +96,7 @@ def load_results(
     if not files:
         msg = (
             f"no result files in {results_dir}. Run the benchmarks first "
-            f"(see docs/running-benchmarks.md)."
+            f"(see docs/benchmarks/running-the-benchmarks.md)."
         )
         raise SystemExit(msg)
 
@@ -400,8 +399,27 @@ def render_compile_table(
     return md_table(["parameterization", *devices], rows)
 
 
-def render_plots(curve: str, plot: dict, devices: list[str]) -> str | None:
-    """Log-log figure for one curve. Returns the markdown image line, or None."""
+def typecheck_note(device_meta: dict[str, dict]) -> list[str]:
+    """Flag timings from runs that left the type-check hooks on."""
+    hooked = [d for d, m in device_meta.items() if m.get("typecheck_hooks")]
+    if not hooked:
+        return []
+    return [
+        f"The type-check hooks were on for {' and '.join(hooked)}. They add to the",
+        "compile time, usually by less than 15%, and a few milliseconds at most to",
+        "each call made outside `jax.jit`, such as `RejectionSampler.run` or the",
+        "`eager` periodogram timings. Jitted calls are not affected.",
+        "",
+    ]
+
+
+def render_plots(
+    curve: str, plot: dict, devices: list[str], fig_dir: Path
+) -> str | None:
+    """Log-log figure for one curve, written under ``fig_dir``.
+
+    Returns the markdown image line, or None.
+    """
     if not plot or not any(plot["devices"].values()):
         return None
     import matplotlib as mpl
@@ -447,11 +465,11 @@ def render_plots(curve: str, plot: dict, devices: list[str]) -> str | None:
             alpha=0.7,
         )
 
-    FIG_DIR.mkdir(parents=True, exist_ok=True)
-    out = FIG_DIR / f"{curve}.png"
+    fig_dir.mkdir(parents=True, exist_ok=True)
+    out = fig_dir / f"rejection-{curve}.png"
     fig.savefig(out, dpi=140)
     plt.close(fig)
-    return f"![{CURVE_TITLES.get(curve, curve)}](_static/benchmarks/{out.name})"
+    return f"![{CURVE_TITLES.get(curve, curve)}](figures/{out.name})"
 
 
 # --- findings ---------------------------------------------------------------
@@ -646,9 +664,9 @@ def render_findings(  # noqa: C901
         "## What the numbers say",
         "",
         "Computed from the results in this page, on the hardware above. The",
-        "interpretation is fixed; the figures are not, so regenerating on your own",
-        "machine ({doc}`running-benchmarks`) updates them rather than contradicting",
-        "them.",
+        "interpretation is fixed; the figures are not, so regenerating on your",
+        "own machine ({doc}`running-the-benchmarks`) updates them rather than",
+        "contradicting them.",
         "",
     ]
 
@@ -668,9 +686,9 @@ def render_findings(  # noqa: C901
                 else "the per-call floor is visible at the small-`M` end of the table."
             )
             headline = (
-                f"At `M={_pow10(m_lo)}` the GPU is only "
-                f"{_fmt_range(small)} faster; at `M={_pow10(m_hi)}` it is "
-                f"{_fmt_range(large)}. The reason is in the"
+                f"CPU time divided by GPU time is {_fmt_range(small)} at "
+                f"`M={_pow10(m_lo)}` and {_fmt_range(large)} at `M={_pow10(m_hi)}`. "
+                "The reason is in the"
             )
             lines += [
                 "### The GPU advantage grows with library size",
@@ -684,7 +702,7 @@ def render_findings(  # noqa: C901
                 "**Consequence for population runs.** That floor is paid once per",
                 "source. Millions of sources at small `M` spend most of their time in",
                 "per-call overhead, so a GPU pays off through *bigger libraries*, not",
-                "through more calls. See {doc}`at-scale`.",
+                "through more calls. See {doc}`/at-scale`.",
                 "",
             ]
 
@@ -702,8 +720,12 @@ def render_findings(  # noqa: C901
             "",
             "The spread across parameterizations is real work, not noise: the",
             "astrometric models carry more linear columns than the RV ones, and the",
-            "Thiele-Innes variant additionally evaluates a Jacobian correction per",
-            "sample.",
+            "Thiele-Innes variant also integrates its exact prior numerically. The",
+            "sampler skips that integral for samples with negligible likelihood, so",
+            "the cost depends on the data. With very few observations almost no",
+            "sample is negligible, so small `n_obs` can cost more than large `n_obs`,",
+            "and the Thiele-Innes `slope` in `n_obs` is not a power law. See",
+            "`skip_negligible_samples` in {doc}`/at-scale`.",
             "",
         ]
 
@@ -724,13 +746,7 @@ def render_findings(  # noqa: C901
 
     spreads = {d: _batch_spread(measurements, d) for d in devices}
     if any(spreads.values()):
-        # The heading must not claim a comparison the loaded data cannot support.
-        lines += [
-            "### `batch_size` matters more on CPU than on GPU"
-            if pair
-            else "### How much `batch_size` matters",
-            "",
-        ]
+        lines += ["### How much `batch_size` matters", ""]
         for d in devices:
             if spreads[d]:
                 lines.append(
@@ -750,14 +766,14 @@ def render_findings(  # noqa: C901
                 else []
             ),
             "The knob sets the working-set size of the `(batch, n_obs, n_linear)`",
-            "intermediate, which is why it moves CPU timings at all.",
+            "intermediate.",
             "",
             ":::{warning}",
             "Every CPU cell here is a **single process on an otherwise idle node**, so",
             "these are per-core ceilings, not per-node predictions. Under many-rank",
             "contention the optimum moves *down*, because ranks compete for memory",
             "bandwidth — a large batch that wins alone can starve a full node. Measure",
-            "it under the contention you will actually run. See {doc}`at-scale`.",
+            "it under the contention you will actually run. See {doc}`/at-scale`.",
             ":::",
             "",
         ]
@@ -809,7 +825,7 @@ def render_findings(  # noqa: C901
             "Paid once per shape, so a population loop over identically-shaped data",
             "amortizes it to nothing — and a catalog with a different epoch count per",
             "source pays it *per source*, which is why bucketing epoch counts is the",
-            "first thing to do with real astrometry. See {doc}`at-scale`.",
+            "first thing to do with real astrometry. See {doc}`/at-scale`.",
             "",
         ]
 
@@ -847,7 +863,7 @@ SMOKE_BANNER = [
     "`--bench-smoke` run: a handful of tiny cells at `M = 1e4` whose only",
     "job is to prove the harness and this report generator work end to end.",
     "The timings are meaningless as a description of harv's performance.",
-    "Replace them with a real run -- see {doc}`running-benchmarks`.",
+    "Replace them with a real run -- see {doc}`running-the-benchmarks`.",
     ":::",
     "",
 ]
@@ -893,6 +909,9 @@ def main() -> None:
     measurements, device_meta = load_results(
         Path(args.results), include_smoke=args.include_smoke
     )
+    if not measurements:
+        msg = f"no rejection-sampler results in {args.results}."
+        raise SystemExit(msg)
     devices = sorted(device_meta, key=lambda d: (not d.startswith("CPU"), d))
 
     mode = next(
@@ -903,7 +922,7 @@ def main() -> None:
     definitions = curve_definitions(full=mode == "full", smoke=mode == "smoke")
 
     lines = [
-        "# Benchmarks",
+        "# Rejection sampling",
         "",
     ]
     lines += SMOKE_BANNER if mode == "smoke" else []
@@ -915,7 +934,7 @@ def main() -> None:
         ":::{note}",
         "This page is generated from committed benchmark results and is **not**",
         "rebuilt when the docs build — ReadTheDocs has no GPU. To regenerate it, see",
-        "{doc}`running-benchmarks`.",
+        "{doc}`running-the-benchmarks`.",
         ":::",
         "",
         "## Run metadata",
@@ -954,7 +973,8 @@ def main() -> None:
                 "",
             ]
         if not args.no_plots:
-            img = render_plots(curve, plot, devices)
+            # Figures live beside the page, so a smoke report never touches docs/.
+            img = render_plots(curve, plot, devices, Path(args.out).parent / "figures")
             if img:
                 lines += [img, ""]
 
@@ -965,6 +985,7 @@ def main() -> None:
         "a cleared JIT cache. This is compilation plus one execution minus one",
         "execution, so it estimates compile time alone.",
         "",
+        *typecheck_note(device_meta),
         render_compile_table(measurements, devices),
         "",
         "Compile cost is paid once per distinct input shape. In a population loop",
