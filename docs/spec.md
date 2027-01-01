@@ -5847,7 +5847,7 @@ properly, on GPU for the first.
 `periodogram(..., prior=False)` is far slower on a GPU than on a CPU for a source with
 64 or more observations, but not with 32 or fewer (nothing in between was measured). With
 10,000 trial periods and `n_terms=2`, `FourierRV` takes 19 ms at 32 observations and
-8.6 s at 64, where the CPU takes 0.09 s;
+8.6 s at 64, where the CPU takes 85 ms;
 `FourierAstrometry` goes from 53 ms to 15.2 s (`docs/benchmarks/periodograms.md`, RTX
 6000 Ada, jax 0.11.2). The marginal modes are not affected.
 
