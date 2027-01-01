@@ -14,8 +14,8 @@ rebuilt when the docs build — ReadTheDocs has no GPU. To regenerate it, see
 
 | device | date | platform | jax | harv | float64 | top_k |
 |---|---|---|---|---|---|---|
-| CPU (Intel(R) Xeon(R) w5-3435X) | 2026-10-19 | Linux / py3.14.5 | 0.8.1 | 0.0.2.dev184+g8912c38de | yes | 256 |
-| GPU (NVIDIA RTX 6000 Ada Generation) | 2026-10-19 | Linux / py3.14.5 | 0.8.1 | 0.0.2.dev184+g8912c38de | yes | 256 |
+| CPU (Intel(R) Xeon(R) w5-3435X) | 2027-01-01 | Linux / py3.14.5 | 0.11.2 | 0.2.1.dev195+g0fac1844b | yes | 256 |
+| GPU (NVIDIA RTX 6000 Ada Generation) | 2027-01-01 | Linux / py3.14.5 | 0.11.2 | 0.2.1.dev195+g0fac1844b | yes | 256 |
 
 All cells use `top_k` selection, which gives a static output shape so that
 timings are not contaminated by recompilation as the accepted-sample count
@@ -30,10 +30,10 @@ contradicting them.
 
 ### The GPU advantage grows with library size
 
-At `M=1e4` the GPU is only 2.3-8.5x faster; at `M=1e7` it is 34.0-58.4x. The reason is in the
+At `M=1e4` the GPU is only 0.9-8.0x faster; at `M=1e7` it is 25.3-65.5x. The reason is in the
 slopes: cost is near-linear in `M` on CPU and clearly sublinear on
 GPU, because a small library cannot fill the device. Below roughly
-`M=1e5` a GPU call is dominated by fixed cost, not by work — the smallest warm call measured here is 9 ms on GPU against 36 ms on CPU.
+`M=1e5` a GPU call is dominated by fixed cost, not by work — the smallest warm call measured here is 14 ms on GPU against 24 ms on CPU.
 
 **Consequence for population runs.** That floor is paid once per
 source. Millions of sources at small `M` spend most of their time in
@@ -47,31 +47,29 @@ This is the number to plan a run from.
 
 | parameterization | CPU (Intel(R) Xeon(R) w5-3435X) | GPU (NVIDIA RTX 6000 Ada Generation) |
 |---|---|---|
-| StandardRV | 0.45 | 26.0 |
-| EcoswEsinwRV | 0.45 | 26.0 |
-| FourierRV | 0.40 | 20.5 |
-| StandardAstrometry | 0.28 | 13.5 |
-| ThieleInnesAstrometry | 0.18 | 6.2 |
-| FourierAstrometry | 0.15 | 5.8 |
+| StandardRV | 0.97 | 30.1 |
+| SqrtEccRV | 0.96 | 29.5 |
+| FourierRV | 0.60 | 32.5 |
+| StandardAstrometry | 0.62 | 15.7 |
+| ThieleInnesAstrometry | 0.13 | 6.7 |
+| FourierAstrometry | 0.16 | 10.6 |
 
 The spread across parameterizations is real work, not noise: the
 astrometric models carry more linear columns than the RV ones, and the
-Thiele-Innes variant additionally evaluates a prior correction per sample.
-(These numbers predate its exact prior, which costs ~25 µs more per sample
-on a CPU, or ~1 to 3 µs when the rejection sampler can skip most samples; rerun
-the benchmarks before relying on them.)
+Thiele-Innes variant additionally evaluates a Jacobian correction per
+sample.
 
 ### The speedup is free
 
 Across all 66 cells measured on both devices, the largest relative
-difference in `ln_Z_int_ess` is 1.4e-10. Both runs pin float64,
+difference in `ln_Z_int_ess` is 2.8e-10. Both runs pin float64,
 and the GPU is not trading accuracy for speed — it is the same
 arithmetic, faster.
 
 ### `batch_size` matters more on CPU than on GPU
 
-- **CPU (Intel(R) Xeon(R) w5-3435X)**: slowest/fastest `batch_size` at fixed `M` spans 1.17-1.23x.
-- **GPU (NVIDIA RTX 6000 Ada Generation)**: slowest/fastest `batch_size` at fixed `M` spans 1.07-1.13x.
+- **CPU (Intel(R) Xeon(R) w5-3435X)**: slowest/fastest `batch_size` at fixed `M` spans 1.13-1.21x.
+- **GPU (NVIDIA RTX 6000 Ada Generation)**: slowest/fastest `batch_size` at fixed `M` spans 1.13-1.28x.
 
 This inverts the guidance the design spec used to give. Setting
 `batch_size = n_prior_samples` on GPU is not the lever it was
@@ -90,8 +88,8 @@ it under the contention you will actually run. See {doc}`/at-scale`.
 
 ### Streaming from HDF5 costs the GPU much more than the CPU
 
-- **CPU (Intel(R) Xeon(R) w5-3435X)**: 1.11-1.33x of the in-memory time.
-- **GPU (NVIDIA RTX 6000 Ada Generation)**: 1.36-1.68x of the in-memory time.
+- **CPU (Intel(R) Xeon(R) w5-3435X)**: 1.06-1.25x of the in-memory time.
+- **GPU (NVIDIA RTX 6000 Ada Generation)**: 1.65-2.16x of the in-memory time.
 
 The absolute I/O cost is similar; what differs is what it is
 competing with. On CPU the compute is slow enough to hide the
@@ -102,31 +100,13 @@ for libraries that genuinely cannot.
 
 ### Compilation is a per-shape tax, and it is higher on GPU
 
-- **CPU (Intel(R) Xeon(R) w5-3435X)**: 1.5-2.9 s per distinct input shape.
-- **GPU (NVIDIA RTX 6000 Ada Generation)**: 4.7-6.9 s per distinct input shape.
+- **CPU (Intel(R) Xeon(R) w5-3435X)**: 2.1-5.3 s per distinct input shape.
+- **GPU (NVIDIA RTX 6000 Ada Generation)**: 4.4-11.0 s per distinct input shape.
 
 Paid once per shape, so a population loop over identically-shaped data
 amortizes it to nothing — and a catalog with a different epoch count per
 source pays it *per source*, which is why bucketing epoch counts is the
 first thing to do with real astrometry. See {doc}`/at-scale`.
-
-### The GPU advantage falls away at large `n_obs`
-
-For `FourierRV` the speedup drops from 51x at `n_obs=128` to
-14x at `n_obs=256` — a discontinuity, not a trend, and all
-six parameterizations show it at the same place.
-
-:::{note}
-The arithmetic points at the working set: at `batch_size=1e5` and
-`n_obs=256`, one float64 column array is
-`1e5 x 256 x 8 B = 205 MB`, and the design
-matrix holds several. Lowering `batch_size` so that
-`batch_size x n_obs` stays roughly constant is the obvious remedy,
-**but this grid did not measure it** — the `batch_size` curve
-was only run at `n_obs=64`. Treat the
-cause as a hypothesis and measure it on your own data before relying
-on it.
-:::
 
 ## Scaling with number of observations
 
@@ -137,34 +117,34 @@ All other axes are held at the baseline: `n_obs=64`, `M=1e6`, `batch_size=1e5`, 
 
 | parameterization | 8 | 16 | 32 | 64 | 128 | 256 | slope |
 |---|---|---|---|---|---|---|---|
-| EcoswEsinwRV | 950.3 ms | 1.17 s | 1.57 s | 2.42 s | 3.60 s | 6.36 s | +0.55 |
-| FourierAstrometry | 2.54 s | 2.99 s | 4.25 s | 6.93 s | 11.40 s | 19.71 s | +0.61 |
-| FourierRV | 1.17 s | 1.41 s | 1.75 s | 2.49 s | 4.08 s | 6.83 s | +0.51 |
-| StandardAstrometry | 1.68 s | 1.82 s | 2.35 s | 3.61 s | 5.82 s | 10.19 s | +0.53 |
-| StandardRV | 986.9 ms | 1.16 s | 1.49 s | 2.20 s | 3.58 s | 6.27 s | +0.54 |
-| ThieleInnesAstrometry | 2.80 s | 3.18 s | 3.82 s | 5.45 s | 8.90 s | 16.14 s | +0.50 |
+| FourierAstrometry | 2.47 s | 2.87 s | 3.93 s | 6.20 s | 11.45 s | 20.16 s | +0.62 |
+| FourierRV | 784.1 ms | 927.8 ms | 1.22 s | 1.70 s | 2.61 s | 4.23 s | +0.49 |
+| SqrtEccRV | 607.2 ms | 645.3 ms | 808.5 ms | 1.04 s | 1.52 s | 2.43 s | +0.40 |
+| StandardAstrometry | 801.5 ms | 876.8 ms | 1.14 s | 1.63 s | 2.50 s | 4.31 s | +0.49 |
+| StandardRV | 601.7 ms | 645.4 ms | 795.1 ms | 1.03 s | 1.50 s | 2.41 s | +0.40 |
+| ThieleInnesAstrometry | 59.93 s | 5.47 s | 6.45 s | 6.89 s | 9.84 s | 12.88 s | -0.24 |
 
 **GPU (NVIDIA RTX 6000 Ada Generation)** — median wall time
 
 | parameterization | 8 | 16 | 32 | 64 | 128 | 256 | slope |
 |---|---|---|---|---|---|---|---|
-| EcoswEsinwRV | 29.7 ms | 32.4 ms | 35.6 ms | 52.3 ms | 83.5 ms | 523.3 ms | +0.72 |
-| FourierAstrometry | 84.6 ms | 88.3 ms | 124.6 ms | 193.7 ms | 319.7 ms | 571.0 ms | +0.57 |
-| FourierRV | 42.3 ms | 43.6 ms | 48.3 ms | 60.8 ms | 80.6 ms | 481.0 ms | +0.59 |
-| StandardAstrometry | 58.3 ms | 63.0 ms | 75.0 ms | 96.9 ms | 137.5 ms | 577.2 ms | +0.58 |
-| StandardRV | 25.7 ms | 30.5 ms | 38.7 ms | 53.9 ms | 85.6 ms | 529.2 ms | +0.76 |
-| ThieleInnesAstrometry | 127.1 ms | 133.9 ms | 148.6 ms | 186.9 ms | 238.0 ms | 682.4 ms | +0.43 |
+| FourierAstrometry | 63.8 ms | 68.4 ms | 80.4 ms | 112.0 ms | 174.8 ms | 280.8 ms | +0.44 |
+| FourierRV | 25.4 ms | 28.6 ms | 34.8 ms | 48.5 ms | 71.8 ms | 89.2 ms | +0.39 |
+| SqrtEccRV | 40.1 ms | 41.6 ms | 53.6 ms | 51.4 ms | 76.6 ms | 124.7 ms | +0.31 |
+| StandardAstrometry | 42.9 ms | 47.6 ms | 57.3 ms | 88.0 ms | 133.2 ms | 225.7 ms | +0.49 |
+| StandardRV | 25.3 ms | 29.8 ms | 38.6 ms | 50.5 ms | 75.1 ms | 125.6 ms | +0.46 |
+| ThieleInnesAstrometry | 2.26 s | 137.9 ms | 158.3 ms | 180.8 ms | 221.5 ms | 351.5 ms | -0.32 |
 
 **Speedup** — CPU (Intel(R) Xeon(R) w5-3435X) / GPU (NVIDIA RTX 6000 Ada Generation) (>1 means GPU (NVIDIA RTX 6000 Ada Generation) is faster)
 
 | parameterization | 8 | 16 | 32 | 64 | 128 | 256 |
 |---|---|---|---|---|---|---|
-| EcoswEsinwRV | 32.0x | 36.1x | 44.1x | 46.3x | 43.2x | 12.2x |
-| FourierAstrometry | 30.1x | 33.9x | 34.1x | 35.8x | 35.7x | 34.5x |
-| FourierRV | 27.5x | 32.3x | 36.2x | 41.0x | 50.6x | 14.2x |
-| StandardAstrometry | 28.8x | 29.0x | 31.4x | 37.2x | 42.3x | 17.7x |
-| StandardRV | 38.4x | 38.1x | 38.5x | 40.8x | 41.8x | 11.8x |
-| ThieleInnesAstrometry | 22.1x | 23.7x | 25.7x | 29.2x | 37.4x | 23.6x |
+| FourierAstrometry | 38.7x | 42.0x | 48.9x | 55.4x | 65.5x | 71.8x |
+| FourierRV | 30.9x | 32.5x | 35.0x | 35.1x | 36.3x | 47.5x |
+| SqrtEccRV | 15.1x | 15.5x | 15.1x | 20.2x | 19.8x | 19.5x |
+| StandardAstrometry | 18.7x | 18.4x | 19.9x | 18.5x | 18.8x | 19.1x |
+| StandardRV | 23.8x | 21.6x | 20.6x | 20.3x | 20.0x | 19.2x |
+| ThieleInnesAstrometry | 26.5x | 39.7x | 40.7x | 38.1x | 44.4x | 36.6x |
 
 `slope` is the exponent of a log-log least-squares fit: 1.0 is linear
 in number of observations, 0.0 is free.
@@ -180,34 +160,34 @@ All other axes are held at the baseline: `n_obs=64`, `M=1e6`, `batch_size=1e5`, 
 
 | parameterization | 10000 | 100000 | 1000000 | 10000000 | slope |
 |---|---|---|---|---|---|
-| EcoswEsinwRV | 40.7 ms | 274.6 ms | 2.42 s | 22.26 s | +0.92 |
-| FourierAstrometry | 97.9 ms | 782.7 ms | 6.93 s | 67.75 s | +0.95 |
-| FourierRV | 40.4 ms | 280.7 ms | 2.49 s | 24.74 s | +0.93 |
-| StandardAstrometry | 69.5 ms | 457.2 ms | 3.61 s | 35.92 s | +0.90 |
-| StandardRV | 36.1 ms | 245.5 ms | 2.20 s | 22.42 s | +0.93 |
-| ThieleInnesAstrometry | 75.6 ms | 591.0 ms | 5.45 s | 54.59 s | +0.95 |
+| FourierAstrometry | 112.1 ms | 703.1 ms | 6.20 s | 61.59 s | +0.92 |
+| FourierRV | 30.2 ms | 185.8 ms | 1.70 s | 16.72 s | +0.92 |
+| SqrtEccRV | 24.5 ms | 115.8 ms | 1.04 s | 10.37 s | +0.88 |
+| StandardAstrometry | 38.1 ms | 212.1 ms | 1.63 s | 16.11 s | +0.88 |
+| StandardRV | 23.6 ms | 117.4 ms | 1.03 s | 10.26 s | +0.89 |
+| ThieleInnesAstrometry | 206.9 ms | 806.9 ms | 6.89 s | 76.90 s | +0.86 |
 
 **GPU (NVIDIA RTX 6000 Ada Generation)** — median wall time
 
 | parameterization | 10000 | 100000 | 1000000 | 10000000 | slope |
 |---|---|---|---|---|---|
-| EcoswEsinwRV | 11.3 ms | 14.4 ms | 52.3 ms | 385.0 ms | +0.52 |
-| FourierAstrometry | 11.6 ms | 30.7 ms | 193.7 ms | 1.72 s | +0.73 |
-| FourierRV | 8.9 ms | 13.3 ms | 60.8 ms | 488.9 ms | +0.59 |
-| StandardAstrometry | 17.4 ms | 24.8 ms | 96.9 ms | 742.8 ms | +0.55 |
-| StandardRV | 15.5 ms | 18.3 ms | 53.9 ms | 383.9 ms | +0.47 |
-| ThieleInnesAstrometry | 16.7 ms | 32.6 ms | 186.9 ms | 1.60 s | +0.67 |
+| FourierAstrometry | 14.5 ms | 23.9 ms | 112.0 ms | 940.2 ms | +0.61 |
+| FourierRV | 17.1 ms | 20.0 ms | 48.5 ms | 307.3 ms | +0.41 |
+| SqrtEccRV | 25.9 ms | 19.6 ms | 51.4 ms | 339.5 ms | +0.38 |
+| StandardAstrometry | 21.2 ms | 27.5 ms | 88.0 ms | 636.4 ms | +0.49 |
+| StandardRV | 15.4 ms | 19.0 ms | 50.5 ms | 332.7 ms | +0.44 |
+| ThieleInnesAstrometry | 26.0 ms | 42.2 ms | 180.8 ms | 1.49 s | +0.59 |
 
 **Speedup** — CPU (Intel(R) Xeon(R) w5-3435X) / GPU (NVIDIA RTX 6000 Ada Generation) (>1 means GPU (NVIDIA RTX 6000 Ada Generation) is faster)
 
 | parameterization | 10000 | 100000 | 1000000 | 10000000 |
 |---|---|---|---|---|
-| EcoswEsinwRV | 3.6x | 19.1x | 46.3x | 57.8x |
-| FourierAstrometry | 8.5x | 25.5x | 35.8x | 39.3x |
-| FourierRV | 4.5x | 21.1x | 41.0x | 50.6x |
-| StandardAstrometry | 4.0x | 18.4x | 37.2x | 48.4x |
-| StandardRV | 2.3x | 13.4x | 40.8x | 58.4x |
-| ThieleInnesAstrometry | 4.5x | 18.1x | 29.2x | 34.0x |
+| FourierAstrometry | 7.8x | 29.4x | 55.4x | 65.5x |
+| FourierRV | 1.8x | 9.3x | 35.1x | 54.4x |
+| SqrtEccRV | 0.9x | 5.9x | 20.2x | 30.5x |
+| StandardAstrometry | 1.8x | 7.7x | 18.5x | 25.3x |
+| StandardRV | 1.5x | 6.2x | 20.3x | 30.9x |
+| ThieleInnesAstrometry | 8.0x | 19.1x | 38.1x | 51.8x |
 
 `slope` is the exponent of a log-log least-squares fit: 1.0 is linear
 in prior library size $M$, 0.0 is free.
@@ -223,28 +203,28 @@ All other axes are held at the baseline: `n_obs=64`, `M=1e6`, `batch_size=1e5`, 
 
 | parameterization | 10000 | 100000 | 1000000 | slope |
 |---|---|---|---|---|
-| StandardAstrometry | 4.08 s | 3.61 s | 4.35 s | +0.01 |
-| StandardAstrometry M=10,000,000 | 40.97 s | 35.92 s | 34.34 s | -0.04 |
-| StandardRV | 2.51 s | 2.20 s | 2.16 s | -0.03 |
-| StandardRV M=10,000,000 | 25.52 s | 22.42 s | 20.73 s | -0.05 |
+| StandardAstrometry | 1.50 s | 1.63 s | 1.76 s | +0.03 |
+| StandardAstrometry M=10,000,000 | 14.92 s | 16.11 s | 14.21 s | -0.01 |
+| StandardRV | 1.05 s | 1.03 s | 895.9 ms | -0.03 |
+| StandardRV M=10,000,000 | 10.59 s | 10.26 s | 8.74 s | -0.04 |
 
 **GPU (NVIDIA RTX 6000 Ada Generation)** — median wall time
 
 | parameterization | 10000 | 100000 | 1000000 | slope |
 |---|---|---|---|---|
-| StandardAstrometry | 102.2 ms | 96.9 ms | 95.8 ms | -0.01 |
-| StandardAstrometry M=10,000,000 | 794.7 ms | 742.8 ms | 751.2 ms | -0.01 |
-| StandardRV | 60.5 ms | 53.9 ms | 55.1 ms | -0.02 |
-| StandardRV M=10,000,000 | 433.4 ms | 383.9 ms | 382.4 ms | -0.03 |
+| StandardAstrometry | 97.7 ms | 88.0 ms | 76.6 ms | -0.05 |
+| StandardAstrometry M=10,000,000 | 720.2 ms | 636.4 ms | 642.9 ms | -0.02 |
+| StandardRV | 58.5 ms | 50.5 ms | 51.3 ms | -0.03 |
+| StandardRV M=10,000,000 | 400.7 ms | 332.7 ms | 349.8 ms | -0.03 |
 
 **Speedup** — CPU (Intel(R) Xeon(R) w5-3435X) / GPU (NVIDIA RTX 6000 Ada Generation) (>1 means GPU (NVIDIA RTX 6000 Ada Generation) is faster)
 
 | parameterization | 10000 | 100000 | 1000000 |
 |---|---|---|---|
-| StandardAstrometry | 39.9x | 37.2x | 45.5x |
-| StandardAstrometry M=10,000,000 | 51.6x | 48.4x | 45.7x |
-| StandardRV | 41.5x | 40.8x | 39.1x |
-| StandardRV M=10,000,000 | 58.9x | 58.4x | 54.2x |
+| StandardAstrometry | 15.3x | 18.5x | 22.9x |
+| StandardAstrometry M=10,000,000 | 20.7x | 25.3x | 22.1x |
+| StandardRV | 17.9x | 20.3x | 17.5x |
+| StandardRV M=10,000,000 | 26.4x | 30.9x | 25.0x |
 
 `slope` is the exponent of a log-log least-squares fit: 1.0 is linear
 in `batch_size`, 0.0 is free.
@@ -260,28 +240,28 @@ All other axes are held at the baseline: `n_obs=64`, `M=1e6`, `batch_size=1e5`, 
 
 | parameterization | hdf5 | memory |
 |---|---|---|
-| StandardAstrometry | 4.80 s | 3.61 s |
-| StandardAstrometry M=10,000,000 | 47.82 s | 35.92 s |
-| StandardRV | 2.46 s | 2.20 s |
-| StandardRV M=10,000,000 | 25.00 s | 22.42 s |
+| StandardAstrometry | 2.02 s | 1.63 s |
+| StandardAstrometry M=10,000,000 | 20.10 s | 16.11 s |
+| StandardRV | 1.11 s | 1.03 s |
+| StandardRV M=10,000,000 | 10.83 s | 10.26 s |
 
 **GPU (NVIDIA RTX 6000 Ada Generation)** — median wall time
 
 | parameterization | hdf5 | memory |
 |---|---|---|
-| StandardAstrometry | 131.4 ms | 96.9 ms |
-| StandardAstrometry M=10,000,000 | 1.18 s | 742.8 ms |
-| StandardRV | 76.6 ms | 53.9 ms |
-| StandardRV M=10,000,000 | 645.0 ms | 383.9 ms |
+| StandardAstrometry | 149.5 ms | 88.0 ms |
+| StandardAstrometry M=10,000,000 | 1.24 s | 636.4 ms |
+| StandardRV | 83.4 ms | 50.5 ms |
+| StandardRV M=10,000,000 | 717.3 ms | 332.7 ms |
 
 **Speedup** — CPU (Intel(R) Xeon(R) w5-3435X) / GPU (NVIDIA RTX 6000 Ada Generation) (>1 means GPU (NVIDIA RTX 6000 Ada Generation) is faster)
 
 | parameterization | hdf5 | memory |
 |---|---|---|
-| StandardAstrometry | 36.5x | 37.2x |
-| StandardAstrometry M=10,000,000 | 40.6x | 48.4x |
-| StandardRV | 32.1x | 40.8x |
-| StandardRV M=10,000,000 | 38.8x | 58.4x |
+| StandardAstrometry | 13.5x | 18.5x |
+| StandardAstrometry M=10,000,000 | 16.3x | 25.3x |
+| StandardRV | 13.3x | 20.3x |
+| StandardRV M=10,000,000 | 15.1x | 30.9x |
 
 ## First-call compile cost
 
@@ -291,12 +271,12 @@ execution, so it estimates compile time alone.
 
 | parameterization | CPU (Intel(R) Xeon(R) w5-3435X) | GPU (NVIDIA RTX 6000 Ada Generation) |
 |---|---|---|
-| EcoswEsinwRV | 2.23 s | 5.19 s |
-| FourierAstrometry | 1.68 s | 5.08 s |
-| FourierRV | 1.53 s | 4.69 s |
-| StandardAstrometry | 2.62 s | 6.92 s |
-| StandardRV | 2.36 s | 6.13 s |
-| ThieleInnesAstrometry | 2.92 s | 6.88 s |
+| FourierAstrometry | 2.63 s | 4.37 s |
+| FourierRV | 2.05 s | 5.07 s |
+| SqrtEccRV | 2.61 s | 5.57 s |
+| StandardAstrometry | 2.64 s | 6.38 s |
+| StandardRV | 2.40 s | 5.14 s |
+| ThieleInnesAstrometry | 5.35 s | 11.03 s |
 
 Compile cost is paid once per distinct input shape. In a population loop
 over many sources with identical data shapes it is amortized to nothing;

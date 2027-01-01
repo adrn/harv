@@ -13,8 +13,7 @@ Generated from committed results; not rebuilt with the docs. See
 
 | device | date | platform | jax | harv | float64 |
 |---|---|---|---|---|---|
-| CPU (Intel(R) Xeon(R) w5-3435X) | 2026-10-19 | Linux / py3.14.5 | 0.8.1 | 0.0.2.dev184+g8912c38de | yes |
-| GPU (NVIDIA RTX 6000 Ada Generation) | 2026-10-19 | Linux / py3.14.5 | 0.8.1 | 0.0.2.dev184+g8912c38de | yes |
+| CPU (Intel(R) Xeon(R) w5-3435X) | 2027-01-01 | Linux / py3.14.5 | 0.11.2 | 0.2.1.dev195+g0fac1844b | yes |
 
 `flat` is a fixed Gaussian amplitude prior, `period_dependent` a
 `LinearPriorCallable` resolved at every trial period, and `profile` is
@@ -37,23 +36,12 @@ Held at `n_grid=10,000`, `n_terms=2`.
 
 | series | 8 | 16 | 32 | 64 | 128 | 256 | slope | eager @ 64 |
 |---|---|---|---|---|---|---|---|---|
-| FourierRV flat | 12.6 ms | 16.3 ms | 17.6 ms | 31.7 ms | 52.7 ms | 97.9 ms | 0.59 | 44.7 ms |
-| FourierRV period_dependent | 12.7 ms | 13.6 ms | 17.3 ms | 28.3 ms | 54.6 ms | 101.6 ms | 0.62 | 50.2 ms |
-| FourierRV profile | 30.4 ms † | 66.8 ms | 80.8 ms | 99.1 ms | 149.8 ms | 236.0 ms | 0.45 | 112.9 ms |
-| FourierAstrometry flat | 21.1 ms | 28.9 ms | 59.9 ms | 107.4 ms | 190.4 ms | 340.0 ms | 0.83 | 138.1 ms |
-| FourierAstrometry period_dependent | 53.9 ms | 50.0 ms | 65.3 ms | 115.4 ms | 205.0 ms | 352.6 ms | 0.58 | 149.9 ms |
-| FourierAstrometry profile | 95.2 ms † | 152.9 ms † | 308.3 ms | 363.2 ms | 491.6 ms | 734.5 ms | 0.42 | 380.5 ms |
-
-**GPU (NVIDIA RTX 6000 Ada Generation)**
-
-| series | 8 | 16 | 32 | 64 | 128 | 256 | slope | eager @ 64 |
-|---|---|---|---|---|---|---|---|---|
-| FourierRV flat | 0.6 ms | 0.6 ms | 0.7 ms | 0.7 ms | 0.9 ms | 5.3 ms | 0.52 | 19.2 ms |
-| FourierRV period_dependent | 0.6 ms | 0.6 ms | 0.7 ms | 0.8 ms | 0.9 ms | 5.4 ms | 0.50 | 25.8 ms |
-| FourierRV profile | 12.0 ms † | 17.2 ms | 18.7 ms | 8.64 s | 8.58 s | 8.55 s | 2.68 | 8.66 s |
-| FourierAstrometry flat | 1.1 ms | 1.1 ms | 1.6 ms | 2.1 ms | 3.7 ms | 6.3 ms | 0.52 | 46.3 ms |
-| FourierAstrometry period_dependent | 1.8 ms | 1.9 ms | 2.2 ms | 2.9 ms | 4.3 ms | 7.1 ms | 0.39 | 46.8 ms |
-| FourierAstrometry profile | 27.6 ms † | 33.0 ms † | 52.5 ms | 15.27 s | 15.79 s | 16.25 s | 2.49 | 16.13 s |
+| FourierRV flat | 13.1 ms | 14.5 ms | 16.6 ms | 22.7 ms | 36.9 ms | 58.4 ms | 0.44 | 35.3 ms |
+| FourierRV period_dependent | 13.0 ms | 16.1 ms | 17.6 ms | 23.6 ms | 36.1 ms | 60.6 ms | 0.43 | 40.8 ms |
+| FourierRV profile | 28.4 ms † | 60.8 ms | 67.6 ms | 85.1 ms | 111.7 ms | 177.5 ms | 0.38 | 106.4 ms |
+| FourierAstrometry flat | 28.4 ms | 31.0 ms | 42.6 ms | 77.3 ms | 137.7 ms | 257.0 ms | 0.66 | 114.2 ms |
+| FourierAstrometry period_dependent | 39.1 ms | 38.1 ms | 43.9 ms | 77.8 ms | 144.6 ms | 252.0 ms | 0.57 | 121.8 ms |
+| FourierAstrometry profile | 83.6 ms † | 126.5 ms † | 252.4 ms | 294.8 ms | 382.4 ms | 560.0 ms | 0.38 | 356.7 ms |
 
 ![number of observations](figures/periodogram-n_obs.png)
 
@@ -65,23 +53,12 @@ Held at `n_obs=64`, `n_terms=2`.
 
 | series | 1,000 | 10,000 | 100,000 | slope | eager @ 10,000 |
 |---|---|---|---|---|---|
-| FourierRV flat | 3.3 ms | 31.7 ms | 234.9 ms | 0.92 | 44.7 ms |
-| FourierRV period_dependent | 4.4 ms | 28.3 ms | 236.4 ms | 0.86 | 50.2 ms |
-| FourierRV profile | 9.6 ms | 99.1 ms | 947.8 ms | 1.00 | 112.9 ms |
-| FourierAstrometry flat | 11.2 ms | 107.4 ms | 868.3 ms | 0.95 | 138.1 ms |
-| FourierAstrometry period_dependent | 10.9 ms | 115.4 ms | 906.9 ms | 0.96 | 149.9 ms |
-| FourierAstrometry profile | 41.4 ms | 363.2 ms | 3.54 s | 0.97 | 380.5 ms |
-
-**GPU (NVIDIA RTX 6000 Ada Generation)**
-
-| series | 1,000 | 10,000 | 100,000 | slope | eager @ 10,000 |
-|---|---|---|---|---|---|
-| FourierRV flat | 0.3 ms | 0.7 ms | 5.3 ms | 0.62 | 19.2 ms |
-| FourierRV period_dependent | 0.3 ms | 0.8 ms | 5.7 ms | 0.62 | 25.8 ms |
-| FourierRV profile | 866.2 ms | 8.64 s | 86.37 s | 1.00 | 8.66 s |
-| FourierAstrometry flat | 0.9 ms | 2.1 ms | 19.1 ms | 0.66 | 46.3 ms |
-| FourierAstrometry period_dependent | 0.6 ms | 2.9 ms | 27.4 ms | 0.84 | 46.8 ms |
-| FourierAstrometry profile | 1.58 s | 15.27 s | 152.70 s | 0.99 | 16.13 s |
+| FourierRV flat | 5.3 ms | 22.7 ms | 142.8 ms | 0.71 | 35.3 ms |
+| FourierRV period_dependent | 5.5 ms | 23.6 ms | 145.1 ms | 0.71 | 40.8 ms |
+| FourierRV profile | 12.2 ms | 85.1 ms | 684.9 ms | 0.88 | 106.4 ms |
+| FourierAstrometry flat | 17.5 ms | 77.3 ms | 612.5 ms | 0.77 | 114.2 ms |
+| FourierAstrometry period_dependent | 16.0 ms | 77.8 ms | 654.3 ms | 0.81 | 121.8 ms |
+| FourierAstrometry profile | 48.7 ms | 294.8 ms | 2.79 s | 0.88 | 356.7 ms |
 
 ![number of trial frequencies](figures/periodogram-n_grid.png)
 
@@ -93,23 +70,12 @@ Held at `n_grid=10,000`, `n_obs=64`.
 
 | series | 1 | 2 | 3 | 4 | slope | eager @ 2 |
 |---|---|---|---|---|---|---|
-| FourierRV flat | 16.7 ms | 31.7 ms | 55.1 ms | 59.2 ms | 0.97 | 44.7 ms |
-| FourierRV period_dependent | 16.5 ms | 28.3 ms | 57.8 ms | 57.6 ms | 0.98 | 50.2 ms |
-| FourierRV profile | 52.4 ms | 99.1 ms | 156.5 ms | 215.1 ms | 1.02 | 112.9 ms |
-| FourierAstrometry flat | 55.8 ms | 107.4 ms | 138.4 ms | 176.0 ms | 0.82 | 138.1 ms |
-| FourierAstrometry period_dependent | 69.2 ms | 115.4 ms | 102.5 ms | 140.6 ms | 0.45 | 149.9 ms |
-| FourierAstrometry profile | 199.6 ms | 363.2 ms | 579.1 ms | 834.5 ms | 1.02 | 380.5 ms |
-
-**GPU (NVIDIA RTX 6000 Ada Generation)**
-
-| series | 1 | 2 | 3 | 4 | slope | eager @ 2 |
-|---|---|---|---|---|---|---|
-| FourierRV flat | 0.5 ms | 0.7 ms | 1.0 ms | 1.4 ms | 0.69 | 19.2 ms |
-| FourierRV period_dependent | 0.5 ms | 0.8 ms | 1.1 ms | 1.6 ms | 0.76 | 25.8 ms |
-| FourierRV profile | 6.25 s | 8.64 s | 11.09 s | 12.38 s | 0.50 | 8.66 s |
-| FourierAstrometry flat | 1.4 ms | 2.1 ms | 2.6 ms | 3.6 ms | 0.64 | 46.3 ms |
-| FourierAstrometry period_dependent | 1.6 ms | 2.9 ms | 4.9 ms | 6.6 ms | 1.04 | 46.8 ms |
-| FourierAstrometry profile | 13.07 s | 15.27 s | 19.14 s | 23.65 s | 0.42 | 16.13 s |
+| FourierRV flat | 15.2 ms | 22.7 ms | 39.5 ms | 50.6 ms | 0.89 | 35.3 ms |
+| FourierRV period_dependent | 15.2 ms | 23.6 ms | 39.6 ms | 58.6 ms | 0.96 | 40.8 ms |
+| FourierRV profile | 47.4 ms | 85.1 ms | 133.3 ms | 170.5 ms | 0.93 | 106.4 ms |
+| FourierAstrometry flat | 51.4 ms | 77.3 ms | 94.1 ms | 119.2 ms | 0.59 | 114.2 ms |
+| FourierAstrometry period_dependent | 49.4 ms | 77.8 ms | 100.0 ms | 119.3 ms | 0.64 | 121.8 ms |
+| FourierAstrometry profile | 163.8 ms | 294.8 ms | 456.0 ms | 668.8 ms | 1.00 | 356.7 ms |
 
 ![number of Fourier harmonics `n_terms`](figures/periodogram-n_terms.png)
 
@@ -121,5 +87,4 @@ wraps `periodogram` in `jax.jit`.
 
 | device | compile |
 |---|---|
-| CPU (Intel(R) Xeon(R) w5-3435X) | 357.4 ms |
-| GPU (NVIDIA RTX 6000 Ada Generation) | 943.0 ms |
+| CPU (Intel(R) Xeon(R) w5-3435X) | 357.3 ms |
